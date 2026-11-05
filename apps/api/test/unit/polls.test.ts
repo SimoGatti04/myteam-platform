@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DomainError } from "../../src/platform/errors.js";
 import {
+  assertAnnouncementPolicy,
   assertAnnounceRequest,
   effectivePollStatus,
   assertUniqueCandidateIds,
@@ -137,6 +138,49 @@ test("announcement winners must be distinct candidates of that poll", () => {
     "poll_winner_not_candidate",
   );
   invalid(() => assertAnnounceRequest([playerA, playerA], candidates), 400, "poll_winner_duplicated");
+});
+
+test("a poll that received no votes cannot be announced", () => {
+  const tally = [
+    { candidateId: playerA, votes: 0 },
+    { candidateId: playerB, votes: 0 },
+  ];
+  invalid(() => assertAnnouncementPolicy(tally, [playerA]), 409, "poll_no_votes");
+});
+
+test("the announced winner must come from the leading tally", () => {
+  const tally = [
+    { candidateId: playerA, votes: 5 },
+    { candidateId: playerB, votes: 2 },
+  ];
+  assert.deepEqual(assertAnnouncementPolicy(tally, [playerA]), [playerA]);
+  invalid(() => assertAnnouncementPolicy(tally, [playerB]), 409, "poll_winner_not_top");
+});
+
+test("a tie allows one of the leaders or every leader, never a partial subset", () => {
+  const playerC = "44444444-4444-4444-8444-444444444444";
+  const twoWay = [
+    { candidateId: playerA, votes: 3 },
+    { candidateId: playerB, votes: 3 },
+  ];
+  // admin confirms one of the tied candidates without rewriting the votes
+  assert.deepEqual(assertAnnouncementPolicy(twoWay, [playerB]), [playerB]);
+  // or declares a shared victory
+  assert.deepEqual(assertAnnouncementPolicy(twoWay, [playerA, playerB]), [playerA, playerB]);
+
+  const threeWay = [...twoWay, { candidateId: playerC, votes: 3 }];
+  assert.deepEqual(assertAnnouncementPolicy(threeWay, [playerC]), [playerC]);
+  assert.deepEqual(assertAnnouncementPolicy(threeWay, [playerA, playerB, playerC]), [
+    playerA,
+    playerB,
+    playerC,
+  ]);
+  invalid(
+    () => assertAnnouncementPolicy(threeWay, [playerA, playerB]),
+    409,
+    "poll_winner_selection_invalid",
+  );
+  invalid(() => assertAnnouncementPolicy(twoWay, [playerA, playerC]), 409, "poll_winner_not_top");
 });
 
 test("vote shares are normalized and survive an empty tally", () => {

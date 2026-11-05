@@ -4,15 +4,43 @@ import type { Pool } from "pg";
 import { createApp } from "../../src/app.js";
 import { loadTrustProxy } from "../../src/config.js";
 
-const emptyResult = { command: "SELECT", rowCount: 0, oid: 0, fields: [], rows: [] };
+const OPEN_POLL = {
+  id: "11111111-1111-4111-8111-111111111111",
+  kind: "generic",
+  title: "Sondaggio proxy",
+  description: null,
+  status: "open",
+  vote_mode: "anonymous",
+  match_id: null,
+  period_start: null,
+  period_end: null,
+  opens_at: "2026-11-01T00:00:00.000Z",
+  closes_at: null,
+  candidates_frozen_at: "2026-11-01T00:00:00.000Z",
+  closed_at: null,
+  announced_at: null,
+  cover_image_url: null,
+  created_at: "2026-11-01T00:00:00.000Z",
+  updated_at: "2026-11-01T00:00:00.000Z",
+};
 
-/** Minimal pool: every query returns nothing, so the vote path stops at 404. */
-function emptyPool(): Pool {
-  const client = { query: async () => emptyResult, release: () => undefined };
-  return {
-    query: async () => emptyResult,
-    connect: async () => client,
-  } as unknown as Pool;
+/**
+ * Fake pool that lets a ballot succeed, so the response actually carries the
+ * voter cookie the proxy tests need to inspect.
+ */
+function votingPool(): Pool {
+  const route = (sql: string): unknown[] => {
+    if (/FROM team_profile WHERE id = 1 AND published_at IS NOT NULL/.test(sql)) return [{ "?column?": 1 }];
+    if (/FROM polls WHERE id = \$1/.test(sql)) return [OPEN_POLL];
+    if (/FROM poll_candidates WHERE id = \$1 AND poll_id = \$2/.test(sql)) return [{ "?column?": 1 }];
+    return [];
+  };
+  const query = async (sql: string) => {
+    const rows = route(sql);
+    return { command: "SELECT", rowCount: rows.length, oid: 0, fields: [], rows };
+  };
+  const client = { query, release: () => undefined };
+  return { query, connect: async () => client } as unknown as Pool;
 }
 
 const missingPoll = "11111111-1111-4111-8111-111111111111";
@@ -58,10 +86,10 @@ test("TRUST_PROXY rejects malformed or out-of-range entries", () => {
 });
 
 test("without a trusted proxy the client identity and TLS come from the socket", async () => {
-  const app = createApp({ logger: false, pool: emptyPool() });
+  const app = createApp({ logger: false, pool: votingPool() });
   try {
     const response = await vote(app, "203.0.113.7", "https");
-    assert.equal(response.statusCode, 404, response.payload);
+    assert.equal(response.statusCode, 200, response.payload);
     const cookie = String(response.headers["set-cookie"]);
     assert.match(cookie, /^mp_voter=/);
     assert.ok(!/Secure/.test(cookie), "a plain-HTTP socket must not mark the cookie Secure");
@@ -72,10 +100,10 @@ test("without a trusted proxy the client identity and TLS come from the socket",
 
 test("an untrusted peer cannot spoof X-Forwarded headers", async () => {
   // The trusted hop is the cluster pod CIDR; the test peer is loopback.
-  const app = createApp({ logger: false, pool: emptyPool(), trustProxy: ["10.42.0.0/16"] });
+  const app = createApp({ logger: false, pool: votingPool(), trustProxy: ["10.42.0.0/16"] });
   try {
     const response = await vote(app, "203.0.113.7", "https");
-    assert.equal(response.statusCode, 404, response.payload);
+    assert.equal(response.statusCode, 200, response.payload);
     assert.ok(
       !/Secure/.test(String(response.headers["set-cookie"])),
       "an untrusted peer must not be able to force HTTPS semantics",
@@ -86,10 +114,10 @@ test("an untrusted peer cannot spoof X-Forwarded headers", async () => {
 });
 
 test("a trusted peer propagates client identity and HTTPS", async () => {
-  const app = createApp({ logger: false, pool: emptyPool(), trustProxy: ["127.0.0.1/32"] });
+  const app = createApp({ logger: false, pool: votingPool(), trustProxy: ["127.0.0.1/32"] });
   try {
     const response = await vote(app, "203.0.113.7", "https");
-    assert.equal(response.statusCode, 404, response.payload);
+    assert.equal(response.statusCode, 200, response.payload);
     assert.match(String(response.headers["set-cookie"]), /; Secure/);
   } finally {
     await app.close();
@@ -97,7 +125,7 @@ test("a trusted peer propagates client identity and HTTPS", async () => {
 });
 
 test("a trusted proxy keeps per-client rate limiting instead of one global bucket", async () => {
-  const trusted = createApp({ logger: false, pool: emptyPool(), trustProxy: ["127.0.0.1/32"] });
+  const trusted = createApp({ logger: false, pool: votingPool(), trustProxy: ["127.0.0.1/32"] });
   try {
     const statuses: number[] = [];
     for (let index = 1; index <= 21; index += 1) {
@@ -108,14 +136,14 @@ test("a trusted proxy keeps per-client rate limiting instead of one global bucke
       !statuses.includes(429),
       "distinct clients behind a trusted proxy must not share one rate-limit bucket",
     );
-    assert.ok(statuses.every((status) => status === 404), statuses.join(","));
+    assert.ok(statuses.every((status) => status === 200), statuses.join(","));
   } finally {
     await trusted.close();
   }
 });
 
 test("without a trusted proxy every client collapses into the proxy bucket", async () => {
-  const untrusted = createApp({ logger: false, pool: emptyPool() });
+  const untrusted = createApp({ logger: false, pool: votingPool() });
   try {
     const statuses: number[] = [];
     for (let index = 1; index <= 21; index += 1) {

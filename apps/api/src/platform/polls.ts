@@ -150,6 +150,37 @@ export function assertAnnounceRequest(
   return [...winnerCandidateIds];
 }
 
+export interface CandidateTally {
+  candidateId: string;
+  votes: number;
+}
+
+/**
+ * Encodes the approved announcement policy (docs/platform/PUBLIC-WEB.md):
+ * a poll is announced only if it received votes, and the winner must come from
+ * the leading tally. On a tie the admin may confirm either one of the tied
+ * candidates or *all* of them as shared winners; picking a strict subset of a
+ * three-way tie is not one of the approved outcomes. Nothing is chosen
+ * automatically and no tally is rewritten.
+ */
+export function assertAnnouncementPolicy(
+  tally: readonly CandidateTally[],
+  requested: readonly string[],
+): string[] {
+  const totalVotes = tally.reduce((sum, entry) => sum + entry.votes, 0);
+  if (totalVotes === 0) throw new DomainError(409, "poll_no_votes");
+  const leaderVotes = Math.max(...tally.map((entry) => entry.votes));
+  const leaders = tally.filter((entry) => entry.votes === leaderVotes).map((entry) => entry.candidateId);
+  const leaderSet = new Set(leaders);
+  if (requested.some((candidateId) => !leaderSet.has(candidateId))) {
+    throw new DomainError(409, "poll_winner_not_top");
+  }
+  if (requested.length !== 1 && requested.length !== leaders.length) {
+    throw new DomainError(409, "poll_winner_selection_invalid");
+  }
+  return [...requested];
+}
+
 export function computeShares(counts: readonly number[]): number[] {
   const total = counts.reduce((sum, value) => sum + value, 0);
   if (total === 0) return counts.map(() => 0);

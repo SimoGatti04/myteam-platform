@@ -702,3 +702,200 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL voting engine: announcement follows the approved tie and zero-vote policy",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const databaseUrl = new URL(testDatabaseUrl!);
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+    const adminPool = new Pool({ connectionString: testDatabaseUrl });
+    const schema = `test_${randomUUID().replaceAll("-", "")}`;
+    let scopedPool: Pool | undefined;
+    let app: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      await adminPool.query(`CREATE SCHEMA "${schema}"`);
+      scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
+      await applyMigrations(scopedPool);
+
+      app = createApp({
+        logger: false,
+        pool: scopedPool,
+        verifyAdminToken: async (authorizationHeader) => {
+          if (authorizationHeader !== "Bearer admin") {
+            throw new DomainError(401, "authentication_required");
+          }
+          return { subject: "admin-user" };
+        },
+      });
+      const api = app;
+      const admin = (method: Method, url: string, payload?: object) =>
+        api.inject({
+          method,
+          url,
+          headers: { authorization: "Bearer admin" },
+          ...(payload === undefined ? {} : { payload }),
+        });
+      const vote = (pollId: string, candidateId: string, voterKey: string) =>
+        api.inject({
+          method: "POST",
+          url: `/api/v1/public/polls/${pollId}/votes`,
+          headers: { cookie: `mp_voter=${voterKey}` },
+          payload: { candidateId },
+        });
+      const newVoter = () => randomUUID();
+
+      const season = (
+        await admin("POST", "/api/v1/admin/seasons", {
+          label: `Announce ${randomUUID().slice(0, 8)}`,
+          startsOn: "2026-08-01",
+          endsOn: "2027-05-31",
+        })
+      ).json<{ id: string }>();
+      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Uno" })).json<{
+        id: string;
+      }>();
+      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Due" })).json<{
+        id: string;
+      }>();
+      const playerC = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Tre" })).json<{
+        id: string;
+      }>();
+      await admin("PUT", "/api/v1/admin/team", {
+        name: "MyTeam Annuncio",
+        crestUrl: "https://example.com/crest.png",
+        primaryColor: "#112233",
+        secondaryColor: "#FFFFFF",
+        currentSeasonId: season.id,
+      });
+      await admin("POST", "/api/v1/admin/team/publish");
+
+      /** Creates an open poll with the given players and returns candidate ids in order. */
+      const openPoll = async (title: string, players: string[]) => {
+        const poll = (await admin("POST", "/api/v1/admin/polls", { kind: "generic", title })).json<{
+          id: string;
+        }>();
+        const candidates = (
+          await admin("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, { playerIds: players })
+        ).json<{ candidates: Array<{ id: string; playerId: string }> }>();
+        assert.equal((await admin("POST", `/api/v1/admin/polls/${poll.id}/open`, {})).statusCode, 200);
+        const byPlayer = new Map(candidates.candidates.map((entry) => [entry.playerId, entry.id]));
+        return { id: poll.id, candidateOf: (playerId: string) => byPlayer.get(playerId) as string };
+      };
+
+      // --- a poll without votes cannot be announced ---
+      const empty = await openPoll("Senza voti", [playerA.id, playerB.id]);
+      await admin("POST", `/api/v1/admin/polls/${empty.id}/close`);
+      const emptyAnnounce = await admin("POST", `/api/v1/admin/polls/${empty.id}/announce`, {
+        winnerCandidateIds: [empty.candidateOf(playerA.id)],
+      });
+      assert.equal(emptyAnnounce.statusCode, 409, emptyAnnounce.payload);
+      assert.equal(emptyAnnounce.json<{ error: string }>().error, "poll_no_votes");
+      const stillClosedless = (
+        await scopedPool.query("SELECT status FROM polls WHERE id = $1", [empty.id])
+      ).rows[0].status;
+      assert.equal(stillClosedless, "closed", "the failed announce must not change status");
+      const noWinnerRows = (
+        await scopedPool.query("SELECT count(*)::int AS count FROM poll_winners WHERE poll_id = $1", [empty.id])
+      ).rows[0].count;
+      assert.equal(noWinnerRows, 0);
+
+      // --- the winner must come from the leading tally ---
+      const ranked = await openPoll("Con classifica", [playerA.id, playerB.id]);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id), newVoter())).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id), newVoter())).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerB.id), newVoter())).statusCode, 200);
+      await admin("POST", `/api/v1/admin/polls/${ranked.id}/close`);
+
+      const wrongWinner = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
+        winnerCandidateIds: [ranked.candidateOf(playerB.id)],
+      });
+      assert.equal(wrongWinner.statusCode, 409, wrongWinner.payload);
+      assert.equal(wrongWinner.json<{ error: string }>().error, "poll_winner_not_top");
+
+      const correctWinner = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
+        winnerCandidateIds: [ranked.candidateOf(playerA.id)],
+      });
+      assert.equal(correctWinner.statusCode, 200, correctWinner.payload);
+      const winnerRows = (
+        await scopedPool.query("SELECT candidate_id FROM poll_winners WHERE poll_id = $1", [ranked.id])
+      ).rows;
+      assert.deepEqual(winnerRows, [{ candidate_id: ranked.candidateOf(playerA.id) }]);
+
+      // the decision is auditable together with the tally it was based on
+      const announceAudit = (
+        await scopedPool.query(
+          `SELECT changes FROM audit_events
+           WHERE entity_type = 'poll' AND entity_id = $1 AND operation = 'poll_announce'`,
+          [ranked.id],
+        )
+      ).rows[0].changes;
+      assert.deepEqual(announceAudit.tally.after, [
+        { candidateId: ranked.candidateOf(playerA.id), votes: 2 },
+        { candidateId: ranked.candidateOf(playerB.id), votes: 1 },
+      ]);
+
+      // --- partial subset of a three-way tie is not an approved outcome ---
+      const triple = await openPoll("Tre a pari", [playerA.id, playerB.id, playerC.id]);
+      for (const playerId of [playerA.id, playerB.id, playerC.id]) {
+        assert.equal((await vote(triple.id, triple.candidateOf(playerId), newVoter())).statusCode, 200);
+      }
+      await admin("POST", `/api/v1/admin/polls/${triple.id}/close`);
+      const partialTie = await admin("POST", `/api/v1/admin/polls/${triple.id}/announce`, {
+        winnerCandidateIds: [triple.candidateOf(playerA.id), triple.candidateOf(playerB.id)],
+      });
+      assert.equal(partialTie.statusCode, 409, partialTie.payload);
+      assert.equal(partialTie.json<{ error: string }>().error, "poll_winner_selection_invalid");
+
+      const singleFromTie = await admin("POST", `/api/v1/admin/polls/${triple.id}/announce`, {
+        winnerCandidateIds: [triple.candidateOf(playerC.id)],
+      });
+      assert.equal(singleFromTie.statusCode, 200, singleFromTie.payload);
+      assert.deepEqual(
+        singleFromTie.json<{ winners: Array<{ candidateId: string }> }>().winners.map((entry) => entry.candidateId),
+        [triple.candidateOf(playerC.id)],
+      );
+
+      // --- a two-way tie can be confirmed as a shared victory ---
+      const shared = await openPoll("Vittoria condivisa", [playerA.id, playerB.id]);
+      assert.equal((await vote(shared.id, shared.candidateOf(playerA.id), newVoter())).statusCode, 200);
+      assert.equal((await vote(shared.id, shared.candidateOf(playerB.id), newVoter())).statusCode, 200);
+      await admin("POST", `/api/v1/admin/polls/${shared.id}/close`);
+      const sharedAnnounce = await admin("POST", `/api/v1/admin/polls/${shared.id}/announce`, {
+        winnerCandidateIds: [shared.candidateOf(playerA.id), shared.candidateOf(playerB.id)],
+      });
+      assert.equal(sharedAnnounce.statusCode, 200, sharedAnnounce.payload);
+      const sharedRows = (
+        await scopedPool.query(
+          "SELECT count(*)::int AS count FROM poll_winners WHERE poll_id = $1",
+          [shared.id],
+        )
+      ).rows[0].count;
+      assert.equal(sharedRows, 2, "a shared victory stores one winner row per player");
+
+      // the public projection exposes the shared winners and the untouched tally
+      const publicView = await api.inject({ method: "GET", url: `/api/v1/public/polls/${shared.id}` });
+      const payload = publicView.json<{
+        winners: Array<{ candidateId: string }>;
+        results: Array<{ candidateId: string; votes: number; share: number }>;
+        totalVotes: number;
+      }>();
+      assert.equal(payload.totalVotes, 2);
+      assert.equal(payload.winners.length, 2);
+      assert.deepEqual(
+        payload.results.map((entry) => [entry.candidateId, entry.votes, entry.share]),
+        [
+          [shared.candidateOf(playerA.id), 1, 0.5],
+          [shared.candidateOf(playerB.id), 1, 0.5],
+        ],
+      );
+    } finally {
+      await app?.close();
+      await scopedPool?.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await adminPool.end();
+    }
+  },
+);

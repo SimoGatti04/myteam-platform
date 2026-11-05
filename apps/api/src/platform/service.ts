@@ -49,6 +49,7 @@ import {
   adminCandidateDto,
   adminPollDto,
   adminVoteDto,
+  assertAnnouncementPolicy,
   assertAnnounceRequest,
   assertUniqueCandidateIds,
   isVoteWindowOpen,
@@ -284,10 +285,13 @@ async function appendAudit(
   reason: string | null = null,
 ): Promise<void> {
   if (Object.keys(changes).length === 0) return;
+  // clock_timestamp() instead of the column's now() default: several audit rows
+  // can be written inside one transaction (e.g. auto-close then announce) and
+  // now() would give them the same value, leaving their order undetermined.
   await client.query(
     `INSERT INTO audit_events
-      (id, entity_type, entity_id, operation, source_kind, actor_subject, reason, changes)
-     VALUES ($1, $2, $3, $4, 'admin_entry', $5, $6, $7::jsonb)`,
+      (id, entity_type, entity_id, operation, source_kind, actor_subject, reason, changes, recorded_at)
+     VALUES ($1, $2, $3, $4, 'admin_entry', $5, $6, $7::jsonb, clock_timestamp())`,
     [randomUUID(), entityType, entityId, operation, actor.subject, reason, JSON.stringify(changes)],
   );
 }
@@ -1500,6 +1504,23 @@ export class PlatformService {
         ).rows.map((row) => row.id),
       );
       const winners = assertAnnounceRequest(input.winnerCandidateIds, candidateIds);
+      // Approved policy: winner(s) must come from the leading tally; a poll with
+      // no votes cannot be announced at all.
+      const tally = (
+        await client.query<{ candidate_id: string; votes: number }>(
+          `SELECT c.id AS candidate_id, COALESCE(v.vote_count, 0)::int AS votes
+           FROM poll_candidates c
+           LEFT JOIN (
+             SELECT candidate_id, count(*)::int AS vote_count
+             FROM poll_votes
+             WHERE poll_id = $1
+             GROUP BY candidate_id
+           ) v ON v.candidate_id = c.id
+           WHERE c.poll_id = $1`,
+          [pollId],
+        )
+      ).rows.map((row) => ({ candidateId: row.candidate_id, votes: row.votes }));
+      assertAnnouncementPolicy(tally, winners);
       for (const candidateId of winners) {
         await client.query(
           "INSERT INTO poll_winners (poll_id, candidate_id) VALUES ($1, $2)",
@@ -1512,6 +1533,7 @@ export class PlatformService {
       );
       await appendAudit(client, actor, "poll", pollId, "poll_announce", {
         winnerCandidateIds: { before: null, after: winners },
+        tally: { before: null, after: tally },
       });
       return this.readAdminPoll(client, pollId);
     });
