@@ -99,6 +99,9 @@ test(
         secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
+      // The public voting surface is gated by team publication.
+      const teamPublish = await call("POST", "/api/v1/admin/team/publish");
+      assert.equal(teamPublish.statusCode, 200, teamPublish.payload);
 
       const createMatch = async (isOfficial: boolean, competitionId: string | null) => {
         const response = await call("POST", "/api/v1/admin/matches", {
@@ -423,6 +426,123 @@ test(
       const missingPoll = await call("GET", `/api/v1/admin/polls/${randomUUID()}`);
       assert.equal(missingPoll.statusCode, 404, missingPoll.payload);
       assert.equal(missingPoll.json<{ error: string }>().error, "poll_not_found");
+    } finally {
+      await app?.close();
+      await scopedPool?.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await adminPool.end();
+    }
+  },
+);
+
+test(
+  "PostgreSQL voting engine: an unpublished team_profile exposes and accepts nothing publicly",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const databaseUrl = new URL(testDatabaseUrl!);
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+    const adminPool = new Pool({ connectionString: testDatabaseUrl });
+    const schema = `test_${randomUUID().replaceAll("-", "")}`;
+    let scopedPool: Pool | undefined;
+    let app: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      await adminPool.query(`CREATE SCHEMA "${schema}"`);
+      scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
+      await applyMigrations(scopedPool);
+
+      app = createApp({
+        logger: false,
+        pool: scopedPool,
+        verifyAdminToken: async (authorizationHeader) => {
+          if (authorizationHeader !== "Bearer admin") {
+            throw new DomainError(401, "authentication_required");
+          }
+          return { subject: "admin-user" };
+        },
+      });
+      const api = app;
+      const admin = (method: Method, url: string, payload?: object) =>
+        api.inject({
+          method,
+          url,
+          headers: { authorization: "Bearer admin" },
+          ...(payload === undefined ? {} : { payload }),
+        });
+
+      // Admin writes work on a draft team: publication only gates the public surface.
+      const season = (
+        await admin("POST", "/api/v1/admin/seasons", {
+          label: `Draft ${randomUUID().slice(0, 8)}`,
+          startsOn: "2026-08-01",
+          endsOn: "2027-05-31",
+        })
+      ).json<{ id: string }>();
+      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Bozza Uno" })).json<{
+        id: string;
+      }>();
+      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Bozza Due" })).json<{
+        id: string;
+      }>();
+
+      const poll = (
+        await admin("POST", "/api/v1/admin/polls", { kind: "generic", title: "Sondaggio su bozza" })
+      ).json<{ id: string }>();
+      const candidates = (
+        await admin("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+          playerIds: [playerA.id, playerB.id],
+        })
+      ).json<{ candidates: Array<{ id: string }> }>();
+      assert.equal((await admin("POST", `/api/v1/admin/polls/${poll.id}/open`, {})).statusCode, 200);
+
+      const publicCall = (method: Method, url: string, payload?: object) =>
+        api.inject({ method, url, ...(payload === undefined ? {} : { payload }) });
+
+      // team_profile has no published_at yet
+      const listOnDraft = await publicCall("GET", "/api/v1/public/polls");
+      assert.equal(listOnDraft.statusCode, 404, listOnDraft.payload);
+      assert.deepEqual(listOnDraft.json(), { error: "public_team_not_found" });
+
+      const detailOnDraft = await publicCall("GET", `/api/v1/public/polls/${poll.id}`);
+      assert.equal(detailOnDraft.statusCode, 404, detailOnDraft.payload);
+      assert.deepEqual(detailOnDraft.json(), { error: "public_team_not_found" });
+
+      const voteOnDraft = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
+        candidateId: candidates.candidates[0]?.id,
+      });
+      assert.equal(voteOnDraft.statusCode, 404, voteOnDraft.payload);
+      assert.deepEqual(voteOnDraft.json(), { error: "public_team_not_found" });
+      assert.equal(voteOnDraft.headers["set-cookie"], undefined, "no voter identity for a refused vote");
+      const storedVotes = (
+        await scopedPool.query("SELECT count(*)::int AS count FROM poll_votes WHERE poll_id = $1", [poll.id])
+      ).rows[0];
+      assert.equal(storedVotes.count, 0);
+
+      // Publishing the team opens the public gate for the same poll.
+      const published = await admin("PUT", "/api/v1/admin/team", {
+        name: "MyTeam Bozza",
+        crestUrl: "https://example.com/crest.png",
+        primaryColor: "#112233",
+        secondaryColor: "#FFFFFF",
+        currentSeasonId: season.id,
+      });
+      assert.equal(published.statusCode, 200, published.payload);
+      const publish = await admin("POST", "/api/v1/admin/team/publish");
+      assert.equal(publish.statusCode, 200, publish.payload);
+
+      const listAfterPublish = await publicCall("GET", "/api/v1/public/polls");
+      assert.equal(listAfterPublish.statusCode, 200, listAfterPublish.payload);
+      assert.ok(
+        listAfterPublish.json<Array<{ id: string }>>().some((entry) => entry.id === poll.id),
+        "the poll must become visible once the team is published",
+      );
+
+      const voteAfterPublish = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
+        candidateId: candidates.candidates[0]?.id,
+      });
+      assert.equal(voteAfterPublish.statusCode, 200, voteAfterPublish.payload);
+      assert.ok(voteAfterPublish.headers["set-cookie"], "an accepted vote establishes the voter cookie");
     } finally {
       await app?.close();
       await scopedPool?.end();

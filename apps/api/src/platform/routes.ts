@@ -532,15 +532,18 @@ export function registerPlatformRoutes(
     async (request, reply) => {
       const knownKey = readVoterCookie(request);
       const voterKey = knownKey ?? randomUUID();
-      if (knownKey === null) {
-        reply.header("set-cookie", serializeVoterCookie(voterKey, request.protocol === "https"));
-      }
-      return service.castVote(
+      const outcome = await service.castVote(
         request.params.id,
         request.body,
         hashVoterKey(voterKey),
         request.ip,
       );
+      // The browser identity is only established once a ballot is really stored:
+      // a rejected vote must not leave a voter cookie behind.
+      if (knownKey === null) {
+        reply.header("set-cookie", serializeVoterCookie(voterKey, request.protocol === "https"));
+      }
+      return outcome;
     },
   );
 }

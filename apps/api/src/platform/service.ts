@@ -1268,6 +1268,19 @@ export class PlatformService {
   }
 
   /**
+   * The public voting surface follows the same publication gate as the rest of
+   * the public API: while the team profile is still a draft nothing is exposed
+   * and no ballot is accepted. The 404 is indistinguishable from a missing
+   * resource, so it leaks nothing about unpublished polls.
+   */
+  private async assertTeamPublished(queryable: Pool | PoolClient): Promise<void> {
+    const published = await queryable.query(
+      "SELECT 1 FROM team_profile WHERE id = 1 AND published_at IS NOT NULL",
+    );
+    if (published.rowCount === 0) throw new DomainError(404, "public_team_not_found");
+  }
+
+  /**
    * Row lock on the poll. Lifecycle changes take `FOR UPDATE` so they serialize
    * against each other; vote casting takes `FOR SHARE` so concurrent voters do
    * not queue behind one another but still cannot race a close/announce.
@@ -1531,6 +1544,7 @@ export class PlatformService {
   }
 
   async listPublicPolls(): Promise<PublicPollsDto> {
+    await this.assertTeamPublished(this.pool);
     const rows = (
       await this.pool.query<PollRow>(
         `SELECT ${POLL_COLUMNS}
@@ -1546,6 +1560,7 @@ export class PlatformService {
   }
 
   async getPublicPoll(pollId: string): Promise<PublicPollDto> {
+    await this.assertTeamPublished(this.pool);
     const poll = (
       await this.pool.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
     ).rows[0];
@@ -1589,6 +1604,7 @@ export class PlatformService {
   ): Promise<PollVoteResponse> {
     this.assertVoteRateLimit(rateKey, Date.now());
     return inTransaction(this.pool, async (client) => {
+      await this.assertTeamPublished(client);
       const poll = await this.lockPoll(client, pollId, "share");
       if (!isVoteWindowOpen(poll.status, poll.closes_at, new Date())) {
         throw new DomainError(409, "poll_not_open");
