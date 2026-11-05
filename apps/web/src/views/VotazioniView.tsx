@@ -33,8 +33,10 @@ export const VotazioniView: React.FC = () => {
   const [polls, setPolls] = useState<PublicPollSummaryDto[]>([]);
   const [selectedPollId, setSelectedPollId] = useState<string | null>(null);
   const [pollDetail, setPollDetail] = useState<PublicPollDto | null>(null);
-  const [loadingList, setLoadingList] = useState(false);
+  const [loadingList, setLoadingList] = useState(true);
   const [loadingDetail, setLoadingDetail] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -77,30 +79,41 @@ export const VotazioniView: React.FC = () => {
     }
   }, [selectedPollId, isDemoData]);
 
+  const publicErrorMessage = (status: number, message: string): string => {
+    if (status === 0) {
+      return 'Non riusciamo a contattare il servizio in questo momento. Controlla la connessione e riprova.';
+    }
+    if (status >= 500) {
+      return 'Il servizio non è disponibile in questo momento. Riprova tra poco.';
+    }
+    return message
+      .replace(/\s*\([a-z0-9_]+\)\s*$/gi, '.')
+      .replace(/\s*\([a-z0-9_]+\)/gi, '')
+      .replace(/Errore HTTP \d+/gi, 'Errore di comunicazione');
+  };
+
   const loadPublicPolls = async () => {
     setLoadingList(true);
-    setErrorMsg(null);
+    setListError(null);
     const res = await apiService.getPublicPolls();
     if (res.success) {
       setPolls(res.data);
-      // Se c'è almeno un sondaggio aperto, lo selezioniamo automaticamente se non ce n'è uno attivo
-      const openPoll = res.data.find((p) => p.status === 'open');
-      if (openPoll) {
-        setSelectedPollId(openPoll.id);
-      } else if (res.data.length > 0) {
-        if (res.data[0]?.id) setSelectedPollId(res.data[0].id);
-      }
+      setSelectedPollId((current) => {
+        if (current && res.data.some((poll) => poll.id === current)) return current;
+        const openPoll = res.data.find((poll) => poll.status === 'open');
+        return openPoll?.id ?? res.data[0]?.id ?? null;
+      });
     } else {
       setPolls([]);
-      if (res.status !== 404) {
-        setErrorMsg(res.message);
-      }
+      setSelectedPollId(null);
+      setListError(publicErrorMessage(res.status, res.message));
     }
     setLoadingList(false);
   };
 
   const loadPollDetail = async (id: string) => {
     setLoadingDetail(true);
+    setDetailError(null);
     setErrorMsg(null);
     setSuccessMsg(null);
     setSelectedCandidateId(null);
@@ -115,7 +128,7 @@ export const VotazioniView: React.FC = () => {
       }
     } else {
       setPollDetail(null);
-      setErrorMsg(res.message);
+      setDetailError(publicErrorMessage(res.status, res.message));
     }
     setLoadingDetail(false);
   };
@@ -151,7 +164,7 @@ export const VotazioniView: React.FC = () => {
       setSuccessMsg('Il tuo voto è stato registrato con successo! Grazie per aver partecipato.');
       setSelectedCandidateId(null);
     } else {
-      setErrorMsg(res.message);
+      setErrorMsg(publicErrorMessage(res.status, res.message));
     }
     setSubmittingVote(false);
   };
@@ -302,6 +315,79 @@ export const VotazioniView: React.FC = () => {
 
 
 
+  // Stato di caricamento dell'elenco (distinto dallo stato vuoto)
+  if (loadingList) {
+    return (
+      <div style={{ maxWidth: '800px', margin: '40px auto', padding: '16px' }}>
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderRadius: '16px',
+            border: '1px solid var(--border-subtle)',
+            padding: '40px 24px',
+            textAlign: 'center',
+            color: 'var(--text-muted)',
+          }}
+        >
+          <RefreshCw size={28} style={{ animation: 'spin 1s linear infinite' }} />
+          <div style={{ marginTop: '10px', fontSize: '0.9rem' }}>Caricamento votazioni...</div>
+        </div>
+      </div>
+    );
+  }
+
+  // Errore di rete o del servizio: non deve mai sembrare "nessuna votazione"
+  if (listError) {
+    return (
+      <div style={{ maxWidth: '800px', margin: '40px auto', padding: '16px' }}>
+        <div
+          role="alert"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderRadius: '16px',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            padding: '32px 24px',
+            textAlign: 'center',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '12px',
+          }}
+        >
+          <AlertCircle size={32} color="#f87171" />
+          <h2 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff' }}>
+            Impossibile caricare le votazioni
+          </h2>
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '520px', lineHeight: 1.5 }}>
+            {listError}
+          </p>
+          <button
+            type="button"
+            onClick={() => void loadPublicPolls()}
+            style={{
+              marginTop: '4px',
+              backgroundColor: 'var(--brand-primary)',
+              color: '#0f172a',
+              border: 'none',
+              borderRadius: '10px',
+              padding: '10px 18px',
+              fontWeight: 700,
+              fontSize: '0.9rem',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <RefreshCw size={16} /> Riprova
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // Nessuna votazione attiva/annunciata nel database
   if (polls.length === 0) {
     return (
@@ -372,18 +458,63 @@ export const VotazioniView: React.FC = () => {
         </div>
       )}
 
-      {/* Dettaglio sondaggio */}
-      {loadingDetail || !pollDetail ? (
-        <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+      {/* Dettaglio sondaggio: caricamento, errore e contenuto sono stati distinti */}
+      {loadingDetail ? (
+        <div role="status" aria-live="polite" aria-busy="true" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
           <RefreshCw size={24} style={{ animation: 'spin 1s linear infinite' }} />
           <div style={{ marginTop: '8px', fontSize: '0.85rem' }}>Caricamento sondaggio...</div>
+        </div>
+      ) : detailError ? (
+        <div
+          role="alert"
+          style={{
+            backgroundColor: 'var(--bg-card)',
+            borderRadius: '14px',
+            border: '1px solid rgba(239, 68, 68, 0.35)',
+            padding: '28px 20px',
+            textAlign: 'center',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: '10px',
+          }}
+        >
+          <AlertCircle size={28} color="#f87171" />
+          <h3 style={{ fontSize: '1.05rem', fontWeight: 700, color: '#ffffff' }}>
+            Impossibile caricare questa votazione
+          </h3>
+          <p style={{ fontSize: '0.88rem', color: 'var(--text-muted)', maxWidth: '460px' }}>{detailError}</p>
+          {selectedPollId && (
+            <button
+              type="button"
+              onClick={() => void loadPollDetail(selectedPollId)}
+              style={{
+                backgroundColor: 'var(--brand-primary)',
+                color: '#0f172a',
+                border: 'none',
+                borderRadius: '10px',
+                padding: '10px 18px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '8px',
+              }}
+            >
+              <RefreshCw size={16} /> Riprova
+            </button>
+          )}
+        </div>
+      ) : !pollDetail ? (
+        <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
+          Seleziona una votazione per vedere i dettagli.
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Header Votazione */}
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '8px' }}>
-              <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff' }}>
+            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '8px' }}>
+              <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff', overflowWrap: 'anywhere' }}>
                 {pollDetail.title}
               </h2>
 
@@ -422,7 +553,7 @@ export const VotazioniView: React.FC = () => {
 
           {/* Feedback Messaggi */}
           {errorMsg && (
-            <div style={{
+            <div role="alert" style={{
               backgroundColor: 'rgba(239, 68, 68, 0.1)',
               border: '1px solid rgba(239, 68, 68, 0.3)',
               borderRadius: '12px',
@@ -439,7 +570,7 @@ export const VotazioniView: React.FC = () => {
           )}
 
           {successMsg && (
-            <div style={{
+            <div role="status" aria-live="polite" style={{
               backgroundColor: 'rgba(16, 185, 129, 0.1)',
               border: '1px solid rgba(16, 185, 129, 0.3)',
               borderRadius: '12px',
@@ -458,7 +589,10 @@ export const VotazioniView: React.FC = () => {
           {/* Sezione Votazione Aperta (Form di Voto) */}
           {pollDetail.status === 'open' && !successMsg && (
             <form noValidate onSubmit={handleCastVote} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <fieldset style={{ border: 0, padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
+                <legend style={{ fontSize: '0.9rem', fontWeight: 700, color: '#ffffff', marginBottom: '4px' }}>
+                  Scegli il tuo candidato
+                </legend>
                 {pollDetail.candidates.map((c) => {
                   const isSelected = selectedCandidateId === c.id;
 
@@ -490,9 +624,8 @@ export const VotazioniView: React.FC = () => {
                   }
 
                   return (
-                    <div
+                    <label
                       key={c.id}
-                      onClick={() => setSelectedCandidateId(c.id)}
                       style={{
                         backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.15)' : 'var(--bg-card)',
                         border: `1px solid ${isSelected ? 'var(--brand-primary)' : 'var(--border-subtle)'}`,
@@ -502,11 +635,13 @@ export const VotazioniView: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        gap: '12px',
                         transition: 'all 0.15s ease',
+                        minWidth: 0,
                       }}
                     >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <div style={{
+                      <span style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                        <span style={{
                           width: '36px',
                           height: '36px',
                           borderRadius: '8px',
@@ -516,38 +651,42 @@ export const VotazioniView: React.FC = () => {
                           justifyContent: 'center',
                           color: 'var(--brand-primary)',
                           border: '1px solid var(--border-subtle)',
+                          flexShrink: 0,
                         }}>
                           <User size={18} />
-                        </div>
+                        </span>
 
-                        <div>
-                          <div style={{ fontWeight: 700, color: '#ffffff', fontSize: '0.95rem' }}>
+                        <span style={{ minWidth: 0 }}>
+                          <span style={{ display: 'block', fontWeight: 700, color: '#ffffff', fontSize: '0.95rem', overflowWrap: 'anywhere' }}>
                             {c.displayName}
-                          </div>
+                          </span>
                           {statSummary && (
-                            <div style={{ fontSize: '0.8rem', color: 'var(--brand-secondary)', marginTop: '2px' }}>
+                            <span style={{ display: 'block', fontSize: '0.8rem', color: 'var(--brand-secondary)', marginTop: '2px', overflowWrap: 'anywhere' }}>
                               {statSummary}
-                            </div>
+                            </span>
                           )}
-                        </div>
-                      </div>
+                        </span>
+                      </span>
 
-                      <div style={{
-                        width: '20px',
-                        height: '20px',
-                        borderRadius: '50%',
-                        border: `2px solid ${isSelected ? 'var(--brand-primary)' : 'var(--border-subtle)'}`,
-                        backgroundColor: isSelected ? 'var(--brand-primary)' : 'transparent',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                      }}>
-                        {isSelected && <Check size={12} color="#0f172a" strokeWidth={3} />}
-                      </div>
-                    </div>
+                      <input
+                        type="radio"
+                        name={`candidate-${pollDetail.id}`}
+                        value={c.id}
+                        checked={isSelected}
+                        onChange={() => setSelectedCandidateId(c.id)}
+                        aria-label={`Vota ${c.displayName}`}
+                        style={{
+                          width: '20px',
+                          height: '20px',
+                          flexShrink: 0,
+                          accentColor: 'var(--brand-primary)',
+                          cursor: 'pointer',
+                        }}
+                      />
+                    </label>
                   );
                 })}
-              </div>
+              </fieldset>
 
               {/* Sezione nome votante e privacy (solo se voteMode = named) */}
               {pollDetail.voteMode === 'named' && (
@@ -560,12 +699,17 @@ export const VotazioniView: React.FC = () => {
                   flexDirection: 'column',
                   gap: '8px',
                 }}>
-                  <label style={{ fontSize: '0.85rem', fontWeight: 600, color: '#ffffff' }}>
+                  <label htmlFor="voter-name" style={{ fontSize: '0.85rem', fontWeight: 600, color: '#ffffff' }}>
                     Nome e Cognome *
                   </label>
                   <input
+                    id="voter-name"
+                    name="voterName"
                     type="text"
                     required
+                    autoComplete="name"
+                    aria-required="true"
+                    aria-describedby="voter-name-privacy"
                     placeholder="Il tuo nome per la registrazione del voto"
                     value={voterName}
                     onChange={(e) => setVoterName(e.target.value)}
@@ -579,7 +723,7 @@ export const VotazioniView: React.FC = () => {
                       fontSize: '0.9rem',
                     }}
                   />
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
+                  <div id="voter-name-privacy" style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                     <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
                     <span>
                       Informativa privacy: il tuo nome e la tua preferenza sono visibili esclusivamente all'amministratore della squadra e non saranno mai pubblicati sul sito.

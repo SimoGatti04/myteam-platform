@@ -138,14 +138,15 @@ describe('Web UX Cleanup — Visitor Visibility Verification', () => {
     expect(screen.queryByText(/DEMO MOCK/)).toBeNull();
   });
 
-  it('7. VotazioniView displays user-facing empty state and hides milestone/backend jargon', () => {
+  it('7. VotazioniView displays user-facing empty state and hides milestone/backend jargon', async () => {
+    vi.spyOn(apiService, 'getPublicPolls').mockResolvedValue({ success: true, data: [] });
     render(
       <AppProvider>
         <VotazioniView />
       </AppProvider>
     );
 
-    expect(screen.getByText('Nessuna votazione attiva')).toBeTruthy();
+    expect(await screen.findByText('Nessuna votazione attiva')).toBeTruthy();
     expect(screen.queryByText(/Fase 2/i)).toBeNull();
     expect(screen.queryByText(/milestone di backend/i)).toBeNull();
     expect(screen.queryByText(/Attiva Modalità Demo/i)).toBeNull();

@@ -269,5 +269,123 @@ describe('Web Votazioni UI — Public & Admin Verification', () => {
     // Verifica la presenza dei comandi di lifecycle per bozza con candidati sufficienti
     await screen.findByText(/Gestisci Candidati \(2\)/i);
     expect(screen.getByRole('button', { name: /Apri Votazione/i })).toBeTruthy();
+    expect(document.querySelector('.admin-voting-layout--selected')).toBeTruthy();
   });
+
+  it('6. Public VotazioniView distinguishes offline/API error from a real empty list and retries explicitly', async () => {
+    const spy = vi.spyOn(apiService, 'getPublicPolls').mockResolvedValueOnce({
+      success: false,
+      status: 0,
+      errorCode: 'network_offline',
+      message: 'Server non raggiungibile (offline o connessione assente)',
+    });
+
+    render(
+      <AppProvider>
+        <VotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Impossibile caricare le votazioni');
+    expect(screen.queryByText('Nessuna votazione attiva')).toBeNull();
+    expect(screen.getByRole('alert')).toBeTruthy();
+
+    spy.mockResolvedValueOnce({ success: true, data: [] });
+    fireEvent.click(screen.getByRole('button', { name: /Riprova/i }));
+
+    await screen.findByText('Nessuna votazione attiva');
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it('7. Public VotazioniView shows a distinct detail error with retry instead of an endless spinner', async () => {
+    vi.spyOn(apiService, 'getPublicPolls').mockResolvedValue({
+      success: true,
+      data: [publicPollSummary],
+    });
+    vi.spyOn(apiService, 'getPublicPoll').mockResolvedValue({
+      success: false,
+      status: 500,
+      errorCode: 'internal_error',
+      message: 'Errore interno del server.',
+    });
+
+    render(
+      <AppProvider>
+        <VotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Impossibile caricare questa votazione');
+    expect(screen.queryByText('Caricamento sondaggio...')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('non è disponibile');
+    expect(screen.getByRole('button', { name: /Riprova/i })).toBeTruthy();
+  });
+
+  it('8. Public VotazioniView uses native, focusable radio controls for candidate selection', async () => {
+    vi.spyOn(apiService, 'getPublicPolls').mockResolvedValue({
+      success: true,
+      data: [publicPollSummary],
+    });
+    vi.spyOn(apiService, 'getPublicPoll').mockResolvedValue({
+      success: true,
+      data: publicPollOpenDetail,
+    });
+
+    render(
+      <AppProvider>
+        <VotazioniView />
+      </AppProvider>
+    );
+
+    const firstRadio = await screen.findByRole('radio', { name: 'Vota Mario Rossi' });
+    const secondRadio = screen.getByRole('radio', { name: 'Vota Luigi Bianchi' });
+    expect(screen.getAllByRole('radio')).toHaveLength(2);
+    expect((firstRadio as HTMLInputElement).type).toBe('radio');
+    expect((firstRadio as HTMLInputElement).name).toBe(`candidate-${POLL_OPEN_ID}`);
+
+    firstRadio.focus();
+    expect(document.activeElement).toBe(firstRadio);
+
+    fireEvent.click(secondRadio);
+    expect((secondRadio as HTMLInputElement).checked).toBe(true);
+    expect((firstRadio as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('9. Admin create dialog is an accessible dialog, exposes unavailable POTM/POM without simulating eligibility, and responds to Escape', async () => {
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Gestione Votazioni e Sondaggi');
+    const trigger = screen.getByRole('button', { name: /Nuova Votazione/i });
+    trigger.focus();
+    fireEvent.click(trigger);
+
+    const dialog = await screen.findByRole('dialog', { name: 'Nuova Votazione' });
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(document.querySelector('.admin-voting-dialog')).toBe(dialog);
+    expect(document.querySelector('style')?.textContent).toContain('min-width: 900px');
+    await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true));
+
+    const potmOption = screen.getByRole('option', { name: /POTM - Uomo Partita/i }) as HTMLOptionElement;
+    const monthOption = screen.getByRole('option', { name: /Giocatore del Mese/i }) as HTMLOptionElement;
+    expect(potmOption.disabled).toBe(true);
+    expect(monthOption.disabled).toBe(true);
+    expect(screen.getAllByText(/non disponibile/i)).toHaveLength(2);
+
+    const closeButton = screen.getByRole('button', { name: 'Chiudi' });
+    const submitButton = screen.getByRole('button', { name: 'Crea Bozza' });
+    submitButton.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(closeButton);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
 });

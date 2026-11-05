@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Vote,
   Award,
@@ -28,6 +28,64 @@ import type {
   PollVoteMode,
   PlayerDto,
 } from '@myteam/contracts';
+
+
+function useModalAccessibility(open: boolean, onClose: () => void) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+
+    const node = dialogRef.current;
+    const previouslyFocused = document.activeElement as HTMLElement | null;
+    const focusableSelector = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    const getFocusable = (): HTMLElement[] =>
+      node ? Array.from(node.querySelectorAll<HTMLElement>(focusableSelector)) : [];
+
+    const frame = window.requestAnimationFrame(() => {
+      const focusable = getFocusable();
+      (focusable[0] ?? node)?.focus();
+    });
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+
+      const focusable = getFocusable();
+      if (focusable.length === 0) {
+        event.preventDefault();
+        node?.focus();
+        return;
+      }
+
+      const first = focusable[0]!;
+      const last = focusable[focusable.length - 1]!;
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || !node?.contains(active))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !node?.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener('keydown', handleKeyDown);
+      previouslyFocused?.focus?.();
+    };
+  }, [open]);
+
+  return dialogRef;
+}
 
 export const AdminVotazioniView: React.FC = () => {
   const [polls, setPolls] = useState<PollDto[]>([]);
@@ -67,6 +125,12 @@ export const AdminVotazioniView: React.FC = () => {
 
   // Cancellazione
   const [showCancelModal, setShowCancelModal] = useState(false);
+
+  const createModalRef = useModalAccessibility(showCreateModal, () => setShowCreateModal(false));
+  const candidatesModalRef = useModalAccessibility(showCandidatesModal, () => setShowCandidatesModal(false));
+  const openModalRef = useModalAccessibility(showOpenModal, () => setShowOpenModal(false));
+  const announceModalRef = useModalAccessibility(showAnnounceModal, () => setShowAnnounceModal(false));
+  const cancelModalRef = useModalAccessibility(showCancelModal, () => setShowCancelModal(false));
   const [cancelReason, setCancelReason] = useState('');
 
   useEffect(() => {
@@ -123,7 +187,7 @@ export const AdminVotazioniView: React.FC = () => {
 
     if (createKind !== 'generic') {
       setErrorMsg(
-        'In questa versione le votazioni POTM e Giocatore del Mese richiedono le distinte ufficiali delle partite nel database (409 poll_eligibility_unavailable). È possibile creare sondaggi generici della squadra.'
+        'POTM e Giocatore del Mese non sono ancora disponibili: servono le distinte ufficiali delle partite. Puoi creare un sondaggio generico della squadra.'
       );
       return;
     }
@@ -271,6 +335,14 @@ export const AdminVotazioniView: React.FC = () => {
 
   return (
     <div style={{ maxWidth: '1000px', margin: '0 auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      <style>{`
+        .admin-voting-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+        @media (min-width: 900px) {
+          .admin-voting-layout.admin-voting-layout--selected { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+        }
+        .admin-voting-dialog { box-sizing: border-box; max-height: 90vh; overflow-y: auto; }
+        .admin-voting-dialog:focus { outline: none; }
+      `}</style>
       {/* Header */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div>
@@ -306,7 +378,7 @@ export const AdminVotazioniView: React.FC = () => {
 
       {/* Messaggi di feedback */}
       {errorMsg && (
-        <div style={{
+        <div role="alert" style={{
           backgroundColor: 'rgba(239, 68, 68, 0.1)',
           border: '1px solid rgba(239, 68, 68, 0.3)',
           borderRadius: '10px',
@@ -328,7 +400,7 @@ export const AdminVotazioniView: React.FC = () => {
       )}
 
       {successMsg && (
-        <div style={{
+        <div role="status" aria-live="polite" style={{
           backgroundColor: 'rgba(16, 185, 129, 0.1)',
           border: '1px solid rgba(16, 185, 129, 0.3)',
           borderRadius: '10px',
@@ -350,7 +422,7 @@ export const AdminVotazioniView: React.FC = () => {
       )}
 
       {/* Layout principale a 2 colonne: lista a sinistra, dettaglio a destra */}
-      <div style={{ display: 'grid', gridTemplateColumns: selectedPollId ? '1fr 1.3fr' : '1fr', gap: '20px' }}>
+      <div className={`admin-voting-layout${selectedPollId ? ' admin-voting-layout--selected' : ''}`}>
         {/* Colonna Elenco */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
           <h3 style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
@@ -734,20 +806,28 @@ export const AdminVotazioniView: React.FC = () => {
           zIndex: 1000,
           padding: '16px',
         }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            maxWidth: '480px',
-            width: '100%',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}>
+          <div
+            ref={createModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-poll-modal-title"
+            tabIndex={-1}
+            className="admin-voting-dialog"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '480px',
+              width: '100%',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Nuova Votazione</h3>
-              <button onClick={() => setShowCreateModal(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
+              <h3 id="create-poll-modal-title" style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Nuova Votazione</h3>
+              <button type="button" aria-label="Chiudi" onClick={() => setShowCreateModal(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
                 <X size={20} />
               </button>
             </div>
@@ -770,13 +850,16 @@ export const AdminVotazioniView: React.FC = () => {
                     fontSize: '0.9rem',
                   }}
                 >
-                  <option value="generic">Sondaggio Generico della Squadra (Attivo)</option>
-                  <option value="potm">POTM - Uomo Partita (Richiede distinta gara C2)</option>
-                  <option value="player_of_month">Giocatore del Mese (Richiede distinte periodo C2)</option>
+                  <option value="generic">Sondaggio Generico della Squadra</option>
+                  <option value="potm" disabled>POTM - Uomo Partita (non disponibile)</option>
+                  <option value="player_of_month" disabled>Giocatore del Mese (non disponibile)</option>
                 </select>
+                <p style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: '4px' }}>
+                  POTM e Giocatore del Mese saranno disponibili quando le distinte ufficiali delle partite saranno registrate. Nel frattempo puoi creare un sondaggio generico.
+                </p>
                 {createKind !== 'generic' && (
-                  <p style={{ fontSize: '0.75rem', color: '#f59e0b', marginTop: '4px' }}>
-                    Nota: il backend attuale risponde 409 eligibility_unavailable fino all'introduzione delle distinte ufficiali.
+                  <p role="alert" style={{ fontSize: '0.75rem', color: '#f59e0b', marginTop: '4px' }}>
+                    Questa tipologia non è ancora disponibile. Scegli un sondaggio generico.
                   </p>
                 )}
               </div>
@@ -906,26 +989,34 @@ export const AdminVotazioniView: React.FC = () => {
           zIndex: 1000,
           padding: '16px',
         }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            maxWidth: '540px',
-            width: '100%',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-            maxHeight: '90vh',
-          }}>
+          <div
+            ref={candidatesModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="poll-candidates-modal-title"
+            tabIndex={-1}
+            className="admin-voting-dialog"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '540px',
+              width: '100%',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+              maxHeight: '90vh',
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Seleziona Candidati</h3>
+                <h3 id="poll-candidates-modal-title" style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Seleziona Candidati</h3>
                 <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
                   Seleziona almeno 2 giocatori da includere nella votazione (max 60).
                 </p>
               </div>
-              <button onClick={() => setShowCandidatesModal(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
+              <button type="button" aria-label="Chiudi" onClick={() => setShowCandidatesModal(false)} style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}>
                 <X size={20} />
               </button>
             </div>
@@ -1025,18 +1116,26 @@ export const AdminVotazioniView: React.FC = () => {
           zIndex: 1000,
           padding: '16px',
         }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            maxWidth: '440px',
-            width: '100%',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Apri Votazione al Pubblico</h3>
+          <div
+            ref={openModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="open-poll-modal-title"
+            tabIndex={-1}
+            className="admin-voting-dialog"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '440px',
+              width: '100%',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <h3 id="open-poll-modal-title" style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Apri Votazione al Pubblico</h3>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               All'apertura i candidati vengono <strong>congelati in modo definitivo</strong>. Puoi impostare una data/ora di chiusura automatica o chiudere manualmente in seguito.
             </p>
@@ -1114,18 +1213,26 @@ export const AdminVotazioniView: React.FC = () => {
           zIndex: 1000,
           padding: '16px',
         }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            maxWidth: '480px',
-            width: '100%',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Annuncia Vincitore/i</h3>
+          <div
+            ref={announceModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="announce-poll-modal-title"
+            tabIndex={-1}
+            className="admin-voting-dialog"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '480px',
+              width: '100%',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <h3 id="announce-poll-modal-title" style={{ fontSize: '1.2rem', fontWeight: 800, color: '#ffffff' }}>Annuncia Vincitore/i</h3>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               Seleziona il candidato (o i candidati in caso di vittoria a pari merito) da annunciare. L'annuncio sblocca le percentuali e la classifica sul sito pubblico.
             </p>
@@ -1222,18 +1329,26 @@ export const AdminVotazioniView: React.FC = () => {
           zIndex: 1000,
           padding: '16px',
         }}>
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            maxWidth: '440px',
-            width: '100%',
-            padding: '24px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '16px',
-          }}>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 800, color: '#f87171' }}>Annulla Votazione</h3>
+          <div
+            ref={cancelModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cancel-poll-modal-title"
+            tabIndex={-1}
+            className="admin-voting-dialog"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              maxWidth: '440px',
+              width: '100%',
+              padding: '24px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <h3 id="cancel-poll-modal-title" style={{ fontSize: '1.2rem', fontWeight: 800, color: '#f87171' }}>Annulla Votazione</h3>
             <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
               L'annullamento è definitivo. Il sondaggio non sarà più visibile al pubblico e nessun voto potrà essere espresso.
             </p>

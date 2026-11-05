@@ -332,7 +332,7 @@ export const Navbar: React.FC = () => {
               >
                 <Users size={16} /> Rosa
               </button>
-              {isDemoData && (
+              {(isDemoData || isAuthenticated) && (
                 <>
                   <button
                     onClick={() => handleAdminNavClick('votazioni')}
@@ -340,16 +340,18 @@ export const Navbar: React.FC = () => {
                       ...navButtonStyle(adminTab === 'votazioni'),
                     }}
                   >
-                    <Vote size={16} /> Votazioni (Demo)
+                    <Vote size={16} /> Votazioni{isDemoData ? ' (Demo)' : ''}
                   </button>
-                  <button
-                    onClick={() => handleAdminNavClick('contenuti')}
-                    style={{
-                      ...navButtonStyle(adminTab === 'contenuti'),
-                    }}
-                  >
-                    <Layers size={16} /> Contenuti (Demo)
-                  </button>
+                  {isDemoData && (
+                    <button
+                      onClick={() => handleAdminNavClick('contenuti')}
+                      style={{
+                        ...navButtonStyle(adminTab === 'contenuti'),
+                      }}
+                    >
+                      <Layers size={16} /> Contenuti (Demo)
+                    </button>
+                  )}
                 </>
               )}
               <button
@@ -420,14 +422,16 @@ export const Navbar: React.FC = () => {
               <button onClick={() => handleAdminNavClick('rosa')} style={mobileNavButtonStyle(adminTab === 'rosa')}>
                 <Users size={18} /> Rosa
               </button>
-              {isDemoData && (
+              {(isDemoData || isAuthenticated) && (
                 <>
                   <button onClick={() => handleAdminNavClick('votazioni')} style={mobileNavButtonStyle(adminTab === 'votazioni')}>
-                    <Vote size={18} /> Votazioni (Demo)
+                    <Vote size={18} /> Votazioni{isDemoData ? ' (Demo)' : ''}
                   </button>
-                  <button onClick={() => handleAdminNavClick('contenuti')} style={mobileNavButtonStyle(adminTab === 'contenuti')}>
-                    <Layers size={18} /> Contenuti (Demo)
-                  </button>
+                  {isDemoData && (
+                    <button onClick={() => handleAdminNavClick('contenuti')} style={mobileNavButtonStyle(adminTab === 'contenuti')}>
+                      <Layers size={18} /> Contenuti (Demo)
+                    </button>
+                  )}
                 </>
               )}
               <button onClick={() => handleAdminNavClick('impostazioni')} style={mobileNavButtonStyle(adminTab === 'impostazioni')}>

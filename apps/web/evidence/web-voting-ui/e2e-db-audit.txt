@@ -1,0 +1,13 @@
+Ephemeral PostgreSQL 16 audit after Web E2E run (2026-11-05 UTC)
+Schema: test_qa_d4e73f63dff7496c9c508ac62ec1ac54
+
+SELECT p.title, p.status, count(v.id) AS votes
+FROM test_qa_d4e73f63dff7496c9c508ac62ec1ac54.polls p
+LEFT JOIN test_qa_d4e73f63dff7496c9c508ac62ec1ac54.poll_votes v ON v.poll_id = p.id
+WHERE p.title LIKE 'E2E Miglior prestazione 666877fc'
+GROUP BY p.id, p.title, p.status;
+
+              title               |  status   | votes
+----------------------------------+-----------+-------
+ E2E Miglior prestazione 666877fc | announced |     1
+(1 row)

@@ -49,9 +49,44 @@ In aderenza rigorosa ai contratti TypeBox e alle API effettive implementate dal 
 
 ---
 
-## 2. Verifica e Test Suite
+## 2. Remediation QA P1 (R2)
 
-- **Test d'integrazione frontend:** `apps/web/test/voting-ui-integration.test.tsx` (5 test completi passati).
-- **Test UX cleanup:** `apps/web/test/web-ux-cleanup.test.tsx` (8 test passati).
-- **Suite completa frontend:** 15 file di test, 171 test passati con successo (`vitest run`).
-- **Verifica contratti e typecheck:** `pnpm typecheck` e `pnpm check` puliti senza errori TypeScript.
+Stato di partenza verificato: branch `web/voting-ui`, worktree isolato, HEAD reale `48d1f5052fa7987be7120e6f6f18ca232c8dd0ea` (Core `3be200a` + cleanup UX cherry-pick `72a33eb`).
+
+1. **Accesso admin reale** — `Navbar.tsx`: la voce `Votazioni` è visibile per amministratori autenticati reali, oltre che in demo; `Contenuti` resta demo-only. Copertura desktop e mobile con `navbar-admin-voting.test.tsx`.
+2. **Stati pubblici distinti** — `VotazioniView.tsx`: loading lista, errore lista, empty reale, loading dettaglio ed errore dettaglio sono separati. Offline/API error non viene più mostrato come “nessuna votazione”; retry espliciti e messaggi `role="alert"`/`role="status"` con `aria-live`.
+3. **POTM/POM non simulati** — `AdminVotazioniView.tsx`: le opzioni POTM e Giocatore del Mese restano visibili ma disabilitate con copy utente “non disponibile”; la creazione reale è limitata ai sondaggi generici. Dipendenza Core documentata: `409 poll_eligibility_unavailable` finché non esistono distinte reali. Motore generico preservato.
+4. **Semantica e responsive** — candidati pubblici con `fieldset`, `legend` e input `radio` nativi; label del nome votante associata; modali admin con `role="dialog"`, `aria-modal`, `aria-labelledby`, focus iniziale, trap Tab, Escape e restore focus; layout admin a colonna singola sotto 900px.
+
+## 3. Verifica automatica
+
+- `pnpm check` (root): build, typecheck, test API e test integrazione API — PASS.
+- `pnpm --filter @myteam/web test`: **16 file, 176 test PASS** (inclusi accessibilità, stati errore, radio e dialog admin).
+- `pnpm --filter @myteam/web typecheck`: PASS.
+- `pnpm --filter @myteam/web build`: PASS.
+- `apps/web/test/voting-ui-integration.test.tsx`: 9 test PASS.
+- `apps/web/test/navbar-admin-voting.test.tsx`: 1 test PASS.
+
+## 4. E2E reale locale (non mock)
+
+Comando predisposto: `apps/web/e2e/voting-happy-path.py`.
+
+Stack verificato:
+- Web Vite su `http://127.0.0.1:5173`
+- API Fastify reale su `http://127.0.0.1:3000`, avviata da `tests/browser/start-test-api.ts`
+- PostgreSQL 16 effimero su `127.0.0.1:55473` (container `mp-web-voting-pg`)
+- Playwright Chromium headless, contesti separati per admin autenticato e guest
+- auth test-only esplicita, nessun tenant Logto o credenziale reale
+
+Flusso eseguito con esito **PASS**: admin crea un sondaggio generico, associa due candidati, apre la votazione, guest vota via HTTP, riceve cookie `mp_voter` `httpOnly`, il secondo voto viene rifiutato con `409 poll_already_voted`, la votazione viene chiusa senza leakage di percentuali/vincitori, poi annunciata e solo dopo l'annuncio i risultati pubblici diventano visibili. Verificati overflow 0 px a 390px e navigazione da tastiera sulle radio candidate.
+
+Evidenze:
+- `e2e-public-announced.png` — risultati pubblici dopo annuncio a 390px
+- `e2e-run.log` — checkpoint del run reale
+- `e2e-db-audit.txt` — audit PostgreSQL del sondaggio E2E: 1 riga in `poll_votes`, stato `announced`
+
+## 5. Integrazione e limiti
+
+- **Punti di integrazione con UX cleanup:** navbar admin reale preserva demo labels; stati pubblici e copy rimangono visitor-facing; nessuna introduzione di etichette tecniche nei testi pubblici.
+- **Dipendenze Core:** POTM/POM e relativi criteri di eleggibilità dipendono dalle distinte ufficiali e dal contratto Core; questa slice Web non li simula. La revisione Core in corso su sicurezza/proxy, gate published, expire e winners non è stata modificata né anticipata.
+- **Divieti rispettati:** nessuna modifica a `apps/api`, db, `packages/contracts`, `packages/stats`, integrations, dev-env, `docs/STATUS`, staging o produzione; nessun push/merge/deploy.
