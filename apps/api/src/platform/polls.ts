@@ -103,6 +103,21 @@ export function hashVoterKey(voterKey: string): string {
   return createHash("sha256").update(voterKey, "utf8").digest("hex");
 }
 
+/**
+ * Status a poll presents to the outside world. A poll whose `closes_at` has
+ * elapsed is reported as `closed` even before an admin performs the explicit
+ * close, so the public UI never offers a form that the API would refuse.
+ * This is a pure read-side projection: no GET writes anything.
+ */
+export function effectivePollStatus(
+  status: PollStatus,
+  closesAt: Date | string | null,
+  now: Date,
+): PollStatus {
+  if (status !== "open" || closesAt === null) return status;
+  return new Date(closesAt).getTime() <= now.getTime() ? "closed" : status;
+}
+
 export function isVoteWindowOpen(status: PollStatus, closesAt: Date | string | null, now: Date): boolean {
   if (status !== "open") return false;
   if (closesAt === null) return true;
@@ -237,7 +252,7 @@ export function adminVoteDto(row: VoteRowLike): AdminPollVoteDto {
   };
 }
 
-export function publicSummaryDto(row: PollRowLike): PublicPollSummaryDto {
+export function publicSummaryDto(row: PollRowLike, now: Date = new Date()): PublicPollSummaryDto {
   if (row.status === "draft" || row.status === "cancelled") {
     throw new Error("draft and cancelled polls are not exposed publicly");
   }
@@ -246,7 +261,7 @@ export function publicSummaryDto(row: PollRowLike): PublicPollSummaryDto {
     kind: row.kind,
     title: row.title,
     description: row.description,
-    status: row.status,
+    status: effectivePollStatus(row.status, row.closes_at, now) as "open" | "closed" | "announced",
     voteMode: row.vote_mode,
     matchId: row.match_id,
     periodStart: row.period_start,
@@ -261,8 +276,9 @@ export function publicPollDto(
   row: PollRowLike,
   candidates: CandidateRowLike[],
   winners: CandidateRowLike[],
+  now: Date = new Date(),
 ): PublicPollDto {
-  const summary = publicSummaryDto(row);
+  const summary = publicSummaryDto(row, now);
   const candidateDtos: PublicPollCandidateDto[] = candidates.map((candidate) => ({
     id: candidate.id,
     playerId: candidate.player_id,

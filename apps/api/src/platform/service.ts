@@ -1477,6 +1477,22 @@ export class PlatformService {
   ): Promise<AdminPollDto> {
     return inTransaction(this.pool, async (client) => {
       const poll = await this.lockPoll(client, pollId);
+      // A poll whose window elapsed is effectively closed. Announcing it is a
+      // mutation, so the transition is recorded rather than silently assumed;
+      // plain reads never write.
+      if (poll.status === "open" && !isVoteWindowOpen(poll.status, poll.closes_at, new Date())) {
+        await client.query(
+          `UPDATE polls
+           SET status = 'closed', closed_at = COALESCE(closes_at, now()), updated_at = now()
+           WHERE id = $1`,
+          [pollId],
+        );
+        await appendAudit(client, actor, "poll", pollId, "poll_auto_close", {
+          from: { before: "open", after: "closed" },
+          trigger: { before: null, after: "closes_at_elapsed" },
+        });
+        poll.status = "closed";
+      }
       if (poll.status !== "closed") throw new DomainError(409, "poll_status_conflict");
       const candidateIds = new Set(
         (
@@ -1550,17 +1566,23 @@ export class PlatformService {
         `SELECT ${POLL_COLUMNS}
          FROM polls
          WHERE status IN ('open', 'closed', 'announced')
-         ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END,
+         ORDER BY CASE
+                    WHEN status = 'announced' THEN 2
+                    WHEN status = 'open' AND (closes_at IS NULL OR closes_at > now()) THEN 0
+                    ELSE 1
+                  END,
                   COALESCE(announced_at, opens_at, created_at) DESC,
                   created_at DESC,
                   id`,
       )
     ).rows;
-    return rows.map(publicSummaryDto);
+    const now = new Date();
+    return rows.map((row) => publicSummaryDto(row, now));
   }
 
   async getPublicPoll(pollId: string): Promise<PublicPollDto> {
     await this.assertTeamPublished(this.pool);
+    const now = new Date();
     const poll = (
       await this.pool.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
     ).rows[0];
@@ -1593,7 +1615,7 @@ export class PlatformService {
             )
           ).rows
         : [];
-    return publicPollDto(poll, candidates, winners);
+    return publicPollDto(poll, candidates, winners, now);
   }
 
   async castVote(

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DomainError } from "../../src/platform/errors.js";
 import {
   assertAnnounceRequest,
+  effectivePollStatus,
   assertUniqueCandidateIds,
   computeShares,
   hashVoterKey,
@@ -151,6 +152,37 @@ test("the vote window is closed unless the poll is open and not expired", () => 
   assert.equal(isVoteWindowOpen("open", "2026-11-05T11:00:00.000Z", now), false);
   assert.equal(isVoteWindowOpen("closed", "2026-11-05T13:00:00.000Z", now), false);
   assert.equal(isVoteWindowOpen("announced", null, now), false);
+});
+
+test("an elapsed window is reported as closed without any write", () => {
+  const now = new Date("2026-11-05T12:00:00.000Z");
+  assert.equal(effectivePollStatus("open", "2026-11-05T13:00:00.000Z", now), "open");
+  assert.equal(effectivePollStatus("open", null, now), "open");
+  assert.equal(effectivePollStatus("open", "2026-11-05T11:59:59.000Z", now), "closed");
+  assert.equal(effectivePollStatus("open", now.toISOString(), now), "closed");
+  assert.equal(effectivePollStatus("closed", "2026-11-05T13:00:00.000Z", now), "closed");
+  assert.equal(effectivePollStatus("announced", "2026-11-05T11:00:00.000Z", now), "announced");
+});
+
+test("the public projection presents an expired poll as closed with no tallies", () => {
+  const expired = publicPollDto(
+    { ...row("open", 4), closes_at: "2026-11-05T11:00:00.000Z" },
+    [candidate(playerA, 4), candidate(playerB, 1)],
+    [],
+    new Date("2026-11-05T12:00:00.000Z"),
+  );
+  assert.equal(expired.status, "closed");
+  assert.deepEqual(expired.results, []);
+  assert.deepEqual(expired.winners, []);
+  assert.equal(expired.totalVotes, 0);
+
+  const running = publicPollDto(
+    { ...row("open", 4), closes_at: "2026-11-05T13:00:00.000Z" },
+    [candidate(playerA, 4)],
+    [],
+    new Date("2026-11-05T12:00:00.000Z"),
+  );
+  assert.equal(running.status, "open");
 });
 
 test("opening rejects a close time in the past and normalizes a future one", () => {

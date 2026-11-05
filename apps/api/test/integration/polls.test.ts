@@ -551,3 +551,154 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL voting engine: an elapsed window is effectively closed and auto-closes on mutation",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const databaseUrl = new URL(testDatabaseUrl!);
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+    const adminPool = new Pool({ connectionString: testDatabaseUrl });
+    const schema = `test_${randomUUID().replaceAll("-", "")}`;
+    let scopedPool: Pool | undefined;
+    let app: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      await adminPool.query(`CREATE SCHEMA "${schema}"`);
+      scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
+      await applyMigrations(scopedPool);
+
+      app = createApp({
+        logger: false,
+        pool: scopedPool,
+        verifyAdminToken: async (authorizationHeader) => {
+          if (authorizationHeader !== "Bearer admin") {
+            throw new DomainError(401, "authentication_required");
+          }
+          return { subject: "admin-user" };
+        },
+      });
+      const api = app;
+      const admin = (method: Method, url: string, payload?: object) =>
+        api.inject({
+          method,
+          url,
+          headers: { authorization: "Bearer admin" },
+          ...(payload === undefined ? {} : { payload }),
+        });
+      const publicCall = (method: Method, url: string, payload?: object) =>
+        api.inject({ method, url, ...(payload === undefined ? {} : { payload }) });
+
+      const season = (
+        await admin("POST", "/api/v1/admin/seasons", {
+          label: `Window ${randomUUID().slice(0, 8)}`,
+          startsOn: "2026-08-01",
+          endsOn: "2027-05-31",
+        })
+      ).json<{ id: string }>();
+      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Finestra Uno" })).json<{
+        id: string;
+      }>();
+      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Finestra Due" })).json<{
+        id: string;
+      }>();
+      await admin("PUT", "/api/v1/admin/team", {
+        name: "MyTeam Finestra",
+        crestUrl: "https://example.com/crest.png",
+        primaryColor: "#112233",
+        secondaryColor: "#FFFFFF",
+        currentSeasonId: season.id,
+      });
+      await admin("POST", "/api/v1/admin/team/publish");
+
+      const poll = (
+        await admin("POST", "/api/v1/admin/polls", { kind: "generic", title: "Sondaggio a scadenza" })
+      ).json<{ id: string }>();
+      const candidates = (
+        await admin("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+          playerIds: [playerA.id, playerB.id],
+        })
+      ).json<{ candidates: Array<{ id: string }> }>();
+      const winnerId = candidates.candidates[0]?.id;
+      assert.ok(winnerId);
+      assert.equal((await admin("POST", `/api/v1/admin/polls/${poll.id}/open`, {})).statusCode, 200);
+
+      const ballot = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
+        candidateId: winnerId,
+      });
+      assert.equal(ballot.statusCode, 200, ballot.payload);
+
+      // Simulate the clock passing: the window closes while nothing else runs.
+      await scopedPool.query(
+        `UPDATE polls
+         SET opens_at = now() - interval '2 hours', closes_at = now() - interval '1 hour'
+         WHERE id = $1`,
+        [poll.id],
+      );
+
+      const expiredView = await publicCall("GET", `/api/v1/public/polls/${poll.id}`);
+      assert.equal(expiredView.statusCode, 200, expiredView.payload);
+      const expired = expiredView.json<{ status: string; results: unknown[]; totalVotes: number }>();
+      assert.equal(expired.status, "closed", "an elapsed window must not be presented as open");
+      assert.deepEqual(expired.results, []);
+      assert.equal(expired.totalVotes, 0);
+
+      const listed = await publicCall("GET", "/api/v1/public/polls");
+      const listedPoll = listed
+        .json<Array<{ id: string; status: string }>>()
+        .find((entry) => entry.id === poll.id);
+      assert.equal(listedPoll?.status, "closed");
+
+      const lateVote = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
+        candidateId: winnerId,
+      });
+      assert.equal(lateVote.statusCode, 409, lateVote.payload);
+      assert.equal(lateVote.json<{ error: string }>().error, "poll_not_open");
+
+      // A GET must not have mutated anything.
+      const storedAfterRead = (
+        await scopedPool.query("SELECT status, closed_at FROM polls WHERE id = $1", [poll.id])
+      ).rows[0];
+      assert.equal(storedAfterRead.status, "open");
+      assert.equal(storedAfterRead.closed_at, null);
+      const auditAfterRead = (
+        await scopedPool.query(
+          "SELECT count(*)::int AS count FROM audit_events WHERE entity_type = 'poll' AND operation = 'poll_auto_close'",
+        )
+      ).rows[0];
+      assert.equal(auditAfterRead.count, 0);
+
+      // The first mutation records the transition instead of assuming it.
+      const announced = await admin("POST", `/api/v1/admin/polls/${poll.id}/announce`, {
+        winnerCandidateIds: [winnerId],
+      });
+      assert.equal(announced.statusCode, 200, announced.payload);
+      assert.equal(announced.json<{ status: string }>().status, "announced");
+
+      const operations = (
+        await scopedPool.query(
+          `SELECT operation FROM audit_events
+           WHERE entity_type = 'poll' AND entity_id = $1 ORDER BY recorded_at, id`,
+          [poll.id],
+        )
+      ).rows.map((entry) => entry.operation);
+      assert.deepEqual(operations, [
+        "poll_create",
+        "poll_candidates_replace",
+        "poll_open",
+        "poll_auto_close",
+        "poll_announce",
+      ]);
+      const closedAt = (
+        await scopedPool.query("SELECT closed_at FROM polls WHERE id = $1", [poll.id])
+      ).rows[0].closed_at;
+      assert.ok(closedAt instanceof Date, "auto-close must stamp closed_at");
+    } finally {
+      await app?.close();
+      await scopedPool?.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await adminPool.end();
+    }
+  },
+);
