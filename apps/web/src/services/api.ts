@@ -27,6 +27,18 @@ import type {
   MatchEventDto,
   AdminMatchEventsDto,
   PublicMatchScoreboardDto,
+  PublicPollsDto,
+  PublicPollDto,
+  PollVoteRequest,
+  PollVoteResponse,
+  AdminPollsDto,
+  AdminPollDto,
+  PollCreateRequest,
+  PollCandidatesReplaceRequest,
+  PollOpenRequest,
+  PollAnnounceRequest,
+  PollCancelRequest,
+  AdminPollVotesDto,
 } from '@myteam/contracts';
 import { authService } from './auth';
 import {
@@ -124,6 +136,16 @@ class ApiService {
   private mapErrorMessage(status: number, code: string): string {
     switch (status) {
       case 400:
+        if (code === 'poll_title_required') return 'Il titolo della votazione è obbligatorio.';
+        if (code === 'poll_potm_requires_match') return 'Il premio Uomo Partita richiede di selezionare una partita ufficiale.';
+        if (code === 'poll_potm_forbids_period') return 'Il premio Uomo Partita non supporta un intervallo di date.';
+        if (code === 'poll_month_requires_period') return 'Il premio Giocatore del Mese richiede data inizio e fine.';
+        if (code === 'poll_month_forbids_match') return 'Il premio Giocatore del Mese non si riferisce a una singola partita.';
+        if (code === 'poll_generic_forbids_context') return 'I sondaggi generici non devono avere partite o periodi associati.';
+        if (code === 'poll_voter_name_required') return 'Nome obbligatorio per confermare il voto in questa votazione.';
+        if (code === 'poll_voter_name_not_allowed') return 'Questa votazione è anonima: nessun nominativo consentito.';
+        if (code === 'poll_winner_required') return 'Seleziona almeno un vincitore per procedere con l\'annuncio.';
+        if (code === 'poll_candidates_count_invalid') return 'Un sondaggio richiede tra 2 e 60 candidati.';
         if (code === 'roster_membership_outside_season') {
           return 'Le date di appartenenza devono ricadere nell\'intervallo della stagione.';
         }
@@ -170,7 +192,15 @@ class ApiService {
           return 'Stagione sportiva specificata non trovata.';
         }
         return `Risorsa non trovata (${code}).`;
+      case 429:
+        if (code === 'poll_rate_limited') return 'Troppi tentativi di voto ravvicinati. Riprova tra poco.';
+        return 'Troppe richieste. Riprova tra qualche istante.';
       case 409:
+        if (code === 'poll_already_voted') return 'Hai già espresso il tuo voto in questa votazione con questo browser.';
+        if (code === 'poll_not_open') return 'Questa votazione non è aperta o è scaduta.';
+        if (code === 'poll_status_conflict') return 'Operazione non valida per lo stato attuale del sondaggio.';
+        if (code === 'poll_candidates_frozen') return 'I candidati sono congelati e non possono essere modificati.';
+        if (code === 'poll_eligibility_unavailable') return 'In questa versione i candidati POTM/Mese richiedono la distinta ufficiale delle partite, al momento non disponibile nel database.';
         if (code === 'season_label_exists') {
           return 'Una stagione con questa denominazione esiste già.';
         }
@@ -445,6 +475,111 @@ class ApiService {
       });
     }
     return list;
+  }
+
+  // ==========================================
+  // VOTAZIONI PUBBLICHE (Core Platform Voting Slice)
+  // Non richiedono token; usano cookie mp_voter
+  // ==========================================
+
+  /** Pubblico: elenco sondaggi visibili (open, closed, announced). */
+  async getPublicPolls(): Promise<ApiResult<PublicPollsDto>> {
+    return this.request<PublicPollsDto>('/api/v1/public/polls');
+  }
+
+  /** Pubblico: dettaglio sondaggio con candidati ed eventuali risultati (se announced). */
+  async getPublicPoll(id: string): Promise<ApiResult<PublicPollDto>> {
+    return this.request<PublicPollDto>(`/api/v1/public/polls/${encodeURIComponent(id)}`);
+  }
+
+  /** Pubblico: invio voto singolo. Un voto per browser (cookie mp_voter). */
+  async castVote(pollId: string, req: PollVoteRequest): Promise<ApiResult<PollVoteResponse>> {
+    return this.request<PollVoteResponse>(`/api/v1/public/polls/${encodeURIComponent(pollId)}/votes`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  // ==========================================
+  // VOTAZIONI AMMINISTRAZIONE (Core Platform Voting Slice)
+  // Richiedono Bearer token Logto
+  // ==========================================
+
+  /** Admin: elenco completo di tutti i sondaggi (inclusi draft e cancelled). */
+  async getAdminPolls(): Promise<ApiResult<AdminPollsDto>> {
+    return this.request<AdminPollsDto>('/api/v1/admin/polls');
+  }
+
+  /** Admin: dettaglio completo con conteggi voti e stato congelamento. */
+  async getAdminPoll(id: string): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(id)}`);
+  }
+
+  /** Admin: crea una nuova votazione in bozza (draft). */
+  async createAdminPoll(req: PollCreateRequest): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>('/api/v1/admin/polls', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Admin: sostituzione candidati (solo in stato draft). */
+  async replaceAdminPollCandidates(
+    pollId: string,
+    req: PollCandidatesReplaceRequest
+  ): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/candidates`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Admin: apre la votazione al pubblico (congela candidati). */
+  async openAdminPoll(pollId: string, req: PollOpenRequest): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/open`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Admin: chiude la votazione (blocca ulteriori voti). */
+  async closeAdminPoll(pollId: string): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/close`, {
+      method: 'POST',
+    });
+  }
+
+  /** Admin: annuncia i vincitori (sblocca risultati pubblici). */
+  async announceAdminPoll(
+    pollId: string,
+    req: PollAnnounceRequest
+  ): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/announce`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Admin: annulla la votazione (da draft, open o closed). */
+  async cancelAdminPoll(
+    pollId: string,
+    req: PollCancelRequest
+  ): Promise<ApiResult<AdminPollDto>> {
+    return this.request<AdminPollDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(req),
+    });
+  }
+
+  /** Admin: registro audit schede di voto ricevute (con voterName). */
+  async getAdminPollVotes(pollId: string): Promise<ApiResult<AdminPollVotesDto>> {
+    return this.request<AdminPollVotesDto>(`/api/v1/admin/polls/${encodeURIComponent(pollId)}/votes`);
   }
 
   getDemoMatchDetails(): typeof DEMO_MATCH_DETAILS {
