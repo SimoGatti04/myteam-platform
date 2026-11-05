@@ -24,6 +24,7 @@ export interface StatMatchEvent {
   readonly side: TeamSide;
   /** Giocatore della nostra squadra (obbligatorio se side === 'team', facoltativo o nullo se opponent) */
   readonly player?: StatEventPerson | null;
+  /** Assist dell'evento singolo: consentito nel dettaglio della gara, ma ESCLUSO da totali/classifiche pubbliche */
   readonly assist?: StatEventPerson | null;
   readonly minute?: number | null;
   readonly period?: number | null;
@@ -87,7 +88,11 @@ export interface StatMatch {
   readonly rosterCoverage?: MatchRosterCoverage;
 }
 
-export type AwardKind = "potm" | "player_of_the_month";
+/**
+ * Supporta sia 'player_of_month' (convenzione TypeBox Core @3be200a)
+ * sia 'player_of_the_month' (estensione compatibile).
+ */
+export type AwardKind = "potm" | "player_of_month" | "player_of_the_month";
 
 export interface StatAward {
   readonly id: string;
@@ -113,7 +118,7 @@ export interface StatAward {
   readonly isSharedWinner?: boolean;
   /**
    * Se il premio è associato a una specifica partita, specifica se la partita è ufficiale.
-   * Se matchId è fornito, il motore può validare che si tratti di gara ufficiale.
+   * Se matchId è fornito, il motore valida che si tratti di gara ufficiale.
    */
   readonly isOfficialMatch?: boolean;
 }

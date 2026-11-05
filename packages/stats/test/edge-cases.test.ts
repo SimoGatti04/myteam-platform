@@ -8,6 +8,7 @@ import {
   computeCoverageReport,
   computeLeaderboards,
 } from "../src/aggregators.js";
+import { adaptPollWinnersToAwards } from "../src/adapters.js";
 import type { StatAward, StatMatch } from "../src/types.js";
 
 describe("Edge Cases e Robustezza Statistiche", () => {
@@ -184,8 +185,83 @@ describe("Edge Cases e Robustezza Statistiche", () => {
     };
 
     const leaderboards = computeLeaderboards([playerB, playerA]);
-    // playerA ha fatto 5 gol in 5 presenze, playerB in 10 presenze -> playerA deve essere primo
     assert.equal(leaderboards.topScorers[0].playerId, "p-a");
     assert.equal(leaderboards.topScorers[1].playerId, "p-b");
+  });
+
+  it("garantisce esclusione totale di minutaggi e assist da totali pubblici (PUBLIC-WEB.md)", () => {
+    const matchWithAssist: StatMatch = {
+      id: "m-assist",
+      seasonId: "s-1",
+      isOfficial: true,
+      status: "completed",
+      teamScore: 1,
+      opponentScore: 0,
+      rosterCoverage: "full",
+      rosterEntries: [
+        { playerId: "p-scorer", playerName: "Scorer", wasStarter: true },
+        { playerId: "p-assister", playerName: "Assister", wasStarter: true },
+      ],
+      events: [
+        {
+          id: "ev-1",
+          kind: "goal",
+          side: "team",
+          player: { id: "p-scorer", displayName: "Scorer" },
+          assist: { id: "p-assister", displayName: "Assister" },
+          minute: 20,
+        },
+      ],
+    };
+
+    const stats = aggregateAllStats([matchWithAssist]);
+    const assister = stats.players.find((p) => p.playerId === "p-assister")!;
+    assert.equal(assister.appearances, 1);
+    assert.equal(assister.goals, 0);
+
+    const recordKeys = Object.keys(assister);
+    assert.equal(recordKeys.includes("assists"), false);
+    assert.equal(recordKeys.includes("totalMinutes"), false);
+    assert.equal(recordKeys.includes("minutesPlayed"), false);
+    assert.equal(recordKeys.includes("assistsPerMatch"), false);
+  });
+
+  it("è compatibile con i sondaggi annunciati dal motore votazioni Core @3be200a", () => {
+    const coreAnnouncedPoll = {
+      id: "poll-uuid-1",
+      kind: "player_of_month", // Formato Core @3be200a
+      title: "Player of the Month Ottobre",
+      status: "announced",
+      matchId: null,
+      seasonId: "s-1",
+      isOfficialMatch: true,
+      winners: [
+        { playerId: "p-1", displayName: "Vincitore 1" },
+        { playerId: "p-2", displayName: "Vincitore 2" },
+      ],
+    };
+
+    const awards = adaptPollWinnersToAwards(coreAnnouncedPoll);
+    assert.equal(awards.length, 2);
+    assert.equal(awards[0].isSharedWinner, true);
+    assert.equal(awards[1].isSharedWinner, true);
+
+    const players = aggregatePlayerStats([], awards);
+    const p1 = players.find((p) => p.playerId === "p-1");
+    const p2 = players.find((p) => p.playerId === "p-2");
+    assert.equal(p1?.playerOfTheMonthCount, 1);
+    assert.equal(p2?.playerOfTheMonthCount, 1);
+
+    const unannounced = adaptPollWinnersToAwards({
+      ...coreAnnouncedPoll,
+      status: "open",
+    });
+    assert.equal(unannounced.length, 0);
+
+    const generic = adaptPollWinnersToAwards({
+      ...coreAnnouncedPoll,
+      kind: "generic",
+    });
+    assert.equal(generic.length, 0);
   });
 });

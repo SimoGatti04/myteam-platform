@@ -327,7 +327,7 @@ export function aggregatePlayerStats(
       stat.awardedIds.add(award.id);
       if (award.kind === "potm") {
         stat.potmCount++;
-      } else if (award.kind === "player_of_the_month") {
+      } else if (award.kind === "player_of_the_month" || award.kind === "player_of_month") {
         stat.playerOfTheMonthCount++;
       }
     }

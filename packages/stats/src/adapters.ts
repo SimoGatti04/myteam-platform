@@ -166,3 +166,42 @@ export function adaptAward(input: GenericAwardInput): StatAward {
     isOfficialMatch: input.isOfficialMatch ?? input.is_official_match,
   };
 }
+
+/**
+ * Adapter per convertire i vincitori di un sondaggio annunciato (Core @3be200a) in StatAward.
+ * In conformità a docs/VOTING-ENGINE-FOUNDATION.md:
+ * - Solo sondaggi con status === 'announced'.
+ * - Solo kind 'potm' e 'player_of_month' (i sondaggi generici non sono premi ufficiali).
+ * - Una vittoria condivisa produce N riconoscimenti (+1 a ciascun vincitore).
+ * - I sondaggi non producono presenze o minuti.
+ */
+export function adaptPollWinnersToAwards(poll: {
+  id: string;
+  kind: string;
+  status: string;
+  matchId?: string | null;
+  seasonId?: string | null;
+  isOfficialMatch?: boolean;
+  winners?: Array<{ playerId: string; displayName?: string }>;
+}): StatAward[] {
+  if (poll.status !== "announced" || !poll.winners || poll.winners.length === 0) {
+    return [];
+  }
+  if (poll.kind !== "potm" && poll.kind !== "player_of_month" && poll.kind !== "player_of_the_month") {
+    return [];
+  }
+
+  const isSharedWinner = poll.winners.length > 1;
+
+  return poll.winners.map((w) => ({
+    id: `${poll.id}-winner-${w.playerId}`,
+    kind: (poll.kind === "player_of_month" ? "player_of_the_month" : poll.kind) as any,
+    playerId: w.playerId,
+    playerName: w.displayName,
+    matchId: poll.matchId ?? null,
+    seasonId: poll.seasonId ?? null,
+    isHistorical: false,
+    isSharedWinner,
+    isOfficialMatch: poll.isOfficialMatch ?? true,
+  }));
+}
