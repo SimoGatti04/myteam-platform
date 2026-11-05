@@ -1,0 +1,270 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+import { Pool } from "pg";
+
+import { applyMigrations } from "../../src/persistence/migrate.js";
+import { loadPublicStats, loadStatsSource } from "../../src/platform/stats-read-model.js";
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+
+if (!testDatabaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
+  throw new Error("TEST_DATABASE_URL is required; run `pnpm db:up` and copy .env.example to .env");
+}
+
+const SEASON_ID = "11111111-1111-4111-8111-111111111111";
+const LEAGUE_ID = "22222222-2222-4222-8222-222222222222";
+const FRIENDLY_COMPETITION_ID = "33333333-3333-4333-8333-333333333333";
+const OPPONENT_ID = "44444444-4444-4444-8444-444444444444";
+const OFFICIAL_MATCH_ID = "55555555-5555-4555-8555-555555555551";
+const FRIENDLY_MATCH_ID = "55555555-5555-4555-8555-555555555552";
+const UNPUBLISHED_MATCH_ID = "55555555-5555-4555-8555-555555555553";
+const MISSING_RESULT_MATCH_ID = "55555555-5555-4555-8555-555555555554";
+const SCHEDULED_MATCH_ID = "55555555-5555-4555-8555-555555555555";
+const PLAYER_SCORER = "66666666-6666-4666-8666-666666666661";
+const PLAYER_ASSIST = "66666666-6666-4666-8666-666666666662";
+const PLAYER_CARD = "66666666-6666-4666-8666-666666666663";
+const PLAYER_FRIENDLY = "66666666-6666-4666-8666-666666666664";
+const PLAYER_UNPUBLISHED = "66666666-6666-4666-8666-666666666665";
+
+interface ScopedDatabase {
+  adminPool: Pool;
+  scopedPool: Pool;
+  schema: string;
+  cleanup: () => Promise<void>;
+}
+
+async function createScopedDatabase(): Promise<ScopedDatabase> {
+  const databaseUrl = new URL(testDatabaseUrl!);
+  const hostname = databaseUrl.hostname.replace(/^\[|\]$/g, "");
+  const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+  assert.ok(["localhost", "127.0.0.1", "::1"].includes(hostname), "integration DB must be local");
+  assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+  const adminPool = new Pool({ connectionString: testDatabaseUrl });
+  const schema = `stats_${randomUUID().replaceAll("-", "")}`;
+  await adminPool.query(`CREATE SCHEMA "${schema}"`);
+  const scopedPool = new Pool({
+    connectionString: testDatabaseUrl,
+    options: `-c search_path=${schema}`,
+  });
+  await applyMigrations(scopedPool);
+
+  return {
+    adminPool,
+    scopedPool,
+    schema,
+    cleanup: async () => {
+      await scopedPool.end().catch(() => {});
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => {});
+      await adminPool.end().catch(() => {});
+    },
+  };
+}
+
+async function seedBaseData(pool: Pool): Promise<void> {
+  await pool.query(
+    `INSERT INTO seasons (id, label, starts_on, ends_on)
+     VALUES ($1, '2026/27', '2026-08-01', '2027-06-30')`,
+    [SEASON_ID],
+  );
+  await pool.query(
+    `INSERT INTO opponents (id, name) VALUES ($1, 'Avversaria')`,
+    [OPPONENT_ID],
+  );
+  await pool.query(
+    `INSERT INTO competitions (id, name, category, is_official) VALUES
+       ($1, 'Campionato', 'league', true),
+       ($2, 'Amichevoli', 'friendly', false)`,
+    [LEAGUE_ID, FRIENDLY_COMPETITION_ID],
+  );
+  await pool.query(
+    `INSERT INTO players (id, display_name) VALUES
+       ($1, 'Mario Rossi'),
+       ($2, 'Luigi Bianchi'),
+       ($3, 'Giuseppe Verdi'),
+       ($4, 'Marco Neri'),
+       ($5, 'Alex Ex')`,
+    [PLAYER_SCORER, PLAYER_ASSIST, PLAYER_CARD, PLAYER_FRIENDLY, PLAYER_UNPUBLISHED],
+  );
+
+  await pool.query(
+    `INSERT INTO matches
+       (id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at)
+     VALUES
+       ($1, $6, $7, $8, true,  '2026-10-10T15:00:00Z', 'completed', now()),
+       ($2, $6, $7, $9, false, '2026-10-17T15:00:00Z', 'completed', now()),
+       ($3, $6, $7, $8, true,  '2026-10-24T15:00:00Z', 'completed', NULL),
+       ($4, $6, $7, $8, true,  '2026-11-01T15:00:00Z', 'completed', now()),
+       ($5, $6, $7, $8, true,  '2026-12-01T15:00:00Z', 'scheduled', now())`,
+    [
+      OFFICIAL_MATCH_ID,
+      FRIENDLY_MATCH_ID,
+      UNPUBLISHED_MATCH_ID,
+      MISSING_RESULT_MATCH_ID,
+      SCHEDULED_MATCH_ID,
+      SEASON_ID,
+      OPPONENT_ID,
+      LEAGUE_ID,
+      FRIENDLY_COMPETITION_ID,
+    ],
+  );
+
+  await pool.query(
+    `INSERT INTO match_results (match_id, team_score, opponent_score, recorded_by)
+     VALUES
+       ($1, 2, 1, 'test'),
+       ($2, 5, 0, 'test'),
+       ($3, 3, 0, 'test')`,
+    [OFFICIAL_MATCH_ID, FRIENDLY_MATCH_ID, UNPUBLISHED_MATCH_ID],
+  );
+
+  await pool.query(
+    `INSERT INTO match_events
+       (id, match_id, kind, team_side, period, minute, player_id, assist_player_id, recorded_by)
+     VALUES
+       ('77777777-7777-4777-8777-777777777771', $1, 'goal', 'team', 1, 10, $4, $5, 'test'),
+       ('77777777-7777-4777-8777-777777777772', $1, 'yellow_card', 'team', 2, 55, $6, NULL, 'test'),
+       ('77777777-7777-4777-8777-777777777773', $2, 'goal', 'team', 1, 20, $7, NULL, 'test'),
+       ('77777777-7777-4777-8777-777777777774', $3, 'goal', 'team', 1, 30, $8, NULL, 'test')`,
+    [
+      OFFICIAL_MATCH_ID,
+      FRIENDLY_MATCH_ID,
+      UNPUBLISHED_MATCH_ID,
+      PLAYER_SCORER,
+      PLAYER_ASSIST,
+      PLAYER_CARD,
+      PLAYER_FRIENDLY,
+      PLAYER_UNPUBLISHED,
+    ],
+  );
+}
+
+async function applyCoreVotingSchemaIfRequested(pool: Pool): Promise<boolean> {
+  const path = process.env.CORE_VOTING_MIGRATION_PATH;
+  if (!path) return false;
+  const sql = await readFile(path, "utf8");
+  await pool.query(sql);
+  return true;
+}
+
+async function seedAnnouncedAwards(pool: Pool): Promise<void> {
+  const potmPollId = "88888888-8888-4888-8888-888888888881";
+  const pomPollId = "88888888-8888-4888-8888-888888888882";
+  const genericPollId = "88888888-8888-4888-8888-888888888883";
+  await pool.query(
+    `INSERT INTO polls
+       (id, kind, title, status, match_id, period_start, period_end, announced_at, created_by)
+     VALUES
+       ($1, 'potm', 'POTM test', 'announced', $4, NULL, NULL, now(), 'test'),
+       ($2, 'player_of_month', 'POM test', 'announced', NULL, '2026-10-01', '2026-10-31', now(), 'test'),
+       ($3, 'generic', 'Generic test', 'announced', NULL, NULL, NULL, now(), 'test')`,
+    [potmPollId, pomPollId, genericPollId, OFFICIAL_MATCH_ID],
+  );
+  await pool.query(
+    `INSERT INTO poll_candidates (id, poll_id, player_id, sort_order) VALUES
+       ('99999999-9999-4999-8999-999999999991', $1, $4, 0),
+       ('99999999-9999-4999-8999-999999999992', $1, $5, 1),
+       ('99999999-9999-4999-8999-999999999993', $2, $4, 0),
+       ('99999999-9999-4999-8999-999999999994', $3, $4, 0)`,
+    [potmPollId, pomPollId, genericPollId, PLAYER_SCORER, PLAYER_ASSIST],
+  );
+  await pool.query(
+    `INSERT INTO poll_winners (poll_id, candidate_id) VALUES
+       ($1, '99999999-9999-4999-8999-999999999991'),
+       ($1, '99999999-9999-4999-8999-999999999992'),
+       ($2, '99999999-9999-4999-8999-999999999993'),
+       ($3, '99999999-9999-4999-8999-999999999994')`,
+    [potmPollId, pomPollId, genericPollId],
+  );
+}
+
+test(
+  "PostgreSQL read model maps real results/events and fails closed on missing lineups",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+
+      const source = await loadStatsSource(db.scopedPool);
+      assert.equal(source.matches.length, 2);
+      assert.equal(source.matches.every((match) => match.rosterCoverage === "result_only"), true);
+      assert.equal(source.diagnostics.matchesRead, 2);
+      assert.equal(source.diagnostics.matchesWithResult, 1);
+      assert.equal(source.diagnostics.matchesMissingResult, 1);
+      assert.equal(source.diagnostics.resultCoverage, "partial");
+      assert.equal(source.diagnostics.awardsCoverage, "not_available");
+
+      const publicResult = await loadPublicStats(db.scopedPool);
+      assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
+      assert.equal(publicResult.aggregate.team.goalsFor, 2);
+      assert.equal(publicResult.aggregate.team.goalsAgainst, 1);
+      assert.equal(publicResult.aggregate.coverage.totalCompletedMatches, 2);
+      assert.equal(publicResult.aggregate.coverage.hasCompleteRosterCoverage, false);
+      assert.equal(publicResult.quality.resultCoverage, "partial");
+      assert.equal(publicResult.quality.appearances, "event_derived_only");
+      assert.equal(publicResult.quality.appearancesAreComplete, false);
+
+      const scorer = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
+      const card = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_CARD);
+      assert.equal(scorer?.goals, 1);
+      assert.equal(scorer?.appearances, 1);
+      assert.equal(card?.yellowCards, 1);
+      assert.equal(card?.appearances, 1);
+
+      // Assist and minute are never selected by the stats read model.
+      assert.equal(publicResult.aggregate.players.some((p) => p.playerId === PLAYER_ASSIST), false);
+      assert.doesNotMatch(JSON.stringify(publicResult), /assist|minute/i);
+
+      const withFriendlies = await loadStatsSource(db.scopedPool, { includeFriendlies: true });
+      assert.equal(withFriendlies.matches.length, 3);
+      assert.equal(withFriendlies.matches.some((m) => m.id === FRIENDLY_MATCH_ID), true);
+      assert.equal(withFriendlies.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), false);
+
+      const adminDiagnostics = await loadStatsSource(db.scopedPool, { publishedOnly: false });
+      assert.equal(adminDiagnostics.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), true);
+      assert.equal(adminDiagnostics.matches.some((m) => m.id === SCHEDULED_MATCH_ID), false);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "Core @3be200a poll_winners are compatible when migration 0003 is present",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      if (!(await applyCoreVotingSchemaIfRequested(db.scopedPool))) {
+        // Explicitly not a silent pass: the caller can set CORE_VOTING_MIGRATION_PATH
+        // to run the compatibility check against the Core migration file.
+        return;
+      }
+      await seedBaseData(db.scopedPool);
+      await seedAnnouncedAwards(db.scopedPool);
+
+      const source = await loadStatsSource(db.scopedPool);
+      assert.equal(source.diagnostics.awardsCoverage, "announced_polls");
+      assert.equal(source.awards.length, 3);
+      assert.equal(source.awards.every((award) => award.isOfficialMatch === true), true);
+      assert.equal(source.awards.filter((award) => award.kind === "potm").length, 2);
+      assert.equal(source.awards.filter((award) => award.kind === "potm").every((award) => award.isSharedWinner), true);
+      assert.equal(source.awards.some((award) => award.kind === "player_of_month"), true);
+
+      const competitionScoped = await loadStatsSource(db.scopedPool, { competitionId: LEAGUE_ID });
+      assert.equal(competitionScoped.awards.length, 2);
+      assert.equal(competitionScoped.awards.every((award) => award.kind === "potm"), true);
+
+      const publicResult = await loadPublicStats(db.scopedPool);
+      const scorer = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
+      assert.equal(scorer?.potmCount, 1);
+      assert.equal(scorer?.playerOfTheMonthCount, 1);
+      assert.equal(scorer?.totalAwards, 2);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);

@@ -123,7 +123,9 @@ export function adaptRosterEntry(input: GenericRosterInput): StatRosterEntry {
 export function adaptMatch(input: GenericMatchInput): StatMatch {
   const seasonId = (input.seasonId || input.season_id)!;
   const competitionId = input.competitionId ?? input.competition_id ?? null;
-  const isOfficial = input.isOfficial ?? input.is_official ?? true;
+  // Missing officiality is unknown, not official. Fail closed so a friendly
+  // cannot leak into default totals when a source omits the flag.
+  const isOfficial = input.isOfficial ?? input.is_official ?? false;
   const teamScore = input.teamScore ?? input.team_score ?? null;
   const opponentScore = input.opponentScore ?? input.opponent_score ?? null;
   const scheduledAt = input.scheduledAt ?? input.scheduled_at ?? null;

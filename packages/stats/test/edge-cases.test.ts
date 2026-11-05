@@ -7,8 +7,9 @@ import {
   aggregateTeamStats,
   computeCoverageReport,
   computeLeaderboards,
+  isAwardEligible,
 } from "../src/aggregators.js";
-import { adaptPollWinnersToAwards } from "../src/adapters.js";
+import { adaptMatch, adaptPollWinnersToAwards } from "../src/adapters.js";
 import type { StatAward, StatMatch } from "../src/types.js";
 
 describe("Edge Cases e Robustezza Statistiche", () => {
@@ -264,4 +265,110 @@ describe("Edge Cases e Robustezza Statistiche", () => {
     });
     assert.equal(generic.length, 0);
   });
+  it("tratta l'ufficialità mancante come non ufficiale, non come default ufficiale", () => {
+    const adapted = adaptMatch({
+      id: "m-missing-officiality",
+      season_id: "s-1",
+      status: "completed",
+      team_score: 1,
+      opponent_score: 0,
+    });
+    assert.equal(adapted.isOfficial, false);
+    assert.equal(aggregateTeamStats([adapted]).matchesPlayed, 0);
+
+    const explicitFriendly = adaptMatch({
+      id: "m-explicit-friendly",
+      season_id: "s-1",
+      is_official: false,
+      status: "completed",
+      team_score: 1,
+      opponent_score: 0,
+    });
+    assert.equal(aggregateTeamStats([explicitFriendly]).matchesPlayed, 0);
+  });
+
+  it("non considera completa una distinta presente senza dichiarazione di copertura", () => {
+    const match: StatMatch = {
+      id: "m-roster-no-coverage",
+      seasonId: "s-1",
+      isOfficial: true,
+      status: "completed",
+      teamScore: 1,
+      opponentScore: 0,
+      rosterEntries: [{ playerId: "p-1", wasStarter: true }],
+    };
+
+    const coverage = computeCoverageReport([match]);
+    assert.equal(coverage.matchesWithFullRoster, 0);
+    assert.equal(coverage.matchesWithPartialRoster, 1);
+    assert.equal(coverage.hasCompleteRosterCoverage, false);
+  });
+
+  it("non rende ufficiale un POTM privo di gara o attestazione esplicita", () => {
+    const unlinkedPotm: StatAward = {
+      id: "potm-unlinked",
+      kind: "potm",
+      playerId: "p-1",
+    };
+    assert.equal(isAwardEligible(unlinkedPotm, new Map()), false);
+
+    const attestedPotm: StatAward = {
+      id: "potm-attested",
+      kind: "potm",
+      playerId: "p-1",
+      isOfficialMatch: true,
+    };
+    assert.equal(isAwardEligible(attestedPotm, new Map()), true);
+  });
+
+  it("applica il filtro competizione ai premi e non attribuisce il POM a una singola competizione", () => {
+    const leagueMatch: StatMatch = {
+      id: "m-league",
+      seasonId: "s-1",
+      competitionId: "league",
+      isOfficial: true,
+      status: "completed",
+      teamScore: 1,
+      opponentScore: 0,
+    };
+    const cupMatch: StatMatch = {
+      id: "m-cup",
+      seasonId: "s-1",
+      competitionId: "cup",
+      isOfficial: true,
+      status: "completed",
+      teamScore: 2,
+      opponentScore: 0,
+    };
+    const awards: StatAward[] = [
+      {
+        id: "potm-league",
+        kind: "potm",
+        playerId: "p-1",
+        matchId: "m-league",
+        seasonId: "s-1",
+      },
+      {
+        id: "potm-cup",
+        kind: "potm",
+        playerId: "p-2",
+        matchId: "m-cup",
+        seasonId: "s-1",
+      },
+      {
+        id: "pom-s1",
+        kind: "player_of_month",
+        playerId: "p-3",
+        seasonId: "s-1",
+      },
+    ];
+
+    const players = aggregatePlayerStats([leagueMatch, cupMatch], awards, {
+      competitionId: "league",
+    });
+    assert.equal(players.find((p) => p.playerId === "p-1")?.potmCount, 1);
+    assert.equal(players.find((p) => p.playerId === "p-2")?.potmCount ?? 0, 0);
+    assert.equal(players.find((p) => p.playerId === "p-3")?.playerOfTheMonthCount ?? 0, 0);
+  });
+
 });

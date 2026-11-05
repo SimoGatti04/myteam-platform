@@ -23,6 +23,9 @@ importers:
       '@myteam/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@myteam/stats':
+        specifier: workspace:*
+        version: link:../../packages/stats
       fastify:
         specifier: ^5.12.8
         version: 5.12.8

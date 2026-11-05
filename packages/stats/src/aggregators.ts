@@ -161,9 +161,10 @@ export function computeCoverageReport(
     } else if (coverage === "result_only") {
       matchesWithoutRoster++;
     } else {
-      // In assenza di dichiarazione esplicita, valutiamo entries
+      // Una distinta presente non prova che la copertura sia completa:
+      // senza dichiarazione esplicita la trattiamo come parziale, mai come totale.
       if (m.rosterEntries && m.rosterEntries.length > 0) {
-        matchesWithFullRoster++;
+        matchesWithPartialRoster++;
       } else {
         matchesWithoutRoster++;
       }
@@ -199,14 +200,18 @@ export function isAwardEligible(
     if (match) {
       if (!match.isOfficial) return false;
       if (match.status !== "completed") return false;
-    } else if (award.isOfficialMatch === false) {
-      return false;
+      return true;
     }
-  } else if (award.isOfficialMatch === false) {
-    return false;
+    // If the linked match is not in the loaded perimeter, require an explicit
+    // official attestation. Missing context must not silently become official.
+    return award.isOfficialMatch === true;
   }
 
-  return true;
+  if (award.isOfficialMatch === false) return false;
+  // POTM is tied to a specific official match, so an unlinked POTM without an
+  // explicit official attestation is not reliable. Player of the Month is an
+  // official award by kind (including admin-recorded historical awards).
+  return award.kind === "potm" ? award.isOfficialMatch === true : true;
 }
 
 /**
@@ -310,14 +315,22 @@ export function aggregatePlayerStats(
 
   // 3. Processa i premi (POTM, Player of the Month)
   for (const award of awards) {
-    // Filtro stagionale per i premi, se specificato
-    if (filter.seasonId && award.seasonId && award.seasonId !== filter.seasonId) {
-      continue;
-    }
-
     // Regola: solo premi ammissibili (gare/competizioni ufficiali)
     if (!isAwardEligible(award, matchesById)) {
       continue;
+    }
+
+    // Applica lo stesso perimetro delle statistiche. Un premio legato a una
+    // gara deve ricadere nel filtro stagione/competizione; un Player of the
+    // Month non è attribuibile a una singola competizione, quindi non entra
+    // nei totali filtrati per competizione.
+    const linkedMatch = award.matchId ? matchesById.get(award.matchId) : undefined;
+    if (filter.seasonId) {
+      const awardSeasonId = linkedMatch?.seasonId ?? award.seasonId;
+      if (awardSeasonId !== filter.seasonId) continue;
+    }
+    if (filter.competitionId) {
+      if (!linkedMatch || linkedMatch.competitionId !== filter.competitionId) continue;
     }
 
     const stat = getOrCreate(award.playerId, award.playerName);
