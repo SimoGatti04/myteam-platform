@@ -74,3 +74,40 @@ Contratto versionato in `packages/contracts/src/platform.ts`; specifica e decisi
 - Il punteggio è autorevole e non viene derivato dagli eventi. Gli eventi registrati possono essere parziali: non vengono inventati marcatori, minuti, presenze o statistiche.
 
 Distinte/partecipazione effettiva, correzioni multi-fonte e override, sincronizzazione iOS, statistiche aggregate, votazioni e contenuti restano fuori da questa slice. Cfr. `docs/platform/BACKEND-DATA.md`, `docs/platform/MVP-HANDOFF.md` e `docs/decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md`.
+
+## Motore votazioni (slice additiva)
+
+Contratto in `packages/contracts/src/platform.ts`; specifica, limiti e coordinamento con le statistiche in `docs/VOTING-ENGINE-FOUNDATION.md`.
+
+### Rotte amministrative (richiedono token admin)
+
+| Metodo e percorso | Corpo | Risultato |
+| --- | --- | --- |
+| `GET /api/v1/admin/polls` | — | Array di `PollDto`, dal più recente |
+| `POST /api/v1/admin/polls` | `PollCreateRequest` | `201` con `AdminPollDto` (`candidates: []`) |
+| `GET /api/v1/admin/polls/{id}` | — | `AdminPollDto` con candidati, vincitori e conteggi |
+| `PUT /api/v1/admin/polls/{id}/candidates` | `{ playerIds: string[] }` | `AdminPollDto`; sostituzione completa, solo in `draft` |
+| `POST /api/v1/admin/polls/{id}/open` | `{ closesAt?: string \| null }` | `AdminPollDto` in `open` |
+| `POST /api/v1/admin/polls/{id}/close` | — | `AdminPollDto` in `closed` |
+| `POST /api/v1/admin/polls/{id}/announce` | `{ winnerCandidateIds: string[] }` | `AdminPollDto` in `announced` |
+| `POST /api/v1/admin/polls/{id}/cancel` | `{ reason?: string \| null }` | `AdminPollDto` in `cancelled` |
+| `GET /api/v1/admin/polls/{id}/votes` | — | Array di `AdminPollVoteDto`, incluso `voterName` |
+
+`PollCreateRequest` = `{ kind: 'potm'|'player_of_month'|'generic', title, description?, voteMode?: 'anonymous'|'named' (default `anonymous`), matchId?, periodStart?, periodEnd?, coverImageUrl? }`.
+
+Codici di errore stabili: `poll_title_required`, `poll_potm_requires_match`, `poll_potm_forbids_period`, `poll_month_requires_period`, `poll_month_forbids_match`, `poll_period_invalid`, `poll_generic_forbids_context` (400); `poll_not_found`, `match_not_found` (404); `poll_status_conflict`, `poll_candidates_frozen`, `poll_candidates_insufficient`, `poll_candidates_count_invalid`, `poll_candidates_duplicated`, `poll_eligibility_unavailable`, `poll_match_not_official`, `poll_match_cancelled` (409); `poll_winner_required`, `poll_winner_not_candidate`, `poll_winner_duplicated` (400).
+
+### Rotte pubbliche (senza token)
+
+| Metodo e percorso | Risultato |
+| --- | --- |
+| `GET /api/v1/public/polls` | `PublicPollSummaryDto[]` con soli stati `open`, `closed`, `announced` |
+| `GET /api/v1/public/polls/{id}` | `PublicPollDto`; `404 public_poll_not_found` se `draft`/`cancelled` o inesistente |
+| `POST /api/v1/public/polls/{id}/votes` | `{ candidateId, voterName? }` → `{ status: "recorded" }` |
+
+- Il voto richiede che il sondaggio sia `open` e nella finestra: altrimenti `409 poll_not_open`. Candidato non appartenente al sondaggio → `404 poll_candidate_not_found`.
+- `voterName` è obbligatorio per `voteMode = named` (`400 poll_voter_name_required`), vietato per `anonymous` (`400 poll_voter_name_not_allowed`).
+- Il serve emette il cookie `mp_voter` (UUID opaco, `HttpOnly`, `SameSite=Lax`, `Path=/`, 1 anno, `Secure` su HTTPS). Secondo voto con lo stesso identificativo → `409 poll_already_voted` anche in concorrenza. Terzo limite applicativo: `429 poll_rate_limited` (20 tentativi/minuto per chiave di rete).
+- `results`, `winners` e `totalVotes` sono esposti **solo** dopo `announce`; in `open`/`closed` valgono `[]`, `[]`, `0`.
+
+POTM e Player of the Month richiedono candidature provenienti dalla distinta, che il modello dati non contiene ancora: la selezione candidati fallisce chiusa con `409 poll_eligibility_unavailable`. Nessuna candidatura viene dedotta o inventata. Cfr. `docs/VOTING-ENGINE-FOUNDATION.md`.

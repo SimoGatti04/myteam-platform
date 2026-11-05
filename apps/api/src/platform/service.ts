@@ -14,6 +14,17 @@ import type {
   MatchResultDto,
   MatchResultUpsertRequest,
   MatchSchedulePatchRequest,
+  AdminPollDto,
+  AdminPollVotesDto,
+  PollAnnounceRequest,
+  PollCancelRequest,
+  PollCreateRequest,
+  PollDto,
+  PollOpenRequest,
+  PollVoteRequest,
+  PollVoteResponse,
+  PublicPollDto,
+  PublicPollsDto,
   MatchStatus,
   PublicMatchScoreboardDto,
   OpponentCreateRequest,
@@ -33,6 +44,24 @@ import type {
   AdminTeamDto,
 } from "@myteam/contracts";
 import { DomainError, isPostgresErrorCode } from "./errors.js";
+import {
+  MIN_CANDIDATES_TO_OPEN,
+  adminCandidateDto,
+  adminPollDto,
+  adminVoteDto,
+  assertAnnounceRequest,
+  assertUniqueCandidateIds,
+  isVoteWindowOpen,
+  pollDto,
+  publicPollDto,
+  publicSummaryDto,
+  validateCancelReason,
+  validateOpenRequest,
+  validatePollCreateRequest,
+  validateVoterName,
+  type CandidateRowLike,
+  type VoteRowLike,
+} from "./polls.js";
 
 export interface AdminActor {
   subject: string;
@@ -352,6 +381,46 @@ const MATCH_EVENT_COLUMNS = `e.id, e.match_id, e.kind, e.team_side, e.period, e.
 const MATCH_EVENT_JOINS = `FROM match_events e
   LEFT JOIN players p ON p.id = e.player_id
   LEFT JOIN players a ON a.id = e.assist_player_id`;
+
+interface PollRow extends QueryResultRow {
+  id: string;
+  kind: "potm" | "player_of_month" | "generic";
+  title: string;
+  description: string | null;
+  status: "draft" | "open" | "closed" | "announced" | "cancelled";
+  vote_mode: "anonymous" | "named";
+  match_id: string | null;
+  period_start: string | null;
+  period_end: string | null;
+  opens_at: Date | string | null;
+  closes_at: Date | string | null;
+  candidates_frozen_at: Date | string | null;
+  closed_at: Date | string | null;
+  announced_at: Date | string | null;
+  cover_image_url: string | null;
+  created_at: Date | string;
+  updated_at: Date | string;
+}
+
+interface PollCandidateRow extends QueryResultRow, CandidateRowLike {}
+
+interface PollVoteRow extends QueryResultRow, VoteRowLike {}
+
+const POLL_COLUMNS = `id, kind, title, description, status, vote_mode, match_id, period_start, period_end,
+  opens_at, closes_at, candidates_frozen_at, closed_at, announced_at, cover_image_url, created_at, updated_at`;
+
+const POLL_CANDIDATE_COLUMNS = `c.id, c.player_id, p.display_name, c.sort_order,
+  COALESCE(v.vote_count, 0)::int AS vote_count`;
+
+const POLL_CANDIDATE_JOINS = `FROM poll_candidates c
+  JOIN players p ON p.id = c.player_id
+  LEFT JOIN (
+    SELECT candidate_id, count(*) AS vote_count
+    FROM poll_votes
+    WHERE poll_id = $1
+    GROUP BY candidate_id
+  ) v ON v.candidate_id = c.id
+  WHERE c.poll_id = $1`;
 
 export class PlatformService {
   constructor(private readonly pool: Pool) {}
@@ -1177,5 +1246,370 @@ export class PlatformService {
       else scheduled.push(dto);
     }
     return { scheduled, toBeScheduled };
+  }
+
+  // --- Voting engine -------------------------------------------------------
+
+  private voteAttempts = new Map<string, number[]>();
+
+  /** Small in-memory guard; the durable rule is one stored vote per poll and voter key. */
+  private assertVoteRateLimit(rateKey: string, now: number): void {
+    const windowMs = 60_000;
+    const limit = 20;
+    const recent = (this.voteAttempts.get(rateKey) ?? []).filter((at) => now - at < windowMs);
+    if (recent.length >= limit) throw new DomainError(429, "poll_rate_limited");
+    recent.push(now);
+    this.voteAttempts.set(rateKey, recent);
+    if (this.voteAttempts.size > 5_000) {
+      for (const [key, stamps] of this.voteAttempts) {
+        if (stamps.every((at) => now - at >= windowMs)) this.voteAttempts.delete(key);
+      }
+    }
+  }
+
+  /**
+   * Row lock on the poll. Lifecycle changes take `FOR UPDATE` so they serialize
+   * against each other; vote casting takes `FOR SHARE` so concurrent voters do
+   * not queue behind one another but still cannot race a close/announce.
+   */
+  private async lockPoll(
+    client: PoolClient,
+    pollId: string,
+    mode: "update" | "share" = "update",
+  ): Promise<PollRow> {
+    const clause = mode === "share" ? "FOR SHARE" : "FOR UPDATE";
+    const row = (
+      await client.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1 ${clause}`, [pollId])
+    ).rows[0];
+    if (!row) throw new DomainError(404, "poll_not_found");
+    return row;
+  }
+
+  private async readAdminPoll(queryable: Pool | PoolClient, pollId: string): Promise<AdminPollDto> {
+    const poll = (
+      await queryable.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
+    ).rows[0];
+    if (!poll) throw new DomainError(404, "poll_not_found");
+    const candidates = (
+      await queryable.query<PollCandidateRow>(
+        `SELECT ${POLL_CANDIDATE_COLUMNS} ${POLL_CANDIDATE_JOINS} ORDER BY c.sort_order, c.id`,
+        [pollId],
+      )
+    ).rows.map(adminCandidateDto);
+    const winners = (
+      await queryable.query<PollCandidateRow>(
+        `SELECT ${POLL_CANDIDATE_COLUMNS}
+         FROM poll_winners w
+         JOIN poll_candidates c ON c.id = w.candidate_id AND c.poll_id = w.poll_id
+         JOIN players p ON p.id = c.player_id
+         LEFT JOIN (
+           SELECT candidate_id, count(*) AS vote_count
+           FROM poll_votes
+           WHERE poll_id = $1
+           GROUP BY candidate_id
+         ) v ON v.candidate_id = c.id
+         WHERE w.poll_id = $1
+         ORDER BY c.sort_order, c.id`,
+        [pollId],
+      )
+    ).rows.map((row) => ({
+      candidateId: row.id,
+      playerId: row.player_id,
+      displayName: row.display_name,
+      voteCount: Number(row.vote_count),
+    }));
+    return adminPollDto(poll, candidates, winners);
+  }
+
+  async createPoll(input: PollCreateRequest, actor: AdminActor): Promise<PollDto> {
+    const normalized = validatePollCreateRequest(input);
+    return inTransaction(this.pool, async (client) => {
+      if (normalized.kind === "potm") {
+        const match = (
+          await client.query<{ id: string; is_official: boolean; status: string }>(
+            "SELECT id, is_official, status FROM matches WHERE id = $1",
+            [normalized.matchId],
+          )
+        ).rows[0];
+        if (!match) throw new DomainError(404, "match_not_found");
+        if (!match.is_official) throw new DomainError(409, "poll_match_not_official");
+        if (match.status === "cancelled") throw new DomainError(409, "poll_match_cancelled");
+      }
+      const id = randomUUID();
+      const row = (
+        await client.query<PollRow>(
+          `INSERT INTO polls
+            (id, kind, title, description, vote_mode, match_id, period_start, period_end, cover_image_url, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+           RETURNING ${POLL_COLUMNS}`,
+          [
+            id,
+            normalized.kind,
+            normalized.title,
+            normalized.description,
+            normalized.voteMode,
+            normalized.matchId,
+            normalized.periodStart,
+            normalized.periodEnd,
+            normalized.coverImageUrl,
+            actor.subject,
+          ],
+        )
+      ).rows[0];
+      if (!row) throw new Error("Poll insert returned no row");
+      await appendAudit(client, actor, "poll", id, "poll_create", {
+        kind: { before: null, after: normalized.kind },
+        title: { before: null, after: normalized.title },
+        voteMode: { before: null, after: normalized.voteMode },
+        matchId: { before: null, after: normalized.matchId },
+        periodStart: { before: null, after: normalized.periodStart },
+        periodEnd: { before: null, after: normalized.periodEnd },
+      });
+      return pollDto(row);
+    });
+  }
+
+  async listAdminPolls(): Promise<PollDto[]> {
+    const rows = (
+      await this.pool.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls ORDER BY created_at DESC, id`)
+    ).rows;
+    return rows.map(pollDto);
+  }
+
+  async getAdminPoll(pollId: string): Promise<AdminPollDto> {
+    return this.readAdminPoll(this.pool, pollId);
+  }
+
+  async replacePollCandidates(
+    pollId: string,
+    playerIds: readonly string[],
+    actor: AdminActor,
+  ): Promise<AdminPollDto> {
+    const ids = assertUniqueCandidateIds(playerIds);
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId);
+      if (poll.status !== "draft") throw new DomainError(409, "poll_candidates_frozen");
+      // POTM and Player of the Month candidates must come from match lineups.
+      // Lineups are not modelled yet, so eligibility fails closed here instead
+      // of accepting invented candidates.
+      if (poll.kind !== "generic") throw new DomainError(409, "poll_eligibility_unavailable");
+
+      const found = await client.query<{ id: string }>(
+        "SELECT id FROM players WHERE id = ANY($1::uuid[])",
+        [ids],
+      );
+      if (found.rowCount !== ids.length) throw new DomainError(404, "poll_candidate_player_not_found");
+
+      await client.query("DELETE FROM poll_candidates WHERE poll_id = $1", [pollId]);
+      for (let index = 0; index < ids.length; index += 1) {
+        await client.query(
+          "INSERT INTO poll_candidates (id, poll_id, player_id, sort_order) VALUES ($1, $2, $3, $4)",
+          [randomUUID(), pollId, ids[index], index],
+        );
+      }
+      await appendAudit(client, actor, "poll", pollId, "poll_candidates_replace", {
+        playerIds: { before: null, after: ids },
+      });
+      return this.readAdminPoll(client, pollId);
+    });
+  }
+
+  async openPoll(pollId: string, input: PollOpenRequest, actor: AdminActor): Promise<AdminPollDto> {
+    const now = new Date();
+    const closesAt = validateOpenRequest(input, now);
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId);
+      if (poll.status !== "draft") throw new DomainError(409, "poll_status_conflict");
+      const count = (
+        await client.query<{ count: number }>(
+          "SELECT count(*)::int AS count FROM poll_candidates WHERE poll_id = $1",
+          [pollId],
+        )
+      ).rows[0]?.count ?? 0;
+      if (count < MIN_CANDIDATES_TO_OPEN) throw new DomainError(409, "poll_candidates_insufficient");
+      await client.query(
+        `UPDATE polls
+         SET status = 'open', opens_at = $2, closes_at = $3,
+             candidates_frozen_at = $2, updated_at = $2
+         WHERE id = $1`,
+        [pollId, now.toISOString(), closesAt],
+      );
+      await appendAudit(client, actor, "poll", pollId, "poll_open", {
+        closesAt: { before: null, after: closesAt },
+        candidateCount: { before: null, after: count },
+      });
+      return this.readAdminPoll(client, pollId);
+    });
+  }
+
+  async closePoll(pollId: string, actor: AdminActor): Promise<AdminPollDto> {
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId);
+      if (poll.status !== "open") throw new DomainError(409, "poll_status_conflict");
+      await client.query(
+        "UPDATE polls SET status = 'closed', closed_at = now(), updated_at = now() WHERE id = $1",
+        [pollId],
+      );
+      await appendAudit(client, actor, "poll", pollId, "poll_close", {
+        from: { before: "open", after: "closed" },
+      });
+      return this.readAdminPoll(client, pollId);
+    });
+  }
+
+  async announcePoll(
+    pollId: string,
+    input: PollAnnounceRequest,
+    actor: AdminActor,
+  ): Promise<AdminPollDto> {
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId);
+      if (poll.status !== "closed") throw new DomainError(409, "poll_status_conflict");
+      const candidateIds = new Set(
+        (
+          await client.query<{ id: string }>("SELECT id FROM poll_candidates WHERE poll_id = $1", [pollId])
+        ).rows.map((row) => row.id),
+      );
+      const winners = assertAnnounceRequest(input.winnerCandidateIds, candidateIds);
+      for (const candidateId of winners) {
+        await client.query(
+          "INSERT INTO poll_winners (poll_id, candidate_id) VALUES ($1, $2)",
+          [pollId, candidateId],
+        );
+      }
+      await client.query(
+        "UPDATE polls SET status = 'announced', announced_at = now(), updated_at = now() WHERE id = $1",
+        [pollId],
+      );
+      await appendAudit(client, actor, "poll", pollId, "poll_announce", {
+        winnerCandidateIds: { before: null, after: winners },
+      });
+      return this.readAdminPoll(client, pollId);
+    });
+  }
+
+  async cancelPoll(pollId: string, input: PollCancelRequest, actor: AdminActor): Promise<AdminPollDto> {
+    const reason = validateCancelReason(input);
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId);
+      if (poll.status === "announced" || poll.status === "cancelled") {
+        throw new DomainError(409, "poll_cannot_cancel");
+      }
+      await client.query(
+        "UPDATE polls SET status = 'cancelled', updated_at = now() WHERE id = $1",
+        [pollId],
+      );
+      await appendAudit(
+        client,
+        actor,
+        "poll",
+        pollId,
+        "poll_cancel",
+        { from: { before: poll.status, after: "cancelled" } },
+        reason,
+      );
+      return this.readAdminPoll(client, pollId);
+    });
+  }
+
+  async listAdminPollVotes(pollId: string): Promise<AdminPollVotesDto> {
+    const poll = (await this.pool.query("SELECT 1 FROM polls WHERE id = $1", [pollId])).rowCount;
+    if (poll === 0) throw new DomainError(404, "poll_not_found");
+    const rows = (
+      await this.pool.query<PollVoteRow>(
+        `SELECT v.id, v.poll_id, v.candidate_id, c.player_id, p.display_name,
+                v.voter_name, v.created_at
+         FROM poll_votes v
+         JOIN poll_candidates c ON c.id = v.candidate_id AND c.poll_id = v.poll_id
+         JOIN players p ON p.id = c.player_id
+         WHERE v.poll_id = $1
+         ORDER BY v.created_at DESC, v.id`,
+        [pollId],
+      )
+    ).rows;
+    return rows.map(adminVoteDto);
+  }
+
+  async listPublicPolls(): Promise<PublicPollsDto> {
+    const rows = (
+      await this.pool.query<PollRow>(
+        `SELECT ${POLL_COLUMNS}
+         FROM polls
+         WHERE status IN ('open', 'closed', 'announced')
+         ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'closed' THEN 1 ELSE 2 END,
+                  COALESCE(announced_at, opens_at, created_at) DESC,
+                  created_at DESC,
+                  id`,
+      )
+    ).rows;
+    return rows.map(publicSummaryDto);
+  }
+
+  async getPublicPoll(pollId: string): Promise<PublicPollDto> {
+    const poll = (
+      await this.pool.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
+    ).rows[0];
+    if (!poll || poll.status === "draft" || poll.status === "cancelled") {
+      throw new DomainError(404, "public_poll_not_found");
+    }
+    const candidates = (
+      await this.pool.query<PollCandidateRow>(
+        `SELECT ${POLL_CANDIDATE_COLUMNS} ${POLL_CANDIDATE_JOINS} ORDER BY c.sort_order, c.id`,
+        [pollId],
+      )
+    ).rows;
+    const winners =
+      poll.status === "announced"
+        ? (
+            await this.pool.query<PollCandidateRow>(
+              `SELECT ${POLL_CANDIDATE_COLUMNS}
+               FROM poll_winners w
+               JOIN poll_candidates c ON c.id = w.candidate_id AND c.poll_id = w.poll_id
+               JOIN players p ON p.id = c.player_id
+               LEFT JOIN (
+                 SELECT candidate_id, count(*) AS vote_count
+                 FROM poll_votes
+                 WHERE poll_id = $1
+                 GROUP BY candidate_id
+               ) v ON v.candidate_id = c.id
+               WHERE w.poll_id = $1
+               ORDER BY c.sort_order, c.id`,
+              [pollId],
+            )
+          ).rows
+        : [];
+    return publicPollDto(poll, candidates, winners);
+  }
+
+  async castVote(
+    pollId: string,
+    input: PollVoteRequest,
+    voterKeyHash: string,
+    rateKey: string,
+  ): Promise<PollVoteResponse> {
+    this.assertVoteRateLimit(rateKey, Date.now());
+    return inTransaction(this.pool, async (client) => {
+      const poll = await this.lockPoll(client, pollId, "share");
+      if (!isVoteWindowOpen(poll.status, poll.closes_at, new Date())) {
+        throw new DomainError(409, "poll_not_open");
+      }
+      const voterName = validateVoterName(poll.vote_mode, input.voterName);
+      const candidate = await client.query(
+        "SELECT 1 FROM poll_candidates WHERE id = $1 AND poll_id = $2",
+        [input.candidateId, pollId],
+      );
+      if (candidate.rowCount === 0) throw new DomainError(404, "poll_candidate_not_found");
+      try {
+        await client.query(
+          `INSERT INTO poll_votes (id, poll_id, candidate_id, voter_key_hash, voter_name)
+           VALUES ($1, $2, $3, $4, $5)`,
+          [randomUUID(), pollId, input.candidateId, voterKeyHash, voterName],
+        );
+      } catch (error) {
+        if (isPostgresErrorCode(error, "23505")) throw new DomainError(409, "poll_already_voted");
+        throw error;
+      }
+      return { status: "recorded" as const };
+    });
   }
 }

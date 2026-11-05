@@ -1,0 +1,433 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { Pool } from "pg";
+import { createApp } from "../../src/app.js";
+import { applyMigrations } from "../../src/persistence/migrate.js";
+import { DomainError } from "../../src/platform/errors.js";
+
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+
+type Method = "GET" | "POST" | "PUT";
+
+if (!testDatabaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
+  throw new Error("TEST_DATABASE_URL is required; run `pnpm db:up` and copy .env.example to .env");
+}
+
+test(
+  "PostgreSQL voting engine: lifecycle, one vote per browser key, audit and public privacy",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const databaseUrl = new URL(testDatabaseUrl!);
+    const hostname = databaseUrl.hostname.replace(/^\[|\]$/g, "");
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    assert.ok(["localhost", "127.0.0.1", "::1"].includes(hostname), "integration DB must be local");
+    assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+    const adminPool = new Pool({ connectionString: testDatabaseUrl });
+    const schema = `test_${randomUUID().replaceAll("-", "")}`;
+    let scopedPool: Pool | undefined;
+    let app: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      await adminPool.query(`CREATE SCHEMA "${schema}"`);
+      scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
+      assert.deepEqual(await applyMigrations(scopedPool), [
+        "0001-platform-core.sql",
+        "0002-match-results-and-events.sql",
+        "0003-voting-polls.sql",
+      ]);
+      assert.deepEqual(await applyMigrations(scopedPool), []);
+
+      app = createApp({
+        logger: false,
+        pool: scopedPool,
+        verifyAdminToken: async (authorizationHeader) => {
+          if (authorizationHeader === "Bearer denied") {
+            throw new DomainError(403, "admin_permission_required");
+          }
+          if (authorizationHeader !== "Bearer admin") {
+            throw new DomainError(401, "authentication_required");
+          }
+          return { subject: "admin-user" };
+        },
+      });
+      const api = app;
+
+      const call = (method: Method, url: string, payload?: object, authorization: string | null = "Bearer admin") =>
+        api.inject({
+          method,
+          url,
+          headers: authorization === null ? {} : { authorization },
+          ...(payload === undefined ? {} : { payload }),
+        });
+
+      // ---- admin setup ----
+      const season = (
+        await call("POST", "/api/v1/admin/seasons", {
+          label: `Vote ${randomUUID().slice(0, 8)}`,
+          startsOn: "2026-08-01",
+          endsOn: "2027-05-31",
+        })
+      ).json<{ id: string }>();
+
+      const playerA = (
+        await call("POST", "/api/v1/admin/players", { displayName: "Giocatore Uno" })
+      ).json<{ id: string }>();
+      const playerB = (
+        await call("POST", "/api/v1/admin/players", { displayName: "Giocatore Due" })
+      ).json<{ id: string }>();
+      const outsider = (
+        await call("POST", "/api/v1/admin/players", { displayName: "Fuori Rosa" })
+      ).json<{ id: string }>();
+
+      const opponent = (
+        await call("POST", "/api/v1/admin/opponents", { name: "Avversaria Vote" })
+      ).json<{ id: string }>();
+
+      const officialCompetition = (
+        await call("POST", "/api/v1/admin/competitions", {
+          name: "Campionato Vote",
+          category: "league",
+          isOfficial: true,
+        })
+      ).json<{ id: string }>();
+
+      await call("PUT", "/api/v1/admin/team", {
+        name: "MyTeam Vote",
+        crestUrl: "https://example.com/crest.png",
+        primaryColor: "#112233",
+        secondaryColor: "#FFFFFF",
+        currentSeasonId: season.id,
+      });
+
+      const createMatch = async (isOfficial: boolean, competitionId: string | null) => {
+        const response = await call("POST", "/api/v1/admin/matches", {
+          seasonId: season.id,
+          opponentId: opponent.id,
+          competitionId,
+          isOfficial,
+          scheduledAt: "2026-11-01T15:00:00.000Z",
+        });
+        assert.equal(response.statusCode, 201, response.payload);
+        return response.json<{ id: string }>().id;
+      };
+      const officialMatchId = await createMatch(true, officialCompetition.id);
+      const friendlyMatchId = await createMatch(false, null);
+
+      // ---- authorization ----
+      const unauthenticated = await call("GET", "/api/v1/admin/polls", undefined, null);
+      assert.equal(unauthenticated.statusCode, 401);
+      assert.equal(unauthenticated.json<{ error: string }>().error, "authentication_required");
+
+      const forbidden = await call("GET", "/api/v1/admin/polls", undefined, "Bearer denied");
+      assert.equal(forbidden.statusCode, 403);
+      assert.equal(forbidden.json<{ error: string }>().error, "admin_permission_required");
+
+      // ---- POTM eligibility stays closed until lineups exist ----
+      const friendlyPotm = await call("POST", "/api/v1/admin/polls", {
+        kind: "potm",
+        title: "POTM amichevole",
+        matchId: friendlyMatchId,
+      });
+      assert.equal(friendlyPotm.statusCode, 409, friendlyPotm.payload);
+      assert.equal(friendlyPotm.json<{ error: string }>().error, "poll_match_not_official");
+
+      const officialPotm = await call("POST", "/api/v1/admin/polls", {
+        kind: "potm",
+        title: "POTM ufficiale",
+        matchId: officialMatchId,
+      });
+      assert.equal(officialPotm.statusCode, 201, officialPotm.payload);
+      const potm = officialPotm.json<{ id: string; status: string; kind: string }>();
+      assert.equal(potm.status, "draft");
+      assert.equal(potm.kind, "potm");
+
+      const potmCandidates = await call("PUT", `/api/v1/admin/polls/${potm.id}/candidates`, {
+        playerIds: [playerA.id, playerB.id],
+      });
+      assert.equal(potmCandidates.statusCode, 409, potmCandidates.payload);
+      assert.equal(potmCandidates.json<{ error: string }>().error, "poll_eligibility_unavailable");
+
+      // ---- generic poll lifecycle ----
+      const created = await call("POST", "/api/v1/admin/polls", {
+        kind: "generic",
+        title: "Gol più bello di ottobre",
+        description: "Sondaggio del mese",
+        voteMode: "named",
+      });
+      assert.equal(created.statusCode, 201, created.payload);
+      const poll = created.json<{ id: string; status: string; voteMode: string; candidates: unknown[] }>();
+      assert.equal(poll.status, "draft");
+      assert.equal(poll.voteMode, "named");
+      assert.deepEqual(poll.candidates, []);
+
+      const countInvalid = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+        playerIds: [playerA.id],
+      });
+      assert.equal(countInvalid.statusCode, 400, countInvalid.payload);
+      assert.equal(countInvalid.json<{ error: string }>().error, "poll_candidates_count_invalid");
+
+      const candidates = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+        playerIds: [playerA.id, playerB.id],
+      });
+      assert.equal(candidates.statusCode, 200, candidates.payload);
+      const candidateIds = candidates
+        .json<{ candidates: Array<{ id: string; playerId: string }> }>()
+        .candidates.map((entry) => entry.id);
+      assert.equal(candidateIds.length, 2);
+
+      // a draft poll is not reachable through the public API
+      const draftList = await call("GET", "/api/v1/public/polls", undefined, null);
+      assert.equal(draftList.statusCode, 200);
+      assert.ok(
+        !draftList.json<Array<{ id: string }>>().some((entry) => entry.id === poll.id),
+        "draft polls must not be listed publicly",
+      );
+      const draftPublic = await call("GET", `/api/v1/public/polls/${poll.id}`, undefined, null);
+      assert.equal(draftPublic.statusCode, 404, draftPublic.payload);
+      assert.equal(draftPublic.json<{ error: string }>().error, "public_poll_not_found");
+
+      const voteOnDraft = await call("POST", `/api/v1/public/polls/${poll.id}/votes`, {
+        candidateId: candidateIds[0],
+        voterName: "Tifoso",
+      }, null);
+      assert.equal(voteOnDraft.statusCode, 409, voteOnDraft.payload);
+      assert.equal(voteOnDraft.json<{ error: string }>().error, "poll_not_open");
+
+      const openInPast = await call("POST", `/api/v1/admin/polls/${poll.id}/open`, {
+        closesAt: "2020-01-01T00:00:00.000Z",
+      });
+      assert.equal(openInPast.statusCode, 400, openInPast.payload);
+      assert.equal(openInPast.json<{ error: string }>().error, "poll_closes_at_in_past");
+
+      const opened = await call("POST", `/api/v1/admin/polls/${poll.id}/open`, {
+        closesAt: "2030-01-01T00:00:00.000Z",
+      });
+      assert.equal(opened.statusCode, 200, opened.payload);
+      const openedPoll = opened.json<{ status: string; candidatesFrozenAt: string | null }>();
+      assert.equal(openedPoll.status, "open");
+      assert.ok(openedPoll.candidatesFrozenAt);
+
+      const replaceAfterOpen = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+        playerIds: [playerA.id, playerB.id],
+      });
+      assert.equal(replaceAfterOpen.statusCode, 409, replaceAfterOpen.payload);
+      assert.equal(replaceAfterOpen.json<{ error: string }>().error, "poll_candidates_frozen");
+
+      // open polls expose candidates but never live tallies
+      const openPublic = await call("GET", `/api/v1/public/polls/${poll.id}`, undefined, null);
+      assert.equal(openPublic.statusCode, 200, openPublic.payload);
+      const openView = openPublic.json<{
+        status: string;
+        candidates: Array<{ id: string }>;
+        results: unknown[];
+        winners: unknown[];
+        totalVotes: number;
+        createdBy?: string;
+      }>();
+      assert.equal(openView.status, "open");
+      assert.equal(openView.candidates.length, 2);
+      assert.deepEqual(openView.results, []);
+      assert.deepEqual(openView.winners, []);
+      assert.equal(openView.totalVotes, 0);
+      assert.equal(openView.createdBy, undefined);
+
+      // ---- voting ----
+      const namedVoteMissing = await call(
+        "POST",
+        `/api/v1/public/polls/${poll.id}/votes`,
+        { candidateId: candidateIds[0] },
+        null,
+      );
+      assert.equal(namedVoteMissing.statusCode, 400, namedVoteMissing.payload);
+      assert.equal(namedVoteMissing.json<{ error: string }>().error, "poll_voter_name_required");
+
+      const notCandidate = await call(
+        "POST",
+        `/api/v1/public/polls/${poll.id}/votes`,
+        { candidateId: randomUUID(), voterName: "Tifoso" },
+        null,
+      );
+      assert.equal(notCandidate.statusCode, 404, notCandidate.payload);
+      assert.equal(notCandidate.json<{ error: string }>().error, "poll_candidate_not_found");
+
+      const firstVote = await call(
+        "POST",
+        `/api/v1/public/polls/${poll.id}/votes`,
+        { candidateId: candidateIds[0], voterName: "Tifoso Uno" },
+        null,
+      );
+      assert.equal(firstVote.statusCode, 200, firstVote.payload);
+      assert.deepEqual(firstVote.json<{ status: string }>(), { status: "recorded" });
+      const setCookie = firstVote.headers["set-cookie"];
+      assert.ok(setCookie, "a voter cookie must be issued");
+      const cookieHeader = String(setCookie);
+      assert.match(cookieHeader, /^mp_voter=[0-9a-f-]{36};/);
+      assert.match(cookieHeader, /HttpOnly/);
+      assert.match(cookieHeader, /SameSite=Lax/);
+      const voterCookie = cookieHeader.split(";")[0];
+
+      const duplicateVote = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: voterCookie },
+        payload: { candidateId: candidateIds[1], voterName: "Tifoso Uno" },
+      });
+      assert.equal(duplicateVote.statusCode, 409, duplicateVote.payload);
+      assert.equal(duplicateVote.json<{ error: string }>().error, "poll_already_voted");
+
+      // the raw browser key must never be persisted
+      const voteRows = (
+        await scopedPool.query("SELECT voter_key_hash, voter_name FROM poll_votes WHERE poll_id = $1", [poll.id])
+      ).rows;
+      assert.equal(voteRows.length, 1);
+      assert.match(voteRows[0].voter_key_hash, /^[0-9a-f]{64}$/);
+      assert.notEqual(voteRows[0].voter_key_hash, voterCookie);
+      assert.equal(voteRows[0].voter_name, "Tifoso Uno");
+
+      const voteCount = (
+        await scopedPool.query("SELECT count(*)::int AS count FROM poll_votes WHERE poll_id = $1", [poll.id])
+      ).rows[0];
+      assert.equal(voteCount.count, 1);
+
+      // ---- concurrent voters: the unique voter key must hold under a race ----
+      const racePoll = (
+        await call("POST", "/api/v1/admin/polls", { kind: "generic", title: "Sondaggio concorrente" })
+      ).json<{ id: string }>();
+      const raceCandidates = (
+        await call("PUT", `/api/v1/admin/polls/${racePoll.id}/candidates`, {
+          playerIds: [playerA.id, playerB.id],
+        })
+      ).json<{ candidates: Array<{ id: string }> }>();
+      const raceCandidatesOpen = await call("POST", `/api/v1/admin/polls/${racePoll.id}/open`, {});
+      assert.equal(raceCandidatesOpen.statusCode, 200, raceCandidatesOpen.payload);
+
+      const raceCandidateId = raceCandidates.candidates[0]?.id;
+      assert.ok(raceCandidateId);
+      const raceCookie = `mp_voter=${randomUUID()}`;
+      const raceVote = () =>
+        api.inject({
+          method: "POST",
+          url: `/api/v1/public/polls/${racePoll.id}/votes`,
+          headers: { cookie: raceCookie },
+          payload: { candidateId: raceCandidateId },
+        });
+      const raceResults = await Promise.all([raceVote(), raceVote(), raceVote()]);
+      const raceStatuses = raceResults.map((entry) => entry.statusCode).sort();
+      assert.deepEqual(raceStatuses, [200, 409, 409]);
+      assert.ok(
+        raceResults
+          .filter((entry) => entry.statusCode === 409)
+          .every((entry) => entry.json<{ error: string }>().error === "poll_already_voted"),
+      );
+      const raceStored = (
+        await scopedPool.query("SELECT count(*)::int AS count FROM poll_votes WHERE poll_id = $1", [racePoll.id])
+      ).rows[0];
+      assert.equal(raceStored.count, 1, "exactly one ballot must be stored for a single browser key");
+      await call("POST", `/api/v1/admin/polls/${racePoll.id}/cancel`, { reason: "test cleanup" });
+
+      // ---- close and announce ----
+      const closed = await call("POST", `/api/v1/admin/polls/${poll.id}/close`);
+      assert.equal(closed.statusCode, 200, closed.payload);
+      assert.equal(closed.json<{ status: string }>().status, "closed");
+
+      const voteAfterClose = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        payload: { candidateId: candidateIds[0], voterName: "Tifoso Due" },
+      });
+      assert.equal(voteAfterClose.statusCode, 409, voteAfterClose.payload);
+      assert.equal(voteAfterClose.json<{ error: string }>().error, "poll_not_open");
+
+      const badWinner = await call("POST", `/api/v1/admin/polls/${poll.id}/announce`, {
+        winnerCandidateIds: [outsider.id],
+      });
+      assert.equal(badWinner.statusCode, 400, badWinner.payload);
+      assert.equal(badWinner.json<{ error: string }>().error, "poll_winner_not_candidate");
+
+      const announced = await call("POST", `/api/v1/admin/polls/${poll.id}/announce`, {
+        winnerCandidateIds: [candidateIds[0]],
+      });
+      assert.equal(announced.statusCode, 200, announced.payload);
+      const announcedPoll = announced.json<{ status: string; winners: Array<{ candidateId: string }> }>();
+      assert.equal(announcedPoll.status, "announced");
+      assert.deepEqual(
+        announcedPoll.winners.map((entry) => entry.candidateId),
+        [candidateIds[0]],
+      );
+
+      const announcedPublic = await call("GET", `/api/v1/public/polls/${poll.id}`, undefined, null);
+      assert.equal(announcedPublic.statusCode, 200, announcedPublic.payload);
+      const announcedView = announcedPublic.json<{
+        status: string;
+        totalVotes: number;
+        results: Array<{ candidateId: string; votes: number; share: number }>;
+        winners: Array<{ id: string }>;
+      }>();
+      assert.equal(announcedView.status, "announced");
+      assert.equal(announcedView.totalVotes, 1);
+      assert.deepEqual(
+        announcedView.results.map((entry) => [entry.candidateId, entry.votes, entry.share]),
+        [
+          [candidateIds[0], 1, 1],
+          [candidateIds[1], 0, 0],
+        ],
+      );
+      assert.deepEqual(
+        announcedView.winners.map((entry) => entry.id),
+        [candidateIds[0]],
+      );
+
+      // ---- audit trail for the whole lifecycle ----
+      const audit = (
+        await scopedPool.query(
+          `SELECT operation, actor_subject, changes FROM audit_events
+           WHERE entity_type = 'poll' AND entity_id = $1 ORDER BY recorded_at, id`,
+          [poll.id],
+        )
+      ).rows;
+      assert.deepEqual(
+        audit.map((entry) => entry.operation),
+        ["poll_create", "poll_candidates_replace", "poll_open", "poll_close", "poll_announce"],
+      );
+      assert.ok(audit.every((entry) => entry.actor_subject === "admin-user"));
+      assert.deepEqual(audit[1].changes, {
+        playerIds: { before: null, after: [playerA.id, playerB.id] },
+      });
+      assert.deepEqual(audit[3].changes, { from: { before: "open", after: "closed" } });
+
+      // ---- cancel path ----
+      const cancellable = await call("POST", "/api/v1/admin/polls", {
+        kind: "generic",
+        title: "Sondaggio annullato",
+      });
+      const cancellableId = cancellable.json<{ id: string }>().id;
+      const cancelled = await call("POST", `/api/v1/admin/polls/${cancellableId}/cancel`, {
+        reason: "duplicato",
+      });
+      assert.equal(cancelled.statusCode, 200, cancelled.payload);
+      assert.equal(cancelled.json<{ status: string }>().status, "cancelled");
+      const cancelledPublic = await call("GET", `/api/v1/public/polls/${cancellableId}`, undefined, null);
+      assert.equal(cancelledPublic.statusCode, 404, cancelledPublic.payload);
+
+      // ---- admin vote inspection ----
+      const votes = await call("GET", `/api/v1/admin/polls/${poll.id}/votes`);
+      assert.equal(votes.statusCode, 200, votes.payload);
+      const voteList = votes.json<Array<{ voterName: string | null; candidateId: string }>>();
+      assert.equal(voteList.length, 1);
+      const recordedVote = voteList[0];
+      assert.ok(recordedVote);
+      assert.equal(recordedVote.voterName, "Tifoso Uno");
+      assert.equal(recordedVote.candidateId, candidateIds[0]);
+
+      const missingPoll = await call("GET", `/api/v1/admin/polls/${randomUUID()}`);
+      assert.equal(missingPoll.statusCode, 404, missingPoll.payload);
+      assert.equal(missingPoll.json<{ error: string }>().error, "poll_not_found");
+    } finally {
+      await app?.close();
+      await scopedPool?.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await adminPool.end();
+    }
+  },
+);

@@ -369,3 +369,229 @@ export type MatchEventCreateRequest = Static<typeof MatchEventCreateRequestSchem
 export type MatchEventDto = Static<typeof MatchEventSchema>;
 export type AdminMatchEventsDto = Static<typeof AdminMatchEventsSchema>;
 export type PublicMatchScoreboardDto = Static<typeof PublicMatchScoreboardSchema>;
+
+// ---------------------------------------------------------------------------
+// Voting engine (polls). Foundational slice: POTM, Player of the Month and
+// generic polls share one engine. Candidate eligibility for POTM and Player of
+// the Month depends on match lineups, which are not part of the current data
+// model yet; the API fails closed instead of inferring eligibility (see
+// docs/VOTING-ENGINE-FOUNDATION.md).
+// ---------------------------------------------------------------------------
+
+export const PollKindSchema = Type.Union([
+  Type.Literal("potm"),
+  Type.Literal("player_of_month"),
+  Type.Literal("generic"),
+]);
+
+export const PollStatusSchema = Type.Union([
+  Type.Literal("draft"),
+  Type.Literal("open"),
+  Type.Literal("closed"),
+  Type.Literal("announced"),
+  Type.Literal("cancelled"),
+]);
+
+export const PollVoteModeSchema = Type.Union([
+  Type.Literal("anonymous"),
+  Type.Literal("named"),
+]);
+
+export const PollCreateRequestSchema = Type.Object(
+  {
+    kind: PollKindSchema,
+    title: Type.String({ minLength: 1, maxLength: 140 }),
+    description: Type.Optional(Type.Union([Type.String({ maxLength: 1000 }), Type.Null()])),
+    voteMode: Type.Optional(PollVoteModeSchema),
+    matchId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    periodStart: Type.Optional(Type.Union([DateSchema, Type.Null()])),
+    periodEnd: Type.Optional(Type.Union([DateSchema, Type.Null()])),
+    coverImageUrl: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])),
+  },
+  { additionalProperties: false },
+);
+
+export const PollCandidatesReplaceRequestSchema = Type.Object(
+  { playerIds: Type.Array(UuidSchema, { minItems: 1, maxItems: 60 }) },
+  { additionalProperties: false },
+);
+
+export const PollOpenRequestSchema = Type.Object(
+  { closesAt: Type.Optional(Type.Union([DateTimeSchema, Type.Null()])) },
+  { additionalProperties: false },
+);
+
+export const PollAnnounceRequestSchema = Type.Object(
+  { winnerCandidateIds: Type.Array(UuidSchema, { minItems: 1, maxItems: 60 }) },
+  { additionalProperties: false },
+);
+
+export const PollCancelRequestSchema = Type.Object(
+  { reason: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])) },
+  { additionalProperties: false },
+);
+
+export const PollVoteRequestSchema = Type.Object(
+  {
+    candidateId: UuidSchema,
+    voterName: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 80 }), Type.Null()])),
+  },
+  { additionalProperties: false },
+);
+
+const PollNullableString = Type.Union([Type.String(), Type.Null()]);
+const PollNullableDate = Type.Union([DateSchema, Type.Null()]);
+const PollNullableDateTime = Type.Union([DateTimeSchema, Type.Null()]);
+
+export const PollSchema = Type.Object(
+  {
+    id: UuidSchema,
+    kind: PollKindSchema,
+    title: Type.String(),
+    description: PollNullableString,
+    status: PollStatusSchema,
+    voteMode: PollVoteModeSchema,
+    matchId: Type.Union([UuidSchema, Type.Null()]),
+    periodStart: PollNullableDate,
+    periodEnd: PollNullableDate,
+    opensAt: PollNullableDateTime,
+    closesAt: PollNullableDateTime,
+    candidatesFrozenAt: PollNullableDateTime,
+    closedAt: PollNullableDateTime,
+    announcedAt: PollNullableDateTime,
+    coverImageUrl: PollNullableString,
+    createdAt: DateTimeSchema,
+    updatedAt: DateTimeSchema,
+  },
+  { additionalProperties: false },
+);
+
+export const AdminPollsSchema = Type.Array(PollSchema);
+
+export const AdminPollCandidateSchema = Type.Object(
+  {
+    id: UuidSchema,
+    playerId: UuidSchema,
+    displayName: Type.String(),
+    sortOrder: Type.Integer({ minimum: 0 }),
+    voteCount: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+const AdminPollWinnerSchema = Type.Object(
+  {
+    candidateId: UuidSchema,
+    playerId: UuidSchema,
+    displayName: Type.String(),
+    voteCount: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
+export const AdminPollSchema = Type.Composite(
+  [
+    PollSchema,
+    Type.Object({
+      candidates: Type.Array(AdminPollCandidateSchema),
+      winners: Type.Array(AdminPollWinnerSchema),
+      totalVotes: Type.Integer({ minimum: 0 }),
+    }),
+  ],
+  { additionalProperties: false },
+);
+
+export const AdminPollVoteSchema = Type.Object(
+  {
+    id: UuidSchema,
+    pollId: UuidSchema,
+    candidateId: UuidSchema,
+    playerId: UuidSchema,
+    playerDisplayName: Type.String(),
+    voterName: PollNullableString,
+    createdAt: DateTimeSchema,
+  },
+  { additionalProperties: false },
+);
+
+export const AdminPollVotesSchema = Type.Array(AdminPollVoteSchema);
+
+export const PublicPollSummarySchema = Type.Object(
+  {
+    id: UuidSchema,
+    kind: PollKindSchema,
+    title: Type.String(),
+    description: PollNullableString,
+    status: Type.Union([Type.Literal("open"), Type.Literal("closed"), Type.Literal("announced")]),
+    voteMode: PollVoteModeSchema,
+    matchId: Type.Union([UuidSchema, Type.Null()]),
+    periodStart: PollNullableDate,
+    periodEnd: PollNullableDate,
+    opensAt: PollNullableDateTime,
+    closesAt: PollNullableDateTime,
+    coverImageUrl: PollNullableString,
+  },
+  { additionalProperties: false },
+);
+
+export const PublicPollsSchema = Type.Array(PublicPollSummarySchema);
+
+export const PublicPollCandidateSchema = Type.Object(
+  {
+    id: UuidSchema,
+    playerId: UuidSchema,
+    displayName: Type.String(),
+  },
+  { additionalProperties: false },
+);
+
+const PublicPollResultSchema = Type.Object(
+  {
+    candidateId: UuidSchema,
+    playerId: UuidSchema,
+    displayName: Type.String(),
+    votes: Type.Integer({ minimum: 0 }),
+    share: Type.Number({ minimum: 0, maximum: 1 }),
+  },
+  { additionalProperties: false },
+);
+
+export const PublicPollSchema = Type.Composite(
+  [
+    PublicPollSummarySchema,
+    Type.Object({
+      candidates: Type.Array(PublicPollCandidateSchema),
+      // Empty until the poll is manually announced: no live counts leak.
+      winners: Type.Array(PublicPollCandidateSchema),
+      results: Type.Array(PublicPollResultSchema),
+      totalVotes: Type.Integer({ minimum: 0 }),
+    }),
+  ],
+  { additionalProperties: false },
+);
+
+export const PollVoteResponseSchema = Type.Object(
+  { status: Type.Literal("recorded") },
+  { additionalProperties: false },
+);
+
+export type PollKind = Static<typeof PollKindSchema>;
+export type PollStatus = Static<typeof PollStatusSchema>;
+export type PollVoteMode = Static<typeof PollVoteModeSchema>;
+export type PollCreateRequest = Static<typeof PollCreateRequestSchema>;
+export type PollCandidatesReplaceRequest = Static<typeof PollCandidatesReplaceRequestSchema>;
+export type PollOpenRequest = Static<typeof PollOpenRequestSchema>;
+export type PollAnnounceRequest = Static<typeof PollAnnounceRequestSchema>;
+export type PollCancelRequest = Static<typeof PollCancelRequestSchema>;
+export type PollVoteRequest = Static<typeof PollVoteRequestSchema>;
+export type PollDto = Static<typeof PollSchema>;
+export type AdminPollsDto = Static<typeof AdminPollsSchema>;
+export type AdminPollCandidateDto = Static<typeof AdminPollCandidateSchema>;
+export type AdminPollDto = Static<typeof AdminPollSchema>;
+export type AdminPollVoteDto = Static<typeof AdminPollVoteSchema>;
+export type AdminPollVotesDto = Static<typeof AdminPollVotesSchema>;
+export type PublicPollSummaryDto = Static<typeof PublicPollSummarySchema>;
+export type PublicPollsDto = Static<typeof PublicPollsSchema>;
+export type PublicPollCandidateDto = Static<typeof PublicPollCandidateSchema>;
+export type PublicPollDto = Static<typeof PublicPollSchema>;
+export type PollVoteResponse = Static<typeof PollVoteResponseSchema>;

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
@@ -23,8 +24,20 @@ import {
   MatchSchema,
   OpponentCreateRequestSchema,
   OpponentSchema,
+  AdminPollSchema,
+  AdminPollsSchema,
+  AdminPollVotesSchema,
   PlayerCreateRequestSchema,
   PlayerSchema,
+  PollAnnounceRequestSchema,
+  PollCancelRequestSchema,
+  PollCandidatesReplaceRequestSchema,
+  PollCreateRequestSchema,
+  PollOpenRequestSchema,
+  PollVoteRequestSchema,
+  PollVoteResponseSchema,
+  PublicPollSchema,
+  PublicPollsSchema,
   PublicMatchSchema,
   PublicMatchesSchema,
   PublicMatchScoreboardSchema,
@@ -47,6 +60,12 @@ import type {
   MatchSchedulePatchRequest,
   OpponentCreateRequest,
   PlayerCreateRequest,
+  PollAnnounceRequest,
+  PollCancelRequest,
+  PollCandidatesReplaceRequest,
+  PollCreateRequest,
+  PollOpenRequest,
+  PollVoteRequest,
   RosterMembershipCreateRequest,
   RosterMembershipEndRequest,
   SeasonCreateRequest,
@@ -55,6 +74,11 @@ import type {
 import { DomainError } from "./errors.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { PlatformService } from "./service.js";
+import {
+  VOTER_COOKIE_MAX_AGE_SECONDS,
+  VOTER_COOKIE_NAME,
+  hashVoterKey,
+} from "./polls.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -319,6 +343,110 @@ export function registerPlatformRoutes(
           return reply.code(outcome.created ? 201 : 200).send(outcome.event);
         },
       );
+      const pollIdParams = {
+        type: "object",
+        required: ["id"],
+        properties: { id: { type: "string", format: "uuid" } },
+        additionalProperties: false,
+      } as const;
+
+      admin.get(
+        "/polls",
+        { schema: { response: { 200: AdminPollsSchema, ...errorResponses } } },
+        async () => service.listAdminPolls(),
+      );
+
+      admin.post<{ Body: PollCreateRequest }>(
+        "/polls",
+        {
+          schema: {
+            body: PollCreateRequestSchema,
+            response: { 200: AdminPollSchema, 201: AdminPollSchema, ...errorResponses },
+          },
+        },
+        async (request, reply) => {
+          const poll = await service.createPoll(request.body, requireActor(request));
+          return reply.code(201).send({ ...poll, candidates: [], winners: [], totalVotes: 0 });
+        },
+      );
+
+      admin.get<{ Params: { id: string } }>(
+        "/polls/:id",
+        { schema: { params: pollIdParams, response: { 200: AdminPollSchema, ...errorResponses } } },
+        async (request) => service.getAdminPoll(request.params.id),
+      );
+
+      admin.put<{ Params: { id: string }; Body: PollCandidatesReplaceRequest }>(
+        "/polls/:id/candidates",
+        {
+          schema: {
+            params: pollIdParams,
+            body: PollCandidatesReplaceRequestSchema,
+            response: { 200: AdminPollSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.replacePollCandidates(
+            request.params.id,
+            request.body.playerIds,
+            requireActor(request),
+          ),
+      );
+
+      admin.post<{ Params: { id: string }; Body: PollOpenRequest }>(
+        "/polls/:id/open",
+        {
+          schema: {
+            params: pollIdParams,
+            body: PollOpenRequestSchema,
+            response: { 200: AdminPollSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.openPoll(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.post<{ Params: { id: string } }>(
+        "/polls/:id/close",
+        { schema: { params: pollIdParams, response: { 200: AdminPollSchema, ...errorResponses } } },
+        async (request) => service.closePoll(request.params.id, requireActor(request)),
+      );
+
+      admin.post<{ Params: { id: string }; Body: PollAnnounceRequest }>(
+        "/polls/:id/announce",
+        {
+          schema: {
+            params: pollIdParams,
+            body: PollAnnounceRequestSchema,
+            response: { 200: AdminPollSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.announcePoll(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.post<{ Params: { id: string }; Body: PollCancelRequest }>(
+        "/polls/:id/cancel",
+        {
+          schema: {
+            params: pollIdParams,
+            body: PollCancelRequestSchema,
+            response: { 200: AdminPollSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.cancelPoll(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.get<{ Params: { id: string } }>(
+        "/polls/:id/votes",
+        {
+          schema: {
+            params: pollIdParams,
+            response: { 200: AdminPollVotesSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.listAdminPollVotes(request.params.id),
+      );
     },
     { prefix: "/api/v1/admin" },
   );
@@ -372,6 +500,82 @@ export function registerPlatformRoutes(
     { schema: { response: { 200: PublicMatchesSchema, ...errorResponses } } },
     async () => service.getPublicMatches(),
   );
+
+  const publicPollIdParams = {
+    type: "object",
+    required: ["id"],
+    properties: { id: { type: "string", format: "uuid" } },
+    additionalProperties: false,
+  } as const;
+
+  app.get(
+    "/api/v1/public/polls",
+    { schema: { response: { 200: PublicPollsSchema, ...errorResponses } } },
+    async () => service.listPublicPolls(),
+  );
+
+  app.get<{ Params: { id: string } }>(
+    "/api/v1/public/polls/:id",
+    { schema: { params: publicPollIdParams, response: { 200: PublicPollSchema, ...errorResponses } } },
+    async (request) => service.getPublicPoll(request.params.id),
+  );
+
+  app.post<{ Params: { id: string }; Body: PollVoteRequest }>(
+    "/api/v1/public/polls/:id/votes",
+    {
+      schema: {
+        params: publicPollIdParams,
+        body: PollVoteRequestSchema,
+        response: { 200: PollVoteResponseSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const knownKey = readVoterCookie(request);
+      const voterKey = knownKey ?? randomUUID();
+      if (knownKey === null) {
+        reply.header("set-cookie", serializeVoterCookie(voterKey, request.protocol === "https"));
+      }
+      return service.castVote(
+        request.params.id,
+        request.body,
+        hashVoterKey(voterKey),
+        request.ip,
+      );
+    },
+  );
+}
+
+/** Reads the opaque per-browser voting key; it never carries user identity. */
+function readVoterCookie(request: FastifyRequest): string | null {
+  const header = request.headers.cookie;
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const separator = part.indexOf("=");
+    if (separator < 0) continue;
+    if (part.slice(0, separator).trim() !== VOTER_COOKIE_NAME) continue;
+    let value: string;
+    try {
+      value = decodeURIComponent(part.slice(separator + 1).trim());
+    } catch {
+      return null;
+    }
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+      ? value
+      : null;
+  }
+  return null;
+}
+
+function serializeVoterCookie(value: string, secure: boolean): string {
+  const parts = [
+    `${VOTER_COOKIE_NAME}=${value}`,
+    "Path=/",
+    `Max-Age=${VOTER_COOKIE_MAX_AGE_SECONDS}`,
+    "HttpOnly",
+    "SameSite=Lax",
+  ];
+  if (secure) parts.push("Secure");
+  return parts.join("; ");
 }
 
 function requireActor(request: FastifyRequest): AdminActor {
