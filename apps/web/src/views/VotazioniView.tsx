@@ -60,52 +60,12 @@ export const VotazioniView: React.FC = () => {
           </div>
 
           <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#ffffff', marginBottom: '8px' }}>
-            Votazioni Ufficiali — Modulo in Fase 2
+            Nessuna votazione attiva
           </h2>
 
-          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '580px', margin: '0 auto 24px auto', lineHeight: '1.5' }}>
-            Il motore unico per il Player of the Match (POTM) e il Player of the Month richiede l'integrazione del sistema di voto certificato, anti-tampering e anonimizzato nel backend Core. In questa prima fase (W1-R1 / C1), le API di voto non sono ancora attive sul server.
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '580px', margin: '0 auto', lineHeight: '1.5' }}>
+            Le votazioni per il migliore in campo (Player of the Match) e i sondaggi ufficiali saranno aperti al termine delle prossime gare ufficiali.
           </p>
-
-          <div style={{
-            backgroundColor: 'rgba(245, 158, 11, 0.05)',
-            border: '1px dashed rgba(245, 158, 11, 0.3)',
-            borderRadius: '12px',
-            padding: '16px 20px',
-            maxWidth: '520px',
-            margin: '0 auto',
-            textAlign: 'left',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fbbf24', fontSize: '0.85rem', fontWeight: 700 }}>
-              <Sparkles size={16} /> Vuoi esplorare l'anteprima dell'esperienza di voto?
-            </div>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-              Puoi attivare la <strong>Modalità Demo</strong> per testare l'interfaccia di voto grafica con candidati dimostrativi.
-            </p>
-            <button
-              onClick={() => setDataMode('demo')}
-              style={{
-                alignSelf: 'flex-start',
-                marginTop: '4px',
-                padding: '8px 14px',
-                borderRadius: '8px',
-                backgroundColor: 'rgba(245, 158, 11, 0.15)',
-                border: '1px solid rgba(245, 158, 11, 0.4)',
-                color: '#fef3c7',
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              Attiva Modalità Demo <ArrowRight size={14} />
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -124,12 +84,10 @@ export const VotazioniView: React.FC = () => {
           <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff' }}>
             Votazioni & Riconoscimenti Ufficiali
           </h2>
-          <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-            DEMO MOCK
-          </span>
+
         </div>
         <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-          Anteprima grafica dimostrativa della selezione Player of the Match
+          Partecipa alla selezione del Player of the Match
         </p>
       </div>
 
@@ -157,7 +115,7 @@ export const VotazioniView: React.FC = () => {
               color: 'var(--brand-secondary)',
               letterSpacing: '0.05em',
             }}>
-              Votazione Aperta (Demo)
+              Votazione Aperta
             </span>
             <h3 style={{ fontSize: '1.25rem', fontWeight: 800, color: '#ffffff', margin: '4px 0 0 0' }}>
               Player of the Match • {getTeamDisplayName(publicTeam?.name, isDemoData)} vs Oratorio San Luigi

@@ -68,11 +68,7 @@ export const RosaView: React.FC = () => {
           <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff' }}>
             Rosa Ufficiale
           </h2>
-          {isDemoData && (
-            <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-              DEMO MOCK
-            </span>
-          )}
+
         </div>
         <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
           Stagione {realRoster?.season?.label || publicTeam?.currentSeason?.label || '2026/2027'} • Giocatori tesserati
@@ -175,25 +171,7 @@ export const RosaView: React.FC = () => {
         </div>
       )}
 
-      {/* Nota metodologica per Real Mode */}
-      {!isDemoData && (
-        <div style={{
-          backgroundColor: 'rgba(15, 23, 42, 0.5)',
-          borderRadius: '10px',
-          border: '1px solid var(--border-subtle)',
-          padding: '14px 16px',
-          fontSize: '0.78rem',
-          color: 'var(--text-dim)',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-        }}>
-          <Info size={16} color="var(--brand-secondary)" style={{ flexShrink: 0 }} />
-          <span>
-            I dati della rosa corrispondono fedelmente alle membership attive registrate nel backend Core (<code>GET /api/v1/public/roster</code>). Ruoli specifici e presenze individuali saranno collegati all'integrazione dei tabellini in C1.1/C2.
-          </span>
-        </div>
-      )}
+
     </div>
   );
 };

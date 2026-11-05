@@ -1,3 +1,4 @@
+import { getTeamDisplayName } from './utils/branding';
 import { Sparkles, RefreshCw, Radio, ClipboardList } from 'lucide-react';
 import React, { useState } from 'react';
 import { useApp } from './context/AppContext';
@@ -17,7 +18,7 @@ import { AdminImpostazioniView } from './views/admin/AdminImpostazioniView';
 import { readW4PreviewIntent } from './utils/preview';
 
 export const App: React.FC = () => {
-  const { adminMode, activeTab, adminTab, setAdminTab, isAuthenticated, isDemoData, pwaUpdateAvailable, applyPwaUpdate } = useApp();
+  const { adminMode, activeTab, adminTab, setAdminTab, isAuthenticated, isDemoData, publicTeam, pwaUpdateAvailable, applyPwaUpdate } = useApp();
 
   // Quick Action Modal states shared between Panoramica and sub-views
   const [modalMatchId, setModalMatchId] = useState<string | null>(null);
@@ -84,12 +85,12 @@ export const App: React.FC = () => {
       )}
       <Navbar />
 
-      {w4PreviewIntent && (
-        <div className="w4-preview-ribbon" role="note" aria-label="Anteprima W4 con dati demo">
+      {adminMode && w4PreviewIntent && (
+        <div className="w4-preview-ribbon" role="note" aria-label="Anteprima con dati di collaudo">
           <div className="w4-preview-ribbon__text">
             <Radio size={15} />
-            <strong>ANTEPRIMA W4</strong>
-            <span>Fixture demo esplicite · nessuna chiamata backend · modifiche solo in sessionStorage</span>
+            <strong>ANTEPRIMA AMMINISTRATORE</strong>
+            <span>Dati di collaudo · modifiche temporanee in memoria locale</span>
           </div>
           <nav className="w4-preview-ribbon__links" aria-label="Scorciatoie anteprima">
             <a href="?demo=true&preview=match-detail&match=m-last" className="w4-preview-ribbon__link">
@@ -152,10 +153,10 @@ export const App: React.FC = () => {
       }}>
         <div style={{ maxWidth: '1000px', margin: '0 auto', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            myteam-platform • PWA & Responsive Web Frontend
+            {getTeamDisplayName(publicTeam?.name, isDemoData)} • Sito ufficiale
           </div>
           <div>
-            Conforme a contratti di dominio Core • Specifiche di prodotto approvate
+            Tutti i diritti riservati
           </div>
         </div>
       </footer>

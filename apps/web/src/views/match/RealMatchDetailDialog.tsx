@@ -150,7 +150,7 @@ export const RealMatchDetailDialog: React.FC<RealMatchDetailDialogProps> = ({ ma
                 ? state.meta.competitionName || (state.meta.isOfficial ? 'Gara ufficiale' : 'Amichevole')
                 : 'Risultato gara'}
             </span>
-            <span className="w4-badge w4-badge--server">DATI DAL SERVER</span>
+            <span className="w4-badge w4-badge--server">Tabellino ufficiale</span>
           </div>
           <button type="button" className="w4-icon-button" onClick={onClose} aria-label="Chiudi dettaglio partita">
             <X size={20} />
@@ -174,8 +174,8 @@ export const RealMatchDetailDialog: React.FC<RealMatchDetailDialogProps> = ({ ma
             <div className="w4-state__icon"><Clock size={30} /></div>
             <h2 id="w5-real-match-title">Risultato non pubblicato</h2>
             <p>
-              Questa partita non ha ancora un risultato pubblicato oppure non esiste. Il risultato compare
-              qui solo dopo che la gara è completata e pubblicata dal backend.
+              Questa partita non ha ancora un risultato pubblicato. Il risultato compare
+              qui dopo che la gara è stata registrata dalla società.
             </p>
             <div className="w4-state__actions">
               <button type="button" className="w4-button w4-button--primary" onClick={() => void load()}>
@@ -244,7 +244,7 @@ export const RealMatchDetailDialog: React.FC<RealMatchDetailDialogProps> = ({ ma
               <div className="w4-timeline__heading">
                 <div>
                   <h2 id="w5-real-match-title">Cronologia del referto</h2>
-                  <p>Eventi registrati dal backend, raggruppati per tempo.</p>
+                  <p>Eventi della partita raggruppati per tempo.</p>
                 </div>
               </div>
 
@@ -299,9 +299,8 @@ export const RealMatchDetailDialog: React.FC<RealMatchDetailDialogProps> = ({ ma
 
         <footer className="w4-detail__footer">
           <p className="w4-fidelity-note">
-            <Info size={14} />
-            Dati letti da <code>/api/v1/public/matches/:id/scoreboard</code>. Nessun dato demo viene mostrato
-            in modalità reale.
+            <CheckCircle2 size={14} />
+            Tabellino ufficiale registrato per gli eventi della gara.
           </p>
         </footer>
       </section>

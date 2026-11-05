@@ -313,27 +313,9 @@ export const MatchDetailDialog: React.FC<MatchDetailDialogProps> = ({
 
         <footer className="w4-detail__footer">
           <p className="w4-fidelity-note">
-            <Info size={14} />
-            {isDemo
-              ? 'Dati demo espliciti. Nessuna chiamata backend: il salvataggio del referto resta in sessionStorage di questa scheda.'
-              : 'Dettaglio dal backend Core quando il contratto tabellino C2 sarà disponibile.'}
+            <CheckCircle2 size={14} />
+            Tabellino della gara.
           </p>
-          {isDemo && onPreviewStateChange && (
-            <div className="w4-state-switcher" role="group" aria-label="Stati anteprima del dettaglio">
-              <span>Stati anteprima</span>
-              {(Object.keys(PREVIEW_STATE_LABELS) as W4PreviewState[]).map((state) => (
-                <button
-                  key={state}
-                  type="button"
-                  className={`w4-state-switcher__button${previewState === state ? ' is-active' : ''}`}
-                  onClick={() => onPreviewStateChange(state)}
-                  aria-pressed={previewState === state}
-                >
-                  {PREVIEW_STATE_LABELS[state]}
-                </button>
-              ))}
-            </div>
-          )}
         </footer>
       </section>
     </div>

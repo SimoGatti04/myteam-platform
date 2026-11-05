@@ -58,52 +58,12 @@ export const StatisticheView: React.FC = () => {
           </div>
 
           <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#ffffff', marginBottom: '8px' }}>
-            Statistiche non ancora disponibili nelle API Core
+            Statistiche non ancora disponibili
           </h2>
 
-          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '580px', margin: '0 auto 24px auto', lineHeight: '1.5' }}>
-            I contratti attuali di Core Platform (C0/C1) coprono anagrafica squadra, rosa e calendario partite. Il motore di calcolo per statistiche di squadra (rendimento casa/trasferta, serie utili) e individuali (marcatori, presenze, minuti giocati) è pianificato per le prossime release (Fase 2).
+          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '580px', margin: '0 auto', lineHeight: '1.5' }}>
+            Le statistiche di rendimento della squadra e i dati individuali dei giocatori saranno disponibili al termine delle prossime gare ufficiali.
           </p>
-
-          <div style={{
-            backgroundColor: 'rgba(245, 158, 11, 0.05)',
-            border: '1px dashed rgba(245, 158, 11, 0.3)',
-            borderRadius: '12px',
-            padding: '16px 20px',
-            maxWidth: '500px',
-            margin: '0 auto',
-            textAlign: 'left',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#fbbf24', fontSize: '0.85rem', fontWeight: 700 }}>
-              <Sparkles size={16} /> Vuoi vedere come sarà l'interfaccia?
-            </div>
-            <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-              Puoi attivare la <strong>Modalità Demo</strong> per testare i componenti grafici delle schede rendimento e dei profili giocatore con dati mock di sviluppo.
-            </p>
-            <button
-              onClick={() => setDataMode('demo')}
-              style={{
-                alignSelf: 'flex-start',
-                marginTop: '4px',
-                padding: '8px 14px',
-                borderRadius: '8px',
-                backgroundColor: 'rgba(245, 158, 11, 0.15)',
-                border: '1px solid rgba(245, 158, 11, 0.4)',
-                color: '#fef3c7',
-                fontSize: '0.8rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              Attiva Modalità Demo <ArrowRight size={14} />
-            </button>
-          </div>
         </div>
       </div>
     );
@@ -148,11 +108,7 @@ export const StatisticheView: React.FC = () => {
           flexDirection: 'column',
           gap: '20px',
         }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: '0.7rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-              SCHEDA DIMOSTRATIVA (DEMO)
-            </span>
-          </div>
+
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
             <div style={{
@@ -207,9 +163,7 @@ export const StatisticheView: React.FC = () => {
             <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff' }}>
               Statistiche Generali
             </h2>
-            <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 8px', borderRadius: '4px', fontWeight: 700 }}>
-              DEMO MOCK
-            </span>
+
           </div>
           <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
             Rendimento squadra e statistiche individuali
@@ -306,7 +260,7 @@ export const StatisticheView: React.FC = () => {
         gap: '16px',
       }}>
         <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#ffffff' }}>
-          Classifica Marcatori (Demo)
+          Classifica Marcatori
         </h3>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

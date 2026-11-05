@@ -114,8 +114,8 @@ export const HomeView: React.FC = () => {
 
           <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '600px', margin: '0 auto 24px auto', lineHeight: '1.5' }}>
             {publicTeamState.error?.status === 404
-              ? 'La squadra non è ancora stata pubblicata dall\'amministratore su questa installazione. Quando il profilo verrà pubblicato sul server Core, tutti i contenuti saranno visibili qui.'
-              : `${publicTeamState.error?.message} Verificare che il backend sia attivo sulla porta 3000.`}
+              ? 'La squadra non è ancora stata pubblicata dalla società. Quando il profilo verrà pubblicato, tutti i contenuti saranno visibili qui.'
+              : `${publicTeamState.error?.message ?? 'Servizio temporaneamente non disponibile.'}`}
           </p>
 
           <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', flexWrap: 'wrap' }}>
@@ -255,17 +255,7 @@ export const HomeView: React.FC = () => {
             </p>
           </div>
 
-          {themeTokens.isNeutralDefault && (
-            <div style={{
-              fontSize: '0.75rem',
-              backgroundColor: 'rgba(255, 255, 255, 0.08)',
-              padding: '4px 12px',
-              borderRadius: '9999px',
-              color: 'var(--text-muted)',
-            }}>
-              Stile tecnico neutro (colori ufficiali squadra non ancora configurati)
-            </div>
-          )}
+
         </div>
       </section>
 
@@ -483,11 +473,7 @@ export const HomeView: React.FC = () => {
               <Trophy size={18} color="var(--brand-secondary)" />
               Classifica Campionato
             </div>
-            {isDemoData && (
-              <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 6px', borderRadius: '4px' }}>
-                DEMO MOCK
-              </span>
-            )}
+
           </div>
 
           {isDemoData ? (
@@ -544,7 +530,7 @@ export const HomeView: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-dim)', marginBottom: '4px', fontWeight: 600 }}>
                 <Info size={14} /> Dati non ancora disponibili
               </div>
-              Il server Core (C1.1/C2) non ha ancora pubblicato le API di classifica per la stagione attiva.
+              La classifica per la stagione attiva non è ancora disponibile.
             </div>
           )}
         </div>
@@ -574,7 +560,7 @@ export const HomeView: React.FC = () => {
           {isDemoData ? (
             <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', lineHeight: '1.4' }}>
               <p style={{ margin: '0 0 10px 0' }}>
-                Ultima votazione demo attiva per la gara ufficiale. Esprimi la tua preferenza per eleggere il migliore in campo.
+                Ultima votazione attiva per la gara ufficiale. Esprimi la tua preferenza per eleggere il migliore in campo.
               </p>
               <button
                 onClick={() => setActiveTab('votazioni')}
@@ -589,7 +575,7 @@ export const HomeView: React.FC = () => {
                   cursor: 'pointer',
                 }}
               >
-                Vai alle votazioni demo
+                Vai alle votazioni
               </button>
             </div>
           ) : (
@@ -602,9 +588,9 @@ export const HomeView: React.FC = () => {
               lineHeight: '1.4',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--brand-secondary)', marginBottom: '4px', fontWeight: 600 }}>
-                <Sparkles size={14} /> Roadmap Fase 2
+                <Sparkles size={14} /> In arrivo
               </div>
-              Il servizio di voto POTM certificato verrà attivato nelle successive tappe di rilascio del backend.
+              Le votazioni per il migliore in campo saranno attive al termine delle prossime gare ufficiali.
             </div>
           )}
         </div>
