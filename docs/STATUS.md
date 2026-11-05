@@ -286,3 +286,14 @@ Al 31/10/2026, il candidato `codex/integration-i0-candidate` @ `f6382175b2fa9488
 - **Coordinamento statistiche:** i riconoscimenti si contano da `poll_winners`, una riga per vincitore (le vittorie condivise valgono N), e i premi storici senza votazione richiedono una tabella dedicata nella slice statistiche; il motore non produce presenze, minuti o statistiche. Dettagli in `docs/VOTING-ENGINE-FOUNDATION.md`.
 - **Test:** `pnpm check` PASS (build, typecheck, unit 12/12 votazioni, suite esistenti senza regressioni); integrazione PostgreSQL 16 reale su container effimero `*_test` **4/4 PASS**, inclusa la race di voti concorrenti con un solo ballot persistito.
 - **Stato:** slice fondazionale pronta per revisione indipendente, **non** integrata in release. Restano fuori statistica candidati, premi storici, correzione del voto e rate limit distribuito.
+
+## Core — votazioni, remediation P1 post-QA (5 novembre 2026)
+
+- **Branch:** `core/voting-foundation` (worktree isolato), quattro commit correttivi sopra lo SHA `3be200a`. Nessun push, merge o deploy.
+- **P1(a) proxy/rate limit/cookie:** `TRUST_PROXY` configurabile (IP/CIDR espliciti o hop 1..10, rifiuto di `true`/`*`/`all`/`/0` all'avvio, default nessun trust). Con proxy fidato `X-Forwarded-For` ripristina il rate limit per client e `X-Forwarded-Proto: https` rende il cookie `Secure`; con proxy non fidato gli header sono ignorati. Contratto di deployment per Infra in `docs/OPERATIONS.md`.
+- **P1(b) gate pubblicazione:** elenco, dettaglio e voto richiedono `team_profile.published_at`; squadra in bozza → `404 public_team_not_found`, nessun cookie emesso e nessun ballot scritto.
+- **P1(c) finestra scaduta:** la proiezione pubblica riporta `closed` per un sondaggio con `closes_at` trascorso (nessuna scrittura da `GET`); la prima mutazione registra `poll_auto_close` in audit con `closed_at` derivato da `closes_at`.
+- **P1(d) policy annuncio:** solo vincitori dalla testa della classifica; zero voti → `409 poll_no_votes`; sottoinsieme stretto di un pareggio a ≥3 → `409 poll_winner_selection_invalid`; pareggio risolto con un pari merito o con vittoria condivisa; nessun override. L'audit registra lo snapshot della classifica.
+- **Difetti aggiuntivi trovati dai test:** il cookie votante veniva emesso anche per voti rifiutati; le righe audit della stessa transazione condividevano `now()` lasciando indeterminato l'ordine (ora `clock_timestamp()`).
+- **Test:** `pnpm check` PASS (52 test API + 5 root, 0 fail); integrazione PostgreSQL 16 reale effimera 7/7 PASS.
+- **Stato:** pronto per re-QA indipendente. Restano aperti il gate Infra su `TRUST_PROXY`, POTM/POM (distinte non modellate) e la slice statistiche.

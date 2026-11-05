@@ -95,7 +95,11 @@ Contratto in `packages/contracts/src/platform.ts`; specifica, limiti e coordinam
 
 `PollCreateRequest` = `{ kind: 'potm'|'player_of_month'|'generic', title, description?, voteMode?: 'anonymous'|'named' (default `anonymous`), matchId?, periodStart?, periodEnd?, coverImageUrl? }`.
 
-Codici di errore stabili: `poll_title_required`, `poll_potm_requires_match`, `poll_potm_forbids_period`, `poll_month_requires_period`, `poll_month_forbids_match`, `poll_period_invalid`, `poll_generic_forbids_context` (400); `poll_not_found`, `match_not_found` (404); `poll_status_conflict`, `poll_candidates_frozen`, `poll_candidates_insufficient`, `poll_candidates_count_invalid`, `poll_candidates_duplicated`, `poll_eligibility_unavailable`, `poll_match_not_official`, `poll_match_cancelled` (409); `poll_winner_required`, `poll_winner_not_candidate`, `poll_winner_duplicated` (400).
+Codici di errore stabili: `poll_title_required`, `poll_potm_requires_match`, `poll_potm_forbids_period`, `poll_month_requires_period`, `poll_month_forbids_match`, `poll_period_invalid`, `poll_generic_forbids_context` (400); `poll_not_found`, `match_not_found` (404); `poll_status_conflict`, `poll_candidates_frozen`, `poll_candidates_insufficient`, `poll_candidates_count_invalid`, `poll_candidates_duplicated`, `poll_eligibility_unavailable`, `poll_match_not_official`, `poll_match_cancelled`, `poll_no_votes`, `poll_winner_not_top`, `poll_winner_selection_invalid` (409); `poll_winner_required`, `poll_winner_not_candidate`, `poll_winner_duplicated` (400).
+
+**Policy di annuncio.** `announce` accetta solo vincitori dalla testa della classifica: un sondaggio senza voti è `409 poll_no_votes`; un candidato non leader è `409 poll_winner_not_top`; in un pareggio a tre o più è ammesso un solo pari merito oppure tutti, mai un sottoinsieme stretto (`409 poll_winner_selection_invalid`). Nessun flag di forzatura. L'audit `poll_announce` registra anche lo snapshot della classifica.
+
+Un sondaggio `open` la cui finestra `closes_at` è trascorsa viene presentato con `status: "closed"` e senza conteggi; il voto è `409 poll_not_open`. Alla prima mutazione (`announce`) viene chiuso con evento di audit `poll_auto_close`. I `GET` non scrivono mai.
 
 ### Rotte pubbliche (senza token)
 
@@ -105,9 +109,10 @@ Codici di errore stabili: `poll_title_required`, `poll_potm_requires_match`, `po
 | `GET /api/v1/public/polls/{id}` | `PublicPollDto`; `404 public_poll_not_found` se `draft`/`cancelled` o inesistente |
 | `POST /api/v1/public/polls/{id}/votes` | `{ candidateId, voterName? }` → `{ status: "recorded" }` |
 
+- L'intera superficie pubblica delle votazioni richiede `team_profile.published_at`: con squadra in bozza elenco, dettaglio e voto rispondono `404 public_team_not_found`.
 - Il voto richiede che il sondaggio sia `open` e nella finestra: altrimenti `409 poll_not_open`. Candidato non appartenente al sondaggio → `404 poll_candidate_not_found`.
 - `voterName` è obbligatorio per `voteMode = named` (`400 poll_voter_name_required`), vietato per `anonymous` (`400 poll_voter_name_not_allowed`).
-- Il serve emette il cookie `mp_voter` (UUID opaco, `HttpOnly`, `SameSite=Lax`, `Path=/`, 1 anno, `Secure` su HTTPS). Secondo voto con lo stesso identificativo → `409 poll_already_voted` anche in concorrenza. Terzo limite applicativo: `429 poll_rate_limited` (20 tentativi/minuto per chiave di rete).
+- Il server emette il cookie `mp_voter` solo quando il voto è registrato (UUID opaco, `HttpOnly`, `SameSite=Lax`, `Path=/`, 1 anno, `Secure` su HTTPS). Secondo voto con lo stesso identificativo → `409 poll_already_voted` anche in concorrenza. Limite applicativo: `429 poll_rate_limited` (20 tentativi/minuto per chiave di rete). Dietro reverse proxy la chiave di rete dipende da `TRUST_PROXY`: senza il CIDR del proxy configurato tutti i client condividono un bucket e il cookie non è `Secure` (cfr. `docs/OPERATIONS.md`).
 - `results`, `winners` e `totalVotes` sono esposti **solo** dopo `announce`; in `open`/`closed` valgono `[]`, `[]`, `0`.
 
 POTM e Player of the Month richiedono candidature provenienti dalla distinta, che il modello dati non contiene ancora: la selezione candidati fallisce chiusa con `409 poll_eligibility_unavailable`. Nessuna candidatura viene dedotta o inventata. Cfr. `docs/VOTING-ENGINE-FOUNDATION.md`.
