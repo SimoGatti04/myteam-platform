@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import {
   HealthResponseSchema,
   ReadyOkResponseSchema,
@@ -15,10 +15,19 @@ export interface AppOptions {
   pool?: Pool;
   readinessTimeoutMs?: number;
   verifyAdminToken?: AdminTokenVerifier;
+  /**
+   * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
+   * safe default: `X-Forwarded-For`/`X-Forwarded-Proto` are ignored and
+   * `request.ip` stays the socket peer.
+   */
+  trustProxy?: FastifyServerOptions["trustProxy"];
 }
 
 export function createApp(options: AppOptions = {}): FastifyInstance {
-  const app = Fastify({ logger: options.logger ?? true });
+  const app = Fastify({
+    logger: options.logger ?? true,
+    ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
+  });
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof DomainError) {

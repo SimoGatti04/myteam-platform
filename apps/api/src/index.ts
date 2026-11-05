@@ -1,9 +1,11 @@
 import { createApp } from "./app.js";
-import { loadConfig, loadLogtoAdminConfig } from "./config.js";
+import { loadConfig, loadLogtoAdminConfig, loadTrustProxy } from "./config.js";
 import { createDatabasePool } from "./persistence/pool.js";
 import { createLogtoAdminTokenVerifier } from "./platform/auth.js";
 
 const config = loadConfig();
+// Throws at boot on a trust-all or malformed value instead of trusting a header.
+const trustProxy = loadTrustProxy(process.env.TRUST_PROXY);
 const databaseUrl = process.env.DATABASE_URL?.trim();
 if (!databaseUrl) throw new Error("DATABASE_URL is required to start the API");
 const pool = createDatabasePool(databaseUrl);
@@ -13,9 +15,13 @@ const logtoConfig = loadLogtoAdminConfig();
 const verifyAdminToken = logtoConfig ? await createLogtoAdminTokenVerifier(logtoConfig) : undefined;
 const app = createApp({
   pool,
+  trustProxy,
   ...(verifyAdminToken ? { verifyAdminToken } : {}),
 });
 app.addHook("onClose", async () => pool.end());
+if (trustProxy === false) {
+  app.log.warn("TRUST_PROXY is not configured; X-Forwarded-* headers are ignored");
+}
 if (!logtoConfig) {
   app.log.warn("Logto admin auth is not configured; admin writes will return 503");
 }
