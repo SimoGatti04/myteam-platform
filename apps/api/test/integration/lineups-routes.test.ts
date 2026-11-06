@@ -227,6 +227,7 @@ test(
 
       // Client provenance is rejected: sourceKind and recordedBy are server-owned.
       const forgedSource = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 0,
         playerIds: [playerA, playerB],
         sourceKind: "external_official",
       });
@@ -234,12 +235,19 @@ test(
       assert.equal(forgedSource.json<{ error: string }>().error, "lineup_provenance_not_client_controlled");
 
       const forgedActor = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 0,
         playerIds: [playerA, playerB],
         recordedBy: "forged-admin",
       });
       assert.equal(forgedActor.statusCode, 400);
 
+      const legacyUnversioned = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        playerIds: [playerA, playerB],
+      });
+      assert.equal(legacyUnversioned.statusCode, 400, "unversioned clients must fail closed");
+
       const first = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 0,
         playerIds: [playerA, playerB],
         reason: "Initial lineup",
       });
@@ -258,6 +266,7 @@ test(
       assert.deepEqual(firstLineup.players.map((player) => player.id), [playerA, playerB]);
 
       const second = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 1,
         playerIds: [playerB, playerC],
         reason: "Late correction",
       });
@@ -267,6 +276,14 @@ test(
       assert.equal(secondLineup.sourceKind, "admin_entry");
       assert.equal(secondLineup.recordedBy, "admin-subject");
       assert.deepEqual(secondLineup.players.map((player) => player.id), [playerB, playerC]);
+
+      const staleWrite = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 1,
+        playerIds: [playerA, playerC],
+        reason: "Must not overwrite revision 2",
+      });
+      assert.equal(staleWrite.statusCode, 409);
+      assert.deepEqual(staleWrite.json(), { error: "lineup_revision_conflict" });
 
       const current = await call("GET", `/api/v1/admin/matches/${matchId}/lineup`);
       assert.equal(current.statusCode, 200);

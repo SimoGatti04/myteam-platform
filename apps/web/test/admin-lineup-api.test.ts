@@ -20,7 +20,7 @@ describe('admin match lineup API transport', () => {
     globalThis.fetch = fetchMock as typeof fetch;
 
     expect((await apiService.getAdminMatchLineup(matchId)).success).toBe(true);
-    const replacement = { playerIds: [saved.players[0].id], reason: 'Verifica' };
+    const replacement = { expectedRevision: saved.revision, playerIds: [saved.players[0].id], reason: 'Verifica' };
     expect((await apiService.replaceAdminMatchLineup(matchId, replacement)).success).toBe(true);
 
     const [getUrl, getOptions] = fetchMock.mock.calls[0];

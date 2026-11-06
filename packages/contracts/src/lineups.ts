@@ -54,6 +54,7 @@ export const LineupPeriodQuerySchema = Type.Object(
 
 export const MatchLineupReplaceRequestSchema = Type.Object(
   {
+    expectedRevision: Type.Integer({ minimum: 0 }),
     playerIds: Type.Array(UuidSchema, { minItems: 1 }),
     reason: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])),
   },

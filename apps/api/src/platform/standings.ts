@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import type { StandingSnapshotInput } from "@myteam/contracts";
+import type { PublicStanding, StandingSnapshotInput } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 import type { AdminActor } from "./auth.js";
 
@@ -126,12 +126,20 @@ export async function publishStandings(pool: Pool, actor: AdminActor, seasonId: 
   return fetchSnapshot(pool, seasonId, competitionId, revision);
 }
 
-export async function getPublishedStandings(pool: Pool, seasonId: string, competitionId: string) {
+export async function getPublishedStandings(pool: Pool, seasonId: string, competitionId: string): Promise<PublicStanding | null> {
   const gate = await pool.query("SELECT 1 FROM team_profile WHERE id=1 AND published_at IS NOT NULL");
   if (!gate.rowCount) return null;
   const result = await pool.query<{ revision: number }>(
     `SELECT revision FROM competition_standings WHERE season_id=$1 AND competition_id=$2 AND published_at IS NOT NULL
      ORDER BY published_at DESC, revision DESC LIMIT 1`, [seasonId, competitionId]);
   if (!result.rows[0]) return null;
-  return fetchSnapshot(pool, seasonId, competitionId, result.rows[0].revision);
+  const snapshot = await fetchSnapshot(pool, seasonId, competitionId, result.rows[0].revision);
+  if (!snapshot?.publishedAt) return null;
+  return {
+    seasonId: snapshot.seasonId,
+    competitionId: snapshot.competitionId,
+    classification: snapshot.classification,
+    publishedAt: snapshot.publishedAt,
+    rows: snapshot.rows,
+  };
 }

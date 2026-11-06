@@ -54,13 +54,14 @@ describe('MatchLineupEditor', () => {
     fireEvent.change(screen.getByLabelText('Motivo (facoltativo)'), { target: { value: 'Motivo aggiornato' } });
     fireEvent.click(screen.getByRole('button', { name: /Salva distinta/ }));
     await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith(matchId, {
-      playerIds: [playerA.id, playerB.id], reason: 'Motivo aggiornato',
+      expectedRevision: saved.revision, playerIds: [playerA.id, playerB.id], reason: 'Motivo aggiornato',
     }));
     expect((await screen.findByRole('status')).textContent).toMatch(/revisione 4/i);
   });
 
   it('blocks the PUT when preflight detects a newer persisted revision', async () => {
-    mocks.get.mockResolvedValueOnce(ok(saved)).mockResolvedValueOnce(ok({ ...saved, revision: 4, players: [playerB] }));
+    mocks.get.mockResolvedValueOnce(ok(saved)).mockResolvedValueOnce(ok({ ...saved, revision: 4, players: [playerB] }))
+      .mockResolvedValueOnce(ok({ ...saved, revision: 4, players: [playerB] }));
     setup();
     expect(await screen.findByText(/Revisione 3/)).toBeTruthy();
     fireEvent.click(screen.getByLabelText('Luca Bianchi'));
@@ -68,17 +69,22 @@ describe('MatchLineupEditor', () => {
     expect((await screen.findByRole('alert')).textContent).toMatch(/cambiata sul server/i);
     expect(mocks.replace).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Ricarica versione server' }));
-    expect((screen.getByLabelText('Luca Bianchi') as HTMLInputElement).checked).toBe(true);
+    expect((await screen.findByLabelText('Luca Bianchi') as HTMLInputElement).checked).toBe(true);
   });
 
   it('surfaces HTTP 409 and requires reload instead of pretending to save', async () => {
+    mocks.get.mockResolvedValueOnce(ok(saved)).mockResolvedValueOnce(ok(saved))
+      .mockResolvedValueOnce(ok({ ...saved, revision: 4, players: [playerB] }));
     mocks.replace.mockResolvedValue(fail(409, 'Conflitto server'));
     setup();
     expect(await screen.findByText('Ada Rossi')).toBeTruthy();
-    fireEvent.click(screen.getByLabelText('Ada Rossi'));
+    fireEvent.click(screen.getByLabelText('Luca Bianchi'));
     fireEvent.click(screen.getByRole('button', { name: /Salva distinta/ }));
     expect((await screen.findByRole('alert')).textContent).toMatch(/Conflitto rilevato/i);
-    expect(screen.getByRole('button', { name: 'Ricarica versione server' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Ricarica versione server' }));
+    expect(await screen.findByText(/Revisione 4/)).toBeTruthy();
+    expect(mocks.get).toHaveBeenCalledTimes(3);
+    expect(mocks.replace).toHaveBeenCalledTimes(1);
   });
 
   it('reports 401 and 403 access errors without a success state', async () => {

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { StandingParamsSchema, StandingPublishBodySchema, StandingSnapshotInputSchema, type StandingSnapshotInput } from "@myteam/contracts";
+import { PublicStandingSchema, StandingParamsSchema, StandingPublishBodySchema, StandingSnapshotInputSchema, type StandingSnapshotInput } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { getAdminStandings, getPublishedStandings, publishStandings, saveStandings } from "./standings.js";
@@ -39,7 +39,10 @@ export function registerStandingsRoutes(app: FastifyInstance, pool: Pool, verify
     const { seasonId, competitionId } = params(request);
     return { standing: await publishStandings(pool, actors.get(request)!, seasonId, competitionId, (request.body as PublishBody).revision) };
   });
-  app.get("/public/v1/seasons/:seasonId/competitions/:competitionId/standings", { schema: paramSchema }, async (request, reply) => {
+  app.get("/public/v1/seasons/:seasonId/competitions/:competitionId/standings", { schema: { ...paramSchema, response: {
+      200: { type: "object", properties: { standing: PublicStandingSchema }, required: ["standing"], additionalProperties: false },
+      404: { type: "object", properties: { error: { type: "string" } }, required: ["error"], additionalProperties: false },
+    } } }, async (request, reply) => {
     const { seasonId, competitionId } = params(request);
     const standing = await getPublishedStandings(pool, seasonId, competitionId);
     if (!standing) return reply.code(404).send({ error: "standing_not_found" });
@@ -57,7 +60,7 @@ export function registerStandingsRoutes(app: FastifyInstance, pool: Pool, verify
     if (!standing) return reply.code(404).send({ error: "standing_not_found" });
     const rows = standing.rows.filter((row) => row.isOurTeam || (scope === "home" && row.opponentId === q.opponentId));
     if (scope === "home" && rows.length !== 2) return reply.code(404).send({ error: "standing_position_not_found" });
-    return { seasonId: standing.seasonId, competitionId: standing.competitionId, revision: standing.revision, rows };
+    return { seasonId: standing.seasonId, competitionId: standing.competitionId, rows };
   });
 }
 

@@ -33,6 +33,7 @@ export interface LineupActor {
 export interface ReplaceMatchLineupInput {
   matchId: string;
   playerIds: string[];
+  expectedRevision: number;
   actor: LineupActor;
   sourceKind?: LineupSourceKind;
   reason?: string | null;
@@ -251,6 +252,9 @@ export async function replaceMatchLineup(
       [input.matchId],
     );
     const previousRow = previous.rows[0];
+    if ((previousRow?.revision ?? 0) !== input.expectedRevision) {
+      throw new DomainError(409, "lineup_revision_conflict");
+    }
     const previousPlayerIds = previousRow
       ? (
           await client.query<{ player_id: string }>(

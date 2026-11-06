@@ -96,20 +96,14 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
     setFeedback(null);
   };
 
-  const reloadServerVersion = () => {
-    setSelectedIds(lineup?.players.map((player) => player.id) ?? []);
-    setReason(lineup?.reason ?? '');
-    setStale(false);
-    setFeedback('Distinta server ricaricata. Controlla la selezione prima di salvare.');
-  };
+
 
   const save = async () => {
     setSaving(true);
     setError(null);
     setFeedback(null);
     try {
-      // The endpoint has no conditional-write/revision guard. Re-read immediately
-      // before PUT and block if another writer changed the persisted revision.
+      // Client preflight improves UX; expectedRevision is enforced atomically by the API.
       const latest = await adminLineupsApi.get(matchId);
       if (!latest.success) throw Object.assign(new Error(latest.message), { status: latest.status });
       if (!currentRevisionMatches(lineup, latest.data)) {
@@ -123,6 +117,7 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
         return;
       }
       const saved = await adminLineupsApi.replace(matchId, {
+        expectedRevision: lineup?.revision ?? 0,
         playerIds: selectedIds,
         ...(reason.trim() ? { reason: reason.trim() } : {}),
       });
@@ -178,7 +173,7 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
               onChange={(event) => { setReason(event.target.value); setFeedback(null); }} />
           </label>
           <div className="w5-lineup__actions">
-            {stale && <button type="button" className="w4-text-button" onClick={reloadServerVersion}>Ricarica versione server</button>}
+            {stale && <button type="button" className="w4-text-button" onClick={() => void load()}>Ricarica versione server</button>}
             <button type="button" className="w4-button w4-button--primary" onClick={() => void save()}
               disabled={saving || loading || !rosterReady || players.length === 0 || selectedIds.length === 0 || stale}>
               {saving ? <RefreshCw size={15} className="w4-spin" /> : <Save size={15} />} Salva distinta

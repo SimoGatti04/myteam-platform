@@ -45,7 +45,7 @@ const errorResponses = {
 };
 
 const nullableLineupSchema = { anyOf: [MatchLineupSchema, { type: "null" }] } as const;
-const replaceBodyKeys: ReadonlySet<string> = new Set(["playerIds", "reason"]);
+const replaceBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "playerIds", "reason"]);
 
 /**
  * Fastify's default Ajv configuration can strip unknown body properties before
@@ -114,6 +114,7 @@ export function registerLineupsRoutes(
         async (request) =>
           replaceMatchLineup(pool, {
             matchId: request.params.matchId,
+            expectedRevision: request.body.expectedRevision,
             playerIds: request.body.playerIds,
             actor: requireActor(request),
             // Provenance is decided by the trusted server path, never by the

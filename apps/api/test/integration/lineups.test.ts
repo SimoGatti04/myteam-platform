@@ -141,8 +141,23 @@ test(
       const playerB = await insertPlayer(pool, "Bruno");
       const playerC = await insertPlayer(pool, "Carla");
 
+      const concurrentCreateMatch = await insertMatch(pool, {
+        seasonId, opponentId, competitionId: leagueId, isOfficial: true,
+        scheduledAt: "2026-10-06T15:00:00Z", status: "scheduled",
+      });
+      const concurrentCreates = await Promise.allSettled([
+        replaceMatchLineup(pool, { matchId: concurrentCreateMatch, expectedRevision: 0, playerIds: [playerA], actor }),
+        replaceMatchLineup(pool, { matchId: concurrentCreateMatch, expectedRevision: 0, playerIds: [playerB], actor }),
+      ]);
+      assert.equal(concurrentCreates.filter((result) => result.status === "fulfilled").length, 1);
+      const createConflict = concurrentCreates.find((result) => result.status === "rejected");
+      assert.ok(createConflict && createConflict.status === "rejected");
+      assert.equal(domainCode(createConflict.reason), "lineup_revision_conflict");
+      assert.deepEqual((await getMatchLineup(pool, concurrentCreateMatch))?.revision, 1);
+
       const first = await replaceMatchLineup(pool, {
         matchId,
+        expectedRevision: 0,
         playerIds: [playerA, playerB],
         actor,
         reason: "Initial lineup",
@@ -154,6 +169,7 @@ test(
 
       const second = await replaceMatchLineup(pool, {
         matchId,
+        expectedRevision: 1,
         playerIds: [playerB, playerC],
         actor: { subject: "admin-user-2" },
         sourceKind: "admin_correction",
@@ -242,7 +258,7 @@ test(
         scheduledAt: "2026-10-05T15:00:00Z",
         status: "completed",
       });
-      await replaceMatchLineup(pool, { matchId: officialMatch, playerIds: [playerA, playerB], actor });
+      await replaceMatchLineup(pool, { matchId: officialMatch, expectedRevision: 0, playerIds: [playerA, playerB], actor });
 
       const eligibility = await getPotmLineupEligibility(pool, officialMatch);
       assert.deepEqual(eligibility.eligiblePlayers.map((player) => player.id), [playerA, playerB]);
@@ -256,7 +272,7 @@ test(
         scheduledAt: "2026-10-08T15:00:00Z",
         status: "completed",
       });
-      await replaceMatchLineup(pool, { matchId: friendlyMatch, playerIds: [playerC], actor });
+      await replaceMatchLineup(pool, { matchId: friendlyMatch, expectedRevision: 0, playerIds: [playerC], actor });
       await assert.rejects(
         () => getPotmLineupEligibility(pool, friendlyMatch),
         (error) => domainCode(error) === "poll_match_not_official",
@@ -270,7 +286,7 @@ test(
         scheduledAt: "2026-10-09T15:00:00Z",
         status: "cancelled",
       });
-      await replaceMatchLineup(pool, { matchId: cancelledMatch, playerIds: [playerC], actor });
+      await replaceMatchLineup(pool, { matchId: cancelledMatch, expectedRevision: 0, playerIds: [playerC], actor });
       await assert.rejects(
         () => getPotmLineupEligibility(pool, cancelledMatch),
         (error) => domainCode(error) === "poll_match_cancelled",
@@ -284,7 +300,7 @@ test(
         scheduledAt: "2026-10-10T15:00:00Z",
         status: "completed",
       });
-      await replaceMatchLineup(pool, { matchId: inconsistentMatch, playerIds: [playerA], actor });
+      await replaceMatchLineup(pool, { matchId: inconsistentMatch, expectedRevision: 0, playerIds: [playerA], actor });
       await assert.rejects(
         () => getPotmLineupEligibility(pool, inconsistentMatch),
         (error) => domainCode(error) === "poll_match_not_official",
@@ -311,7 +327,7 @@ test(
         scheduledAt: "2026-10-20T15:00:00Z",
         status: "scheduled",
       });
-      await replaceMatchLineup(pool, { matchId: futureScheduledMatch, playerIds: [playerC], actor });
+      await replaceMatchLineup(pool, { matchId: futureScheduledMatch, expectedRevision: 0, playerIds: [playerC], actor });
       const future = await getPotmLineupEligibility(pool, futureScheduledMatch);
       assert.deepEqual(future.eligiblePlayers.map((player) => player.id), [playerC]);
     });
@@ -433,14 +449,14 @@ test(
         status: "to_be_scheduled",
       });
 
-      await replaceMatchLineup(pool, { matchId: leagueMatch, playerIds: [former, reentering], actor });
-      await replaceMatchLineup(pool, { matchId: cupMatch, playerIds: [reentering, cupPlayer], actor });
-      await replaceMatchLineup(pool, { matchId: scheduledMatch, playerIds: [former, scheduledPlayer], actor });
-      await replaceMatchLineup(pool, { matchId: friendlyMatch, playerIds: [friendlyPlayer], actor });
-      await replaceMatchLineup(pool, { matchId: outsideMatch, playerIds: [outsidePlayer], actor });
-      await replaceMatchLineup(pool, { matchId: cancelledMatch, playerIds: [cancelledPlayer], actor });
-      await replaceMatchLineup(pool, { matchId: postponedMatch, playerIds: [postponedPlayer], actor });
-      await replaceMatchLineup(pool, { matchId: tbdMatch, playerIds: [tbdPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: leagueMatch, expectedRevision: 0, playerIds: [former, reentering], actor });
+      await replaceMatchLineup(pool, { matchId: cupMatch, expectedRevision: 0, playerIds: [reentering, cupPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: scheduledMatch, expectedRevision: 0, playerIds: [former, scheduledPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: friendlyMatch, expectedRevision: 0, playerIds: [friendlyPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: outsideMatch, expectedRevision: 0, playerIds: [outsidePlayer], actor });
+      await replaceMatchLineup(pool, { matchId: cancelledMatch, expectedRevision: 0, playerIds: [cancelledPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: postponedMatch, expectedRevision: 0, playerIds: [postponedPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: tbdMatch, expectedRevision: 0, playerIds: [tbdPlayer], actor });
 
       const eligibility = await getPlayerOfMonthLineupEligibility(pool, "2026-10-01", "2026-10-31");
       assert.deepEqual(
@@ -482,7 +498,7 @@ test(
 
       // Completing the missing lineup closes the coverage gap and preserves
       // the union without inventing candidates.
-      await replaceMatchLineup(pool, { matchId: missingLineupMatch, playerIds: [scheduledPlayer], actor });
+      await replaceMatchLineup(pool, { matchId: missingLineupMatch, expectedRevision: 0, playerIds: [scheduledPlayer], actor });
       const complete = await getPlayerOfMonthLineupEligibility(pool, "2026-10-01", "2026-10-31");
       assert.equal(complete.complete, true);
       assert.deepEqual(complete.missingLineupMatchIds, []);
