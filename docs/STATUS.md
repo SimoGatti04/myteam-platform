@@ -1,5 +1,16 @@
 # Stato — myteam-platform
 
+## Candidato locale I7 — Core standings + statistiche Web + distinte admin (6 novembre 2026)
+
+- **Base / isolamento:** branch `integration/i7-candidate`, basata su I7 baseline `67328126a99377a25ac553a63bdcf5a6f0d98caf`, nel Git worktree `.worktrees/i7-candidate`. Nessun push, fetch remoto, merge su `main` o deploy.
+- **Core standings:** integrato il commit sorgente `17f736b556d33272bbf7d92837dfed83c70a8d77` con merge `8d7394d258131dbbeaa326b70d024edda0f63389`. La migrazione `0005-competition-standings.sql` completa la sequenza `0001`–`0005`; la rotta standings è registrata una volta. Le scritture admin falliscono chiuse senza verificatore; le letture pubbliche richiedono squadra pubblicata.
+- **Statistiche pubbliche Web:** integrato `63bd2249c70ecf4479709167af5f07a533548bc8` con merge `32bc61b7f67b34eba20f6927166981452bbb7a39`. La vista usa l'endpoint pubblico reale, senza fallback DEMO in modalità reale; le amichevoli sono opt-in e la descrizione dipende dal metadato `officialOnly`. Il backend mantiene il gate di pubblicazione squadra e non restituisce dati pubblici quando la squadra non è pubblicata.
+- **Distinta admin:** integrato `56ba7bd63439c69a8fc60f0a0fb09acef1f2570a` con merge `ff0f0b6888ac930a4e1527d9aaef6b92a446f4c9`. L'UI tratta la distinta come convocati e non deduce presenze o minuti. La limitazione nota di concorrenza del PUT backend non è risolta né dichiarata risolta.
+- **Correzione d'integrazione Web:** il build ha rilevato un import CSS relativo errato; corretto verso `src/styles/statistiche.css`. Aggiornato il test UX obsoleto per attendere il rifiuto 404 del client stats e la label pubblica attuale. Commit dedicato `fe905d42abe182b54bd06efeb6590fc0a3112e1a`.
+- **Verifiche locali:** installazione frozen con Node `26.5.0` / pnpm `10.32.1` PASS; `pnpm check` PASS; Web Vitest `20` file / `198` test PASS; test API mirati standings + stats `6/6` PASS. `git diff --check` PASS.
+- **NOT RUN / limiti:** integrazione PostgreSQL 16 non eseguita perché non è stato confermato un database effimero `*_test` sicuro già disponibile; Logto reale, trust-proxy in ambiente e test staging non eseguiti. Non è un GO release. Prossimo gate: QA indipendente e, se autorizzato con DB effimero isolato, integrazione PostgreSQL 16.
+- **Snapshot verifica codice/test:** HEAD `fe905d42abe182b54bd06efeb6590fc0a3112e1a`; il presente aggiornamento di stato è un commit documentale successivo.
+
 ## Stato corrente (5 novembre 2026)
 
 - **`main` verificata:** `5c8b76684cb58c3cd2e27d16facca23b96acebe4`. Integrate PR #9 (bootstrap documentale portabile), #10 (patch Fastify 5.12.8 / jose 6.2.15), #7 (Core C2 risultato/eventi), #12 (Web W5 referto reale e dettaglio pubblico) e #11 (verdetto Docker smoke/browser security).
