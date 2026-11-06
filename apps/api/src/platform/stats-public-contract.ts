@@ -1,15 +1,13 @@
 import type { PlayerStatsRecord } from "@myteam/stats";
-import type {
-  PublicStatsResult,
-  StatsReadModelWarning,
-} from "./stats-read-model.js";
+import type { PublicStatsResult } from "./stats-read-model.js";
 
 /**
  * Local, read-only response contract for the public stats slice.
  *
  * It deliberately does not reuse or change `packages/contracts`: Core retains
- * ownership of shared contracts. This adapter names partial/event-derived data
- * explicitly and never returns raw match/event rows, assists or minutes.
+ * ownership of shared contracts. It returns only approved aggregate UX fields;
+ * backend coverage diagnostics remain internal to the read model and are never
+ * part of the public DTO. Raw match/event rows, assists and minutes are excluded.
  */
 
 export interface PublicStatsQuery {
@@ -28,10 +26,34 @@ export const publicStatsQuerySchema = {
   },
 } as const;
 
+const publicPlayerStatsSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["playerId", "recordedAppearances", "goals", "yellowCards", "redCards", "awards"],
+  properties: {
+    playerId: { type: "string" },
+    playerName: { type: "string" },
+    recordedAppearances: { type: "integer", minimum: 0 },
+    goals: { type: "integer", minimum: 0 },
+    yellowCards: { type: "integer", minimum: 0 },
+    redCards: { type: "integer", minimum: 0 },
+    awards: {
+      type: "object",
+      additionalProperties: false,
+      required: ["potm", "playerOfMonth", "total"],
+      properties: {
+        potm: { type: "integer", minimum: 0 },
+        playerOfMonth: { type: "integer", minimum: 0 },
+        total: { type: "integer", minimum: 0 },
+      },
+    },
+  },
+} as const;
+
 export const publicStatsResponseSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["scope", "team", "players", "leaderboards", "coverage"],
+  required: ["scope", "team", "players", "leaderboards"],
   properties: {
     scope: {
       type: "object",
@@ -74,78 +96,16 @@ export const publicStatsResponseSchema = {
     },
     players: {
       type: "array",
-      items: {
-        type: "object",
-        additionalProperties: false,
-        required: ["playerId", "recordedAppearances", "goals", "yellowCards", "redCards", "awards"],
-        properties: {
-          playerId: { type: "string" },
-          playerName: { type: "string" },
-          recordedAppearances: { type: "integer", minimum: 0 },
-          goals: { type: "integer", minimum: 0 },
-          yellowCards: { type: "integer", minimum: 0 },
-          redCards: { type: "integer", minimum: 0 },
-          awards: {
-            type: "object",
-            additionalProperties: false,
-            required: ["potm", "playerOfMonth", "total"],
-            properties: {
-              potm: { type: "integer", minimum: 0 },
-              playerOfMonth: { type: "integer", minimum: 0 },
-              total: { type: "integer", minimum: 0 },
-            },
-          },
-        },
-      },
+      items: publicPlayerStatsSchema,
     },
     leaderboards: {
       type: "object",
       additionalProperties: false,
       required: ["topScorers", "topRecordedAppearances", "topAwards"],
       properties: {
-        topScorers: { type: "array", items: { type: "object", additionalProperties: true } },
-        topRecordedAppearances: { type: "array", items: { type: "object", additionalProperties: true } },
-        topAwards: { type: "array", items: { type: "object", additionalProperties: true } },
-      },
-    },
-    coverage: {
-      type: "object",
-      additionalProperties: false,
-      required: [
-        "matchesRead",
-        "matchesWithResult",
-        "matchesMissingResult",
-        "resultCoverage",
-        "appearancesSemantics",
-        "appearancesAreComplete",
-        "rosterCoverage",
-        "awardsSource",
-        "historicalAwardsCoverage",
-        "warnings",
-      ],
-      properties: {
-        matchesRead: { type: "integer", minimum: 0 },
-        matchesWithResult: { type: "integer", minimum: 0 },
-        matchesMissingResult: { type: "integer", minimum: 0 },
-        resultCoverage: { type: "string", enum: ["complete", "partial", "none"] },
-        appearancesSemantics: { type: "string", enum: ["confirmed_entry_only"] },
-        appearancesAreComplete: { type: "boolean", enum: [false] },
-        rosterCoverage: { type: "string", enum: ["not_modeled"] },
-        awardsSource: { type: "string", enum: ["announced_polls", "not_available"] },
-        historicalAwardsCoverage: { type: "string", enum: ["not_modeled"] },
-        warnings: {
-          type: "array",
-          items: {
-            type: "string",
-            enum: [
-              "lineups_not_modeled",
-              "appearances_event_derived_only",
-              "completed_matches_missing_result",
-              "poll_awards_tables_not_available",
-              "historical_awards_not_modeled",
-            ],
-          },
-        },
+        topScorers: { type: "array", items: publicPlayerStatsSchema },
+        topRecordedAppearances: { type: "array", items: publicPlayerStatsSchema },
+        topAwards: { type: "array", items: publicPlayerStatsSchema },
       },
     },
   },
@@ -190,18 +150,6 @@ export interface PublicStatsResponse {
     readonly topScorers: readonly PublicPlayerStats[];
     readonly topRecordedAppearances: readonly PublicPlayerStats[];
     readonly topAwards: readonly PublicPlayerStats[];
-  };
-  readonly coverage: {
-    readonly matchesRead: number;
-    readonly matchesWithResult: number;
-    readonly matchesMissingResult: number;
-    readonly resultCoverage: "complete" | "partial" | "none";
-    readonly appearancesSemantics: "confirmed_entry_only";
-    readonly appearancesAreComplete: false;
-    readonly rosterCoverage: "not_modeled";
-    readonly awardsSource: "announced_polls" | "not_available";
-    readonly historicalAwardsCoverage: "not_modeled";
-    readonly warnings: readonly StatsReadModelWarning[];
   };
 }
 
@@ -257,18 +205,6 @@ export function adaptPublicStats(
       topScorers: aggregate.leaderboards.topScorers.map(adaptPlayer),
       topRecordedAppearances: aggregate.leaderboards.topAppearances.map(adaptPlayer),
       topAwards: aggregate.leaderboards.topAwards.map(adaptPlayer),
-    },
-    coverage: {
-      matchesRead: result.quality.completedMatchesRead,
-      matchesWithResult: result.quality.matchesWithResult,
-      matchesMissingResult: result.quality.matchesMissingResult,
-      resultCoverage: result.quality.resultCoverage,
-      appearancesSemantics: "confirmed_entry_only",
-      appearancesAreComplete: false,
-      rosterCoverage: result.quality.rosterCoverage,
-      awardsSource: result.quality.awardsSource,
-      historicalAwardsCoverage: result.quality.historicalAwardsCoverage,
-      warnings: result.quality.warnings,
     },
   };
 }

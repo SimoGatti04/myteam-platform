@@ -4,7 +4,8 @@ import Fastify from "fastify";
 import type { QueryResultRow } from "pg";
 
 import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
-import type { StatsPool, StatsPoolClient } from "../../src/platform/stats-read-model.js";
+import { adaptPublicStats } from "../../src/platform/stats-public-contract.js";
+import { loadPublicStats, type StatsPool, type StatsPoolClient } from "../../src/platform/stats-read-model.js";
 
 interface QueryCall {
   text: string;
@@ -104,12 +105,65 @@ describe("public stats route", () => {
       assert.equal(body.team.recordedMatches, 1);
       assert.equal(body.players[0].recordedAppearances, 1);
       assert.equal(body.players[0].goals, 1);
-      assert.equal(body.coverage.appearancesAreComplete, false);
-      assert.equal(body.coverage.appearancesSemantics, "confirmed_entry_only");
-      assert.equal(body.coverage.rosterCoverage, "not_modeled");
+
+      // Public response snapshot: no backend coverage/diagnostic object, raw
+      // match/event rows, PII or unsupported derived metrics may cross the API.
+      assert.deepEqual(Object.keys(body).sort(), ["leaderboards", "players", "scope", "team"]);
+      assert.deepEqual(
+        Object.keys(body.scope).sort(),
+        ["competitionId", "includeFriendlies", "officialOnly", "publishedOnly", "seasonId", "status"],
+      );
+      assert.deepEqual(
+        Object.keys(body.team).sort(),
+        [
+          "draws",
+          "goalDifference",
+          "goalsAgainst",
+          "goalsFor",
+          "losses",
+          "recordedMatches",
+          "streak",
+          "winRatePercentage",
+          "wins",
+        ],
+      );
+      const publicPlayerKeys = [
+        "awards",
+        "goals",
+        "playerId",
+        "playerName",
+        "recordedAppearances",
+        "redCards",
+        "yellowCards",
+      ];
+      assert.deepEqual(Object.keys(body.players[0]).sort(), publicPlayerKeys);
+      assert.deepEqual(Object.keys(body.players[0].awards).sort(), ["playerOfMonth", "potm", "total"]);
+      for (const key of [
+        "coverage",
+        "matchesRead",
+        "matchesWithResult",
+        "matchesMissingResult",
+        "resultCoverage",
+        "rosterCoverage",
+        "awardsSource",
+        "historicalAwardsCoverage",
+        "warnings",
+        "lineups_not_modeled",
+        "not_modeled",
+        "diagnostics",
+      ]) {
+        assert.equal(key in body, false, `public body unexpectedly exposes ${key}`);
+        assert.doesNotMatch(response.body, new RegExp(`"${key}"\s*:`));
+      }
       assert.equal("matches" in body, false);
       assert.equal("goalsPerAppearance" in body.players[0], false);
       assert.doesNotMatch(response.body, /assist|minute|match_events/);
+
+      // Exercise the adapter directly too: Fastify schema serialization must not
+      // be the only thing hiding an accidental extra field.
+      const direct = adaptPublicStats(await loadPublicStats(pool), { includeFriendlies: false });
+      assert.deepEqual(Object.keys(direct).sort(), ["leaderboards", "players", "scope", "team"]);
+      assert.equal("coverage" in direct, false);
     } finally {
       await app.close();
     }

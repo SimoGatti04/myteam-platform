@@ -17,9 +17,15 @@ import {
 import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const coreVotingMigrationPath = process.env.CORE_VOTING_MIGRATION_PATH;
 
 if (!testDatabaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
   throw new Error("TEST_DATABASE_URL is required; run `pnpm db:up` and copy .env.example to .env");
+}
+if (testDatabaseUrl && !coreVotingMigrationPath) {
+  throw new Error(
+    "CORE_VOTING_MIGRATION_PATH is required for PostgreSQL integration; point it at Core migration 0003",
+  );
 }
 
 const SEASON_ID = "11111111-1111-4111-8111-111111111111";
@@ -100,6 +106,10 @@ async function createScopedDatabase(): Promise<ScopedDatabase> {
     options: `-c search_path=${schema}`,
   });
   await applyMigrations(scopedPool);
+  if (!coreVotingMigrationPath) {
+    throw new Error("CORE_VOTING_MIGRATION_PATH is required for the unified test schema");
+  }
+  await scopedPool.query(await readFile(coreVotingMigrationPath, "utf8"));
 
   return {
     adminPool,
@@ -195,14 +205,6 @@ async function seedBaseData(pool: Pool): Promise<void> {
   );
 }
 
-async function applyCoreVotingSchemaIfRequested(pool: Pool): Promise<boolean> {
-  const path = process.env.CORE_VOTING_MIGRATION_PATH;
-  if (!path) return false;
-  const sql = await readFile(path, "utf8");
-  await pool.query(sql);
-  return true;
-}
-
 async function seedAnnouncedAwards(pool: Pool): Promise<void> {
   const potmPollId = "88888888-8888-4888-8888-888888888881";
   const pomPollId = "88888888-8888-4888-8888-888888888882";
@@ -249,7 +251,7 @@ test(
       assert.equal(source.diagnostics.matchesWithResult, 1);
       assert.equal(source.diagnostics.matchesMissingResult, 1);
       assert.equal(source.diagnostics.resultCoverage, "partial");
-      assert.equal(source.diagnostics.awardsCoverage, "not_available");
+      assert.equal(source.diagnostics.awardsCoverage, "announced_polls");
 
       const publicResult = await loadPublicStats(db.scopedPool);
       assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
@@ -418,34 +420,73 @@ test(
 );
 
 test(
-  "team visibility is read in the same repeatable-read snapshot as public stats",
+  "team visibility and public data stay in one repeatable-read snapshot during a concurrent unpublish",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
     try {
       await seedBaseData(db.scopedPool);
-      await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
 
-      let concurrentPublishCommitted = false;
+      let concurrentUnpublishCommitted = false;
       const hookedPool = new TeamVisibilityHookPool(db.scopedPool, async () => {
-        await db.scopedPool.query("UPDATE team_profile SET published_at = now() WHERE id = 1");
-        concurrentPublishCommitted = true;
+        // The public loader has already read the published team in its RR
+        // snapshot. A separate connection now makes the team private.
+        await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
+        const visibility = await db.scopedPool.query<{ published_at: Date | null }>(
+          "SELECT published_at FROM team_profile WHERE id = 1",
+        );
+        assert.equal(visibility.rows[0]?.published_at, null);
+        concurrentUnpublishCommitted = true;
       });
 
+      const source = await loadStatsSource(hookedPool);
+      assert.equal(hookedPool.hookFired, true);
+      assert.equal(concurrentUnpublishCommitted, true);
+      // The first SELECT establishes the snapshot while the team is published.
+      // A READ COMMITTED implementation would let the later EXISTS predicate see
+      // the concurrent unpublish and return an empty, mixed projection instead.
+      assert.equal(source.matches.length, 2);
+      assert.equal(source.matches.some((match) => match.id === OFFICIAL_MATCH_ID), true);
+      assert.equal(source.matches.some((match) => match.id === UNPUBLISHED_MATCH_ID), false);
+      assert.ok(hookedPool.queries.some((query) => query.includes("FROM matches")));
+      assert.ok(hookedPool.queries.some((query) => query.includes("FROM match_events")));
+
+      // A fresh public read must observe the committed unpublish.
       await assert.rejects(
-        loadStatsSource(hookedPool),
+        loadPublicStats(db.scopedPool),
         (error: unknown) =>
           error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
       );
-      assert.equal(hookedPool.hookFired, true);
-      assert.equal(concurrentPublishCommitted, true);
-      assert.equal(hookedPool.queries.some((query) => query.includes("FROM matches")), false);
-      assert.equal(hookedPool.queries.some((query) => query.includes("FROM match_events")), false);
-      assert.equal(hookedPool.queries.some((query) => query.includes("FROM polls")), false);
 
-      // A later public read starts a fresh snapshot and sees the published team.
-      const afterPublish = await loadPublicStats(db.scopedPool);
-      assert.equal(afterPublish.aggregate.team.matchesPlayed, 1);
+      // Control: show that this concurrent setup is discriminating. Under READ
+      // COMMITTED, the later match statement sees the unpublish and returns no
+      // rows; the production loader's REPEATABLE READ snapshot must not.
+      await db.scopedPool.query("UPDATE team_profile SET published_at = now() WHERE id = 1");
+      const control = await db.scopedPool.connect();
+      try {
+        await control.query("BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY");
+        const beforeUnpublish = await control.query(
+          "SELECT published_at FROM team_profile WHERE id = 1",
+        );
+        assert.notEqual(beforeUnpublish.rows[0]?.published_at, null);
+        await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
+        const readCommittedMatches = await control.query(
+          `SELECT m.id
+           FROM matches m
+           LEFT JOIN match_results r ON r.match_id = m.id
+           WHERE m.status = 'completed'
+             AND m.published_at IS NOT NULL
+             AND EXISTS (
+               SELECT 1 FROM team_profile tp
+               WHERE tp.id = 1 AND tp.published_at IS NOT NULL
+             )
+             AND m.is_official = true`,
+        );
+        assert.equal(readCommittedMatches.rows.length, 0);
+      } finally {
+        await control.query("ROLLBACK").catch(() => {});
+        control.release();
+      }
     } finally {
       await db.cleanup();
     }
@@ -453,16 +494,11 @@ test(
 );
 
 test(
-  "Core @3be200a poll_winners are compatible when migration 0003 is present",
+  "unified migrations 0001-0003 map Core @3be200a announced poll winners",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
     try {
-      if (!(await applyCoreVotingSchemaIfRequested(db.scopedPool))) {
-        // Explicitly not a silent pass: the caller can set CORE_VOTING_MIGRATION_PATH
-        // to run the compatibility check against the Core migration file.
-        return;
-      }
       await seedBaseData(db.scopedPool);
       await seedAnnouncedAwards(db.scopedPool);
 
