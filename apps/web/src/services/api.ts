@@ -201,6 +201,9 @@ class ApiService {
         if (code === 'poll_status_conflict') return 'Operazione non valida per lo stato attuale del sondaggio.';
         if (code === 'poll_candidates_frozen') return 'I candidati sono congelati e non possono essere modificati.';
         if (code === 'poll_eligibility_unavailable') return 'In questa versione i candidati POTM/Mese richiedono la distinta ufficiale delle partite, al momento non disponibile nel database.';
+        if (code === 'poll_no_votes') return 'Non è possibile annunciare un vincitore: questa votazione non ha ricevuto voti.';
+        if (code === 'poll_winner_not_top') return 'Il vincitore selezionato non è il candidato con il maggior numero di voti.';
+        if (code === 'poll_winner_selection_invalid') return 'La selezione dei vincitori non è valida: in caso di pari merito scegli un solo candidato o tutti i candidati a pari merito.';
         if (code === 'season_label_exists') {
           return 'Una stagione con questa denominazione esiste già.';
         }

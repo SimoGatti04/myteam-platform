@@ -66,6 +66,43 @@ const publicPollAnnouncedDetail: PublicPollDto = {
   totalVotes: 20,
 };
 
+function makeAdminPollSummary(
+  id: string,
+  title: string,
+  status: PollDto['status'] = 'draft',
+): PollDto {
+  return {
+    id,
+    kind: 'generic',
+    title,
+    description: 'Descrizione test',
+    status,
+    voteMode: 'anonymous',
+    matchId: null,
+    periodStart: null,
+    periodEnd: null,
+    opensAt: null,
+    closesAt: null,
+    candidatesFrozenAt: null,
+    closedAt: null,
+    announcedAt: null,
+    coverImageUrl: null,
+    createdAt: '2026-11-05T10:00:00.000Z',
+    updatedAt: '2026-11-05T10:00:00.000Z',
+  };
+}
+
+function makeAdminPollDetail(summary: PollDto): AdminPollDto {
+  return {
+    ...summary,
+    candidates: [
+      { id: CANDIDATE_1_ID, playerId: PLAYER_1_ID, displayName: 'Mario Rossi', sortOrder: 0, voteCount: summary.status === 'draft' ? 0 : 1 },
+      { id: CANDIDATE_2_ID, playerId: PLAYER_2_ID, displayName: 'Luigi Bianchi', sortOrder: 1, voteCount: 0 },
+    ],
+    winners: [],
+  };
+}
+
 beforeEach(() => {
   sessionStorage.clear();
   vi.restoreAllMocks();
@@ -211,34 +248,8 @@ describe('Web Votazioni UI — Public & Admin Verification', () => {
   });
 
   it('5. AdminVotazioniView displays polls and provides draft creation and lifecycle triggers', async () => {
-    const adminPollSummary: PollDto = {
-      id: POLL_OPEN_ID,
-      kind: 'generic',
-      title: 'Sondaggio Admin Test',
-      description: 'Descrizione test',
-      status: 'draft',
-      voteMode: 'anonymous',
-      matchId: null,
-      periodStart: null,
-      periodEnd: null,
-      opensAt: null,
-      closesAt: null,
-      candidatesFrozenAt: null,
-      closedAt: null,
-      announcedAt: null,
-      coverImageUrl: null,
-      createdAt: '2026-11-05T10:00:00.000Z',
-      updatedAt: '2026-11-05T10:00:00.000Z',
-    };
-
-    const adminPollDetail: AdminPollDto = {
-      ...adminPollSummary,
-      candidates: [
-        { id: CANDIDATE_1_ID, playerId: PLAYER_1_ID, displayName: 'Mario Rossi', sortOrder: 0, voteCount: 0 },
-        { id: CANDIDATE_2_ID, playerId: PLAYER_2_ID, displayName: 'Luigi Bianchi', sortOrder: 1, voteCount: 0 },
-      ],
-      winners: [],
-    };
+    const adminPollSummary = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    const adminPollDetail = makeAdminPollDetail(adminPollSummary);
 
     vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({
       success: true,
@@ -386,6 +397,143 @@ describe('Web Votazioni UI — Public & Admin Verification', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('10. Admin detail maps an HTTP failure to an accessible error with explicit retry instead of an endless spinner', async () => {
+    const summary = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [summary] });
+    const detailSpy = vi.spyOn(apiService, 'getAdminPoll')
+      .mockResolvedValueOnce({
+        success: false,
+        status: 500,
+        errorCode: 'internal_error',
+        message: 'Errore interno del server.',
+      })
+      .mockResolvedValueOnce({ success: true, data: makeAdminPollDetail(summary) });
+    vi.spyOn(apiService, 'getAdminPollVotes').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Sondaggio Admin Test');
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+
+    const alert = await screen.findByTestId('admin-poll-detail-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Errore interno del server.');
+    expect(screen.queryByText('Caricamento dettagli...')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Riprova dettaglio' }));
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Test' });
+    expect(screen.queryByTestId('admin-poll-detail-error')).toBeNull();
+    expect(detailSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('11. Admin detail handles a rejected promise without leaving the loading state active', async () => {
+    const summary = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [summary] });
+    vi.spyOn(apiService, 'getAdminPoll').mockRejectedValueOnce(new Error('network failure'));
+    vi.spyOn(apiService, 'getAdminPollVotes').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Sondaggio Admin Test');
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+
+    const alert = await screen.findByTestId('admin-poll-detail-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toContain('Controlla la connessione e riprova.');
+    expect(screen.queryByText('Caricamento dettagli...')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Riprova dettaglio' })).toBeTruthy();
+  });
+
+  it('12. Admin detail clears a stale error when navigating to another poll', async () => {
+    const first = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    const second = makeAdminPollSummary(POLL_CLOSED_ID, 'Sondaggio Admin Secondo', 'closed');
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [first, second] });
+    vi.spyOn(apiService, 'getAdminPoll').mockImplementation(async (id: string) => {
+      if (id === first.id) {
+        return {
+          success: false,
+          status: 503,
+          errorCode: 'service_unavailable',
+          message: 'Servizio temporaneamente non disponibile.',
+        };
+      }
+      return { success: true, data: makeAdminPollDetail(second) };
+    });
+    vi.spyOn(apiService, 'getAdminPollVotes').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByRole('button', { name: 'Sondaggio Admin Secondo' });
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+    await screen.findByTestId('admin-poll-detail-error');
+
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_CLOSED_ID}`));
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Secondo' });
+    expect(screen.queryByTestId('admin-poll-detail-error')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Riprova dettaglio' })).toBeNull();
+
+    // Reselezionare la stessa votazione non deve svuotare il dettaglio già caricato.
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_CLOSED_ID}`));
+    expect(screen.getByRole('heading', { name: 'Sondaggio Admin Secondo' })).toBeTruthy();
+    expect(screen.queryByText('Caricamento dettagli...')).toBeNull();
+  });
+
+  it('13. Admin vote audit exposes an API error and retries without hiding the loaded poll detail', async () => {
+    const summary = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [summary] });
+    vi.spyOn(apiService, 'getAdminPoll').mockResolvedValue({ success: true, data: makeAdminPollDetail(summary) });
+    const votesSpy = vi.spyOn(apiService, 'getAdminPollVotes')
+      .mockResolvedValueOnce({
+        success: false,
+        status: 502,
+        errorCode: 'upstream_error',
+        message: 'Servizio voti non disponibile.',
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        data: [{
+          id: 'eeeeeeee-5555-4555-8555-555555555555',
+          pollId: POLL_OPEN_ID,
+          candidateId: CANDIDATE_1_ID,
+          playerId: PLAYER_1_ID,
+          playerDisplayName: 'Mario Rossi',
+          voterName: null,
+          createdAt: '2026-11-05T12:34:00.000Z',
+        }],
+      });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Sondaggio Admin Test');
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Test' });
+    const votesAlert = await screen.findByTestId('admin-poll-votes-error');
+    expect(votesAlert.getAttribute('role')).toBe('alert');
+    expect(votesAlert.textContent).toContain('Servizio voti non disponibile.');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Riprova voti' }));
+    await screen.findByText(/Mario Rossi/);
+    await waitFor(() => expect(screen.queryByTestId('admin-poll-votes-error')).toBeNull());
+    expect(votesSpy).toHaveBeenCalledTimes(2);
   });
 
 });

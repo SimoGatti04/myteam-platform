@@ -90,6 +90,7 @@ function useModalAccessibility(open: boolean, onClose: () => void) {
 export const AdminVotazioniView: React.FC = () => {
   const [polls, setPolls] = useState<PollDto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [listError, setListError] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -97,8 +98,15 @@ export const AdminVotazioniView: React.FC = () => {
   const [selectedPollId, setSelectedPollId] = useState<string | null>(null);
   const [detail, setDetail] = useState<AdminPollDto | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [votes, setVotes] = useState<AdminPollVoteDto[]>([]);
   const [votesLoading, setVotesLoading] = useState(false);
+  const [votesError, setVotesError] = useState<string | null>(null);
+
+  // Le risposte arrivate dopo un cambio selezione non devono sovrascrivere lo stato corrente.
+  const pollsRequestRef = useRef(0);
+  const detailRequestRef = useRef(0);
+  const votesRequestRef = useRef(0);
 
   // Form Creazione Poll
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -139,45 +147,100 @@ export const AdminVotazioniView: React.FC = () => {
 
   useEffect(() => {
     if (selectedPollId) {
-      loadDetail(selectedPollId);
+      void loadDetail(selectedPollId);
     } else {
+      detailRequestRef.current += 1;
+      votesRequestRef.current += 1;
       setDetail(null);
+      setDetailError(null);
+      setDetailLoading(false);
       setVotes([]);
+      setVotesError(null);
+      setVotesLoading(false);
     }
   }, [selectedPollId]);
 
   const loadPolls = async () => {
+    const requestId = ++pollsRequestRef.current;
     setLoading(true);
-    setErrorMsg(null);
-    const res = await apiService.getAdminPolls();
-    if (res.success) {
-      setPolls(res.data);
-    } else {
-      setErrorMsg(`${res.message} (HTTP ${res.status})`);
+    setListError(null);
+    try {
+      const res = await apiService.getAdminPolls();
+      if (requestId !== pollsRequestRef.current) return;
+      if (res.success) {
+        setPolls(res.data);
+      } else {
+        setListError(`Impossibile caricare le votazioni. ${res.message}`);
+      }
+    } catch {
+      if (requestId === pollsRequestRef.current) {
+        setListError('Impossibile caricare le votazioni. Controlla la connessione e riprova.');
+      }
+    } finally {
+      if (requestId === pollsRequestRef.current) setLoading(false);
     }
-    setLoading(false);
   };
 
   const loadDetail = async (id: string) => {
+    const requestId = ++detailRequestRef.current;
+    votesRequestRef.current += 1;
     setDetailLoading(true);
-    const res = await apiService.getAdminPoll(id);
-    if (res.success) {
-      setDetail(res.data);
-      loadVotes(id);
-    } else {
-      setErrorMsg(`Errore caricamento dettaglio: ${res.message}`);
+    setDetailError(null);
+    setDetail(null);
+    setVotes([]);
+    setVotesError(null);
+    setVotesLoading(false);
+    try {
+      const res = await apiService.getAdminPoll(id);
+      if (requestId !== detailRequestRef.current) return;
+      if (res.success) {
+        setDetail(res.data);
+        void loadVotes(id);
+      } else {
+        setDetailError(`Impossibile caricare i dettagli della votazione. ${res.message}`);
+      }
+    } catch {
+      if (requestId === detailRequestRef.current) {
+        setDetailError('Impossibile caricare i dettagli della votazione. Controlla la connessione e riprova.');
+      }
+    } finally {
+      if (requestId === detailRequestRef.current) setDetailLoading(false);
     }
-    setDetailLoading(false);
   };
 
   const loadVotes = async (id: string) => {
+    const requestId = ++votesRequestRef.current;
     setVotesLoading(true);
-    const res = await apiService.getAdminPollVotes(id);
-    if (res.success) {
-      setVotes(res.data);
-    } else {
-      setVotes([]);
+    setVotesError(null);
+    try {
+      const res = await apiService.getAdminPollVotes(id);
+      if (requestId !== votesRequestRef.current) return;
+      if (res.success) {
+        setVotes(res.data);
+      } else {
+        setVotes([]);
+        setVotesError(`Impossibile caricare lo storico dei voti. ${res.message}`);
+      }
+    } catch {
+      if (requestId === votesRequestRef.current) {
+        setVotes([]);
+        setVotesError('Impossibile caricare lo storico dei voti. Controlla la connessione e riprova.');
+      }
+    } finally {
+      if (requestId === votesRequestRef.current) setVotesLoading(false);
     }
+  };
+
+  const selectPoll = (id: string | null) => {
+    if (id === selectedPollId) return;
+    detailRequestRef.current += 1;
+    votesRequestRef.current += 1;
+    setSelectedPollId(id);
+    setDetail(null);
+    setDetailError(null);
+    setDetailLoading(id !== null);
+    setVotes([]);
+    setVotesError(null);
     setVotesLoading(false);
   };
 
@@ -208,7 +271,7 @@ export const AdminVotazioniView: React.FC = () => {
       setCreateDescription('');
       setCreateVoteMode('anonymous');
       await loadPolls();
-      setSelectedPollId(res.data.id);
+      selectPoll(res.data.id);
     } else {
       setErrorMsg(`Errore creazione: ${res.message}`);
     }
@@ -430,9 +493,46 @@ export const AdminVotazioniView: React.FC = () => {
           </h3>
 
           {loading ? (
-            <div style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
+            <div role="status" aria-live="polite" style={{ padding: '30px', textAlign: 'center', color: 'var(--text-muted)' }}>
               <RefreshCw size={20} style={{ animation: 'spin 1s linear infinite' }} />
               <div style={{ marginTop: '8px', fontSize: '0.85rem' }}>Caricamento sondaggi...</div>
+            </div>
+          ) : listError ? (
+            <div
+              role="alert"
+              data-testid="admin-poll-list-error"
+              style={{
+                backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                borderRadius: '14px',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
+                padding: '24px 20px',
+                color: '#fca5a5',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '12px',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 700 }}>
+                <AlertCircle size={18} />
+                Votazioni non disponibili
+              </div>
+              <div style={{ fontSize: '0.85rem' }}>{listError}</div>
+              <button
+                type="button"
+                onClick={() => void loadPolls()}
+                style={{
+                  alignSelf: 'flex-start',
+                  backgroundColor: '#ef4444',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '8px',
+                  padding: '8px 14px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Riprova elenco
+              </button>
             </div>
           ) : polls.length === 0 ? (
             <div style={{
@@ -464,7 +564,7 @@ export const AdminVotazioniView: React.FC = () => {
                 return (
                   <div
                     key={p.id}
-                    onClick={() => setSelectedPollId(p.id)}
+                    onClick={() => selectPoll(p.id)}
                     style={{
                       backgroundColor: isSelected ? 'rgba(59, 130, 246, 0.1)' : 'var(--bg-card)',
                       border: `1px solid ${isSelected ? 'var(--brand-primary)' : 'var(--border-subtle)'}`,
@@ -495,7 +595,7 @@ export const AdminVotazioniView: React.FC = () => {
                       </span>
                     </div>
 
-                    <button data-testid={`poll-item-${p.id}`} onClick={() => setSelectedPollId(p.id)} style={{ background: 'none', border: 'none', textAlign: 'left', fontWeight: 700, fontSize: '0.95rem', color: '#ffffff', cursor: 'pointer', padding: 0 }}>{p.title}</button>
+                    <button data-testid={`poll-item-${p.id}`} onClick={() => selectPoll(p.id)} style={{ background: 'none', border: 'none', textAlign: 'left', fontWeight: 700, fontSize: '0.95rem', color: '#ffffff', cursor: 'pointer', padding: 0 }}>{p.title}</button>
 
                     {p.description && (
                       <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -511,19 +611,89 @@ export const AdminVotazioniView: React.FC = () => {
 
         {/* Colonna Dettaglio e Controlli Lifecycle */}
         {selectedPollId && (
-          <div style={{
-            backgroundColor: 'var(--bg-card)',
-            borderRadius: '16px',
-            border: '1px solid var(--border-subtle)',
-            padding: '20px',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '20px',
-          }}>
-            {detailLoading || !detail ? (
-              <div style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
+          <div
+            aria-busy={detailLoading}
+            data-testid="admin-poll-detail-panel"
+            style={{
+              backgroundColor: 'var(--bg-card)',
+              borderRadius: '16px',
+              border: '1px solid var(--border-subtle)',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '20px',
+              minWidth: 0,
+            }}
+          >
+            {detailLoading ? (
+              <div role="status" aria-live="polite" style={{ padding: '40px', textAlign: 'center', color: 'var(--text-muted)' }}>
                 <RefreshCw size={24} style={{ animation: 'spin 1s linear infinite' }} />
                 <div style={{ marginTop: '10px' }}>Caricamento dettagli...</div>
+              </div>
+            ) : detailError ? (
+              <div
+                role="alert"
+                data-testid="admin-poll-detail-error"
+                style={{
+                  padding: '28px 20px',
+                  borderRadius: '12px',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                  color: '#fca5a5',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-start',
+                  gap: '12px',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#fecaca' }}>
+                  <AlertCircle size={20} />
+                  Dettaglio non disponibile
+                </div>
+                <p style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>{detailError}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedPollId) void loadDetail(selectedPollId);
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    backgroundColor: '#ef4444',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '9px 14px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <RefreshCw size={16} />
+                  Riprova dettaglio
+                </button>
+              </div>
+            ) : !detail ? (
+              <div style={{ padding: '32px 20px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <div style={{ fontWeight: 700, color: '#ffffff', marginBottom: '8px' }}>Dettaglio non selezionato</div>
+                <div style={{ fontSize: '0.85rem', marginBottom: '14px' }}>Seleziona una votazione dall'elenco per vederne i dettagli.</div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedPollId) void loadDetail(selectedPollId);
+                  }}
+                  style={{
+                    backgroundColor: 'var(--brand-primary)',
+                    color: '#0f172a',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '8px 14px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Riprova dettaglio
+                </button>
               </div>
             ) : (
               <>
@@ -558,7 +728,9 @@ export const AdminVotazioniView: React.FC = () => {
                   </div>
 
                   <button
-                    onClick={() => setSelectedPollId(null)}
+                    type="button"
+                    aria-label="Chiudi dettaglio"
+                    onClick={() => selectPoll(null)}
                     style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
                   >
                     <X size={20} />
@@ -756,7 +928,43 @@ export const AdminVotazioniView: React.FC = () => {
                   </div>
 
                   {votesLoading ? (
-                    <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Caricamento schede...</div>
+                    <div role="status" aria-live="polite" style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>Caricamento schede...</div>
+                  ) : votesError ? (
+                    <div
+                      role="alert"
+                      data-testid="admin-poll-votes-error"
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                        padding: '12px',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(239, 68, 68, 0.35)',
+                        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+                        color: '#fca5a5',
+                        fontSize: '0.8rem',
+                      }}
+                    >
+                      <span>{votesError}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (detail) void loadVotes(detail.id);
+                        }}
+                        style={{
+                          backgroundColor: '#ef4444',
+                          color: '#ffffff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          padding: '6px 10px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Riprova voti
+                      </button>
+                    </div>
                   ) : votes.length === 0 ? (
                     <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>
                       Ancora nessun voto registrato per questa votazione.
