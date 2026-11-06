@@ -99,7 +99,7 @@ Codici di errore stabili: `poll_title_required`, `poll_potm_requires_match`, `po
 
 **Policy di annuncio.** `announce` accetta solo vincitori dalla testa della classifica: un sondaggio senza voti è `409 poll_no_votes`; un candidato non leader è `409 poll_winner_not_top`; in un pareggio a tre o più è ammesso un solo pari merito oppure tutti, mai un sottoinsieme stretto (`409 poll_winner_selection_invalid`). Nessun flag di forzatura. L'audit `poll_announce` registra anche lo snapshot della classifica.
 
-Un sondaggio `open` la cui finestra `closes_at` è trascorsa viene presentato con `status: "closed"` e senza conteggi; il voto è `409 poll_not_open`. Alla prima mutazione (`announce`) viene chiuso con evento di audit `poll_auto_close`. I `GET` non scrivono mai.
+Un sondaggio `open` la cui finestra `closes_at` è trascorsa viene presentato con `status: "closed"` e senza conteggi; il voto è `409 poll_not_open`. Alla prima mutazione (`announce`) viene chiuso con evento di audit `poll_auto_close`, in una transazione autonoma committata **prima** della validazione dei vincitori: un annuncio rifiutato con `409` lascia comunque il sondaggio `closed` con un solo audit, e un nuovo tentativo non lo duplica. Resta `closed` e non annunciato, quindi senza risultati esposti. I `GET` non scrivono mai.
 
 ### Rotte pubbliche (senza token)
 

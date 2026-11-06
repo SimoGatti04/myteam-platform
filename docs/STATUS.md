@@ -297,3 +297,12 @@ Al 31/10/2026, il candidato `codex/integration-i0-candidate` @ `f6382175b2fa9488
 - **Difetti aggiuntivi trovati dai test:** il cookie votante veniva emesso anche per voti rifiutati; le righe audit della stessa transazione condividevano `now()` lasciando indeterminato l'ordine (ora `clock_timestamp()`).
 - **Test:** `pnpm check` PASS (52 test API + 5 root, 0 fail); integrazione PostgreSQL 16 reale effimera 7/7 PASS.
 - **Stato:** pronto per re-QA indipendente. Restano aperti il gate Infra su `TRUST_PROXY`, POTM/POM (distinte non modellate) e la slice statistiche.
+
+## Core — votazioni, fix P1/R3 auto-close non rollbackabile (6 novembre 2026)
+
+- **Branch:** `core/voting-foundation` (worktree isolato), sopra `d262c07`. Nessun push, merge o deploy.
+- **Finding QA R2 (High):** l'auto-close di un sondaggio scaduto avveniva dentro la transazione di `announce`. Un annuncio rifiutato (`poll_winner_not_top`, `poll_no_votes`, `poll_winner_selection_invalid`) faceva rollback dell'intera transazione, perdendo la chiusura e l'audit `poll_auto_close` promessi dalla documentazione.
+- **Correzione:** l'auto-close è ora un'operazione autonoma e idempotente (`autoCloseElapsedPoll`) in transazione dedicata, committata **prima** della validazione dell'annuncio, con `UPDATE ... WHERE status = 'open' AND closes_at <= now()` come punto di serializzazione. Due annunci concorrenti o un annuncio in corsa con un `close` manuale producono una sola chiusura e una sola riga di audit; i retry non duplicano nulla. Il sondaggio resta `closed` ma non annunciato, quindi senza risultati esposti.
+- **GET invariati:** la scadenza resta una proiezione di sola lettura; nessun `GET` scrive finché non arriva una mutazione.
+- **Test:** `pnpm check` PASS; integrazione PostgreSQL 16 reale 8/8 PASS, incluso il nuovo caso *annuncio rifiutato su poll scaduto* (chiusura persistita, un solo audit, retry idempotente, annuncio valido che prosegue, nessun risultato prematuro) e la race di due annunci concorrenti. Il nuovo test è stato verificato fallire contro il codice difettoso.
+- **Stato:** pronto per QA indipendente R3.

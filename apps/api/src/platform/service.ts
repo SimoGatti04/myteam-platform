@@ -1474,29 +1474,48 @@ export class PlatformService {
     });
   }
 
+  /**
+   * Closes a poll whose voting window already elapsed.
+   *
+   * Runs in its own short transaction, committed before the caller validates
+   * anything else: announcing an elapsed poll is a mutation, so the transition
+   * must survive a rejected announcement (an invalid or zero-vote winner makes
+   * `announcePoll` answer 409, and that must not erase the close).
+   *
+   * The conditional UPDATE is the serialization point. It only fires while the
+   * poll is still `open` with an elapsed `closes_at`, so concurrent callers (two
+   * announces, or an announce racing a manual close) have exactly one winner and
+   * only that one writes the audit row. Repeated calls are no-ops: retrying an
+   * announcement never duplicates the audit trail.
+   */
+  private async autoCloseElapsedPoll(pollId: string, actor: AdminActor): Promise<boolean> {
+    return inTransaction(this.pool, async (client) => {
+      const closed = await client.query<{ id: string }>(
+        `UPDATE polls
+         SET status = 'closed', closed_at = COALESCE(closes_at, now()), updated_at = now()
+         WHERE id = $1 AND status = 'open' AND closes_at IS NOT NULL AND closes_at <= now()
+         RETURNING id`,
+        [pollId],
+      );
+      if (closed.rowCount === 0) return false;
+      await appendAudit(client, actor, "poll", pollId, "poll_auto_close", {
+        from: { before: "open", after: "closed" },
+        trigger: { before: null, after: "closes_at_elapsed" },
+      });
+      return true;
+    });
+  }
+
   async announcePoll(
     pollId: string,
     input: PollAnnounceRequest,
     actor: AdminActor,
   ): Promise<AdminPollDto> {
+    // Record the elapsed-window transition first, on its own transaction, so a
+    // failed validation below cannot roll it back. Plain reads never write.
+    await this.autoCloseElapsedPoll(pollId, actor);
     return inTransaction(this.pool, async (client) => {
       const poll = await this.lockPoll(client, pollId);
-      // A poll whose window elapsed is effectively closed. Announcing it is a
-      // mutation, so the transition is recorded rather than silently assumed;
-      // plain reads never write.
-      if (poll.status === "open" && !isVoteWindowOpen(poll.status, poll.closes_at, new Date())) {
-        await client.query(
-          `UPDATE polls
-           SET status = 'closed', closed_at = COALESCE(closes_at, now()), updated_at = now()
-           WHERE id = $1`,
-          [pollId],
-        );
-        await appendAudit(client, actor, "poll", pollId, "poll_auto_close", {
-          from: { before: "open", after: "closed" },
-          trigger: { before: null, after: "closes_at_elapsed" },
-        });
-        poll.status = "closed";
-      }
       if (poll.status !== "closed") throw new DomainError(409, "poll_status_conflict");
       const candidateIds = new Set(
         (

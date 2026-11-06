@@ -899,3 +899,219 @@ test(
     }
   },
 );
+
+test(
+  "PostgreSQL voting engine: an elapsed poll auto-closes durably even when the announcement is rejected",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const databaseUrl = new URL(testDatabaseUrl!);
+    const databaseName = decodeURIComponent(databaseUrl.pathname.replace(/^\//, ""));
+    assert.ok(databaseName.endsWith("_test"), "integration DB name must end in _test");
+
+    const adminPool = new Pool({ connectionString: testDatabaseUrl });
+    const schema = `test_${randomUUID().replaceAll("-", "")}`;
+    let scopedPool: Pool | undefined;
+    let app: Awaited<ReturnType<typeof createApp>> | undefined;
+    try {
+      await adminPool.query(`CREATE SCHEMA "${schema}"`);
+      scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
+      await applyMigrations(scopedPool);
+
+      app = createApp({
+        logger: false,
+        pool: scopedPool,
+        verifyAdminToken: async (authorizationHeader) => {
+          if (authorizationHeader !== "Bearer admin") {
+            throw new DomainError(401, "authentication_required");
+          }
+          return { subject: "admin-user" };
+        },
+      });
+      const api = app;
+      const admin = (method: Method, url: string, payload?: object) =>
+        api.inject({
+          method,
+          url,
+          headers: { authorization: "Bearer admin" },
+          ...(payload === undefined ? {} : { payload }),
+        });
+      const vote = (pollId: string, candidateId: string) =>
+        api.inject({
+          method: "POST",
+          url: `/api/v1/public/polls/${pollId}/votes`,
+          headers: { cookie: `mp_voter=${randomUUID()}` },
+          payload: { candidateId },
+        });
+
+      const season = (
+        await admin("POST", "/api/v1/admin/seasons", {
+          label: `Elapsed ${randomUUID().slice(0, 8)}`,
+          startsOn: "2026-08-01",
+          endsOn: "2027-05-31",
+        })
+      ).json<{ id: string }>();
+      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Scaduto Uno" })).json<{
+        id: string;
+      }>();
+      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Scaduto Due" })).json<{
+        id: string;
+      }>();
+      await admin("PUT", "/api/v1/admin/team", {
+        name: "MyTeam Scaduto",
+        crestUrl: "https://example.com/crest.png",
+        primaryColor: "#112233",
+        secondaryColor: "#FFFFFF",
+        currentSeasonId: season.id,
+      });
+      await admin("POST", "/api/v1/admin/team/publish");
+
+      const openPoll = async (title: string) => {
+        const poll = (await admin("POST", "/api/v1/admin/polls", { kind: "generic", title })).json<{
+          id: string;
+        }>();
+        const candidates = (
+          await admin("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
+            playerIds: [playerA.id, playerB.id],
+          })
+        ).json<{ candidates: Array<{ id: string; playerId: string }> }>();
+        assert.equal((await admin("POST", `/api/v1/admin/polls/${poll.id}/open`, {})).statusCode, 200);
+        const byPlayer = new Map(candidates.candidates.map((entry) => [entry.playerId, entry.id]));
+        return { id: poll.id, candidateOf: (playerId: string) => byPlayer.get(playerId) as string };
+      };
+      const elapsed = (pollId: string) =>
+        scopedPool!.query(
+          `UPDATE polls
+           SET opens_at = now() - interval '2 hours', closes_at = now() - interval '1 hour'
+           WHERE id = $1`,
+          [pollId],
+        );
+      const state = async (pollId: string) =>
+        (
+          await scopedPool!.query("SELECT status, closed_at FROM polls WHERE id = $1", [pollId])
+        ).rows[0] as { status: string; closed_at: Date | null };
+      const auditOps = async (pollId: string) =>
+        (
+          await scopedPool!.query(
+            `SELECT operation FROM audit_events
+             WHERE entity_type = 'poll' AND entity_id = $1 ORDER BY recorded_at, id`,
+            [pollId],
+          )
+        ).rows.map((row) => row.operation as string);
+      const winnerRows = async (pollId: string) =>
+        (await scopedPool!.query("SELECT count(*)::int AS count FROM poll_winners WHERE poll_id = $1", [pollId]))
+          .rows[0].count as number;
+
+      // ---- a rejected announcement must not erase the auto-close ----
+      const ranked = await openPoll("Scaduto con classifica");
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id))).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id))).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerB.id))).statusCode, 200);
+      await elapsed(ranked.id);
+
+      const rejected = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
+        winnerCandidateIds: [ranked.candidateOf(playerB.id)],
+      });
+      assert.equal(rejected.statusCode, 409, rejected.payload);
+      assert.equal(rejected.json<{ error: string }>().error, "poll_winner_not_top");
+
+      const afterReject = await state(ranked.id);
+      assert.equal(afterReject.status, "closed", "the auto-close must survive the rejected announcement");
+      assert.ok(afterReject.closed_at instanceof Date, "closed_at must be persisted");
+      assert.deepEqual(await auditOps(ranked.id), [
+        "poll_create",
+        "poll_candidates_replace",
+        "poll_open",
+        "poll_auto_close",
+      ]);
+      assert.equal(await winnerRows(ranked.id), 0, "a rejected announcement stores no winner");
+
+      // the poll is closed but not announced: no premature results
+      const afterRejectView = await api.inject({ method: "GET", url: `/api/v1/public/polls/${ranked.id}` });
+      const rejectedProjection = afterRejectView.json<{
+        status: string;
+        results: unknown[];
+        winners: unknown[];
+        totalVotes: number;
+      }>();
+      assert.equal(rejectedProjection.status, "closed");
+      assert.deepEqual(rejectedProjection.results, []);
+      assert.deepEqual(rejectedProjection.winners, []);
+      assert.equal(rejectedProjection.totalVotes, 0);
+
+      // ---- retrying the same rejected request does not duplicate the audit ----
+      const retried = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
+        winnerCandidateIds: [ranked.candidateOf(playerB.id)],
+      });
+      assert.equal(retried.statusCode, 409, retried.payload);
+      assert.equal(retried.json<{ error: string }>().error, "poll_winner_not_top");
+      assert.equal(
+        (await auditOps(ranked.id)).filter((operation) => operation === "poll_auto_close").length,
+        1,
+        "retries must not duplicate the auto-close audit",
+      );
+
+      // ---- a valid announcement still proceeds on the same poll ----
+      const accepted = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
+        winnerCandidateIds: [ranked.candidateOf(playerA.id)],
+      });
+      assert.equal(accepted.statusCode, 200, accepted.payload);
+      const acceptedOps = await auditOps(ranked.id);
+      assert.deepEqual(acceptedOps, [
+        "poll_create",
+        "poll_candidates_replace",
+        "poll_open",
+        "poll_auto_close",
+        "poll_announce",
+      ]);
+      assert.equal(await winnerRows(ranked.id), 1);
+
+      // ---- zero votes: still 409, still durably closed, still one audit ----
+      const voteless = await openPoll("Scaduto senza voti");
+      await elapsed(voteless.id);
+      const noVotes = await admin("POST", `/api/v1/admin/polls/${voteless.id}/announce`, {
+        winnerCandidateIds: [voteless.candidateOf(playerA.id)],
+      });
+      assert.equal(noVotes.statusCode, 409, noVotes.payload);
+      assert.equal(noVotes.json<{ error: string }>().error, "poll_no_votes");
+      assert.equal((await state(voteless.id)).status, "closed");
+      assert.deepEqual(await auditOps(voteless.id), [
+        "poll_create",
+        "poll_candidates_replace",
+        "poll_open",
+        "poll_auto_close",
+      ]);
+      const noVotesRetry = await admin("POST", `/api/v1/admin/polls/${voteless.id}/announce`, {
+        winnerCandidateIds: [voteless.candidateOf(playerA.id)],
+      });
+      assert.equal(noVotesRetry.statusCode, 409, noVotesRetry.payload);
+      assert.equal(
+        (await auditOps(voteless.id)).filter((operation) => operation === "poll_auto_close").length,
+        1,
+      );
+
+      // ---- concurrent announcements race on the same elapsed poll ----
+      const raced = await openPoll("Scaduto concorrente");
+      assert.equal((await vote(raced.id, raced.candidateOf(playerA.id))).statusCode, 200);
+      await elapsed(raced.id);
+      const announce = () =>
+        admin("POST", `/api/v1/admin/polls/${raced.id}/announce`, {
+          winnerCandidateIds: [raced.candidateOf(playerA.id)],
+        });
+      const raceResults = await Promise.all([announce(), announce()]);
+      assert.deepEqual(
+        raceResults.map((entry) => entry.statusCode).sort(),
+        [200, 409],
+        raceResults.map((entry) => entry.payload).join(" | "),
+      );
+      const racedOps = await auditOps(raced.id);
+      assert.equal(racedOps.filter((operation) => operation === "poll_auto_close").length, 1);
+      assert.equal(racedOps.filter((operation) => operation === "poll_announce").length, 1);
+      assert.equal(await winnerRows(raced.id), 1);
+    } finally {
+      await app?.close();
+      await scopedPool?.end();
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await adminPool.end();
+    }
+  },
+);
