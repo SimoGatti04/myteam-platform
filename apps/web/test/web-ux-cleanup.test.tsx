@@ -12,6 +12,7 @@ import { VotazioniView } from '../src/views/VotazioniView';
 import { RealMatchDetailDialog } from '../src/views/match/RealMatchDetailDialog';
 import { apiService } from '../src/services/api';
 import type { PublicMatchDto, PublicMatchScoreboardDto } from '@myteam/contracts';
+import * as publicStatsApi from '../src/services/publicStatsApi';
 
 const MATCH_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -123,14 +124,15 @@ describe('Web UX Cleanup — Visitor Visibility Verification', () => {
     expect(screen.queryByText(/C1\.1\/C2/)).toBeNull();
   });
 
-  it('6. StatisticheView displays user-facing unavailable message and hides internal contract roadmap/demo toggle', () => {
+  it('6. StatisticheView displays user-facing unavailable message and hides internal contract roadmap/demo toggle', async () => {
+    vi.spyOn(publicStatsApi, 'getPublicStats').mockRejectedValue(new publicStatsApi.PublicStatsApiError(404));
     render(
       <AppProvider>
         <StatisticheView />
       </AppProvider>
     );
 
-    expect(screen.getByText('Statistiche non ancora disponibili')).toBeTruthy();
+    expect(await screen.findByText('Statistiche non disponibili')).toBeTruthy();
     expect(screen.queryByText(/nelle API Core/i)).toBeNull();
     expect(screen.queryByText(/Core Platform \(C0\/C1\)/i)).toBeNull();
     expect(screen.queryByText(/Modalità Demo/i)).toBeNull();

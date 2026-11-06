@@ -4,7 +4,7 @@ import { apiService } from '../services/api';
 import { getPublicStats, PublicStatsApiError, type PublicStatsResponse, type PublicPlayerStats } from '../services/publicStatsApi';
 import type { PlayerStats } from '../types/domain';
 import { Award, BarChart2, ChevronLeft, RefreshCw, Trophy } from 'lucide-react';
-import './statistiche.css';
+import '../styles/statistiche.css';
 
 const cardStyle: React.CSSProperties = { background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20 };
 const formatNumber = (value: number) => new Intl.NumberFormat('it-IT').format(value);
