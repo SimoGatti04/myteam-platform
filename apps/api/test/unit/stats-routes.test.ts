@@ -13,6 +13,7 @@ interface QueryCall {
 
 class FakePool implements StatsPool {
   readonly calls: QueryCall[] = [];
+  teamVisibility: "published" | "unpublished" | "missing" = "published";
   connects = 0;
   releases = 0;
 
@@ -34,6 +35,17 @@ class FakePool implements StatsPool {
     this.calls.push({ text, values });
     if (text.startsWith("BEGIN") || text === "COMMIT" || text === "ROLLBACK") {
       return { rows: [] as R[] };
+    }
+    if (text.includes("FROM team_profile") && !text.includes("team_profile tp")) {
+      const rows = this.teamVisibility === "missing"
+        ? []
+        : [{
+            id: 1,
+            published_at: this.teamVisibility === "published"
+              ? "2026-01-01T00:00:00.000Z"
+              : null,
+          }];
+      return { rows: rows as unknown as R[] };
     }
     if (text.includes("to_regclass")) {
       return {
@@ -114,6 +126,35 @@ describe("public stats route", () => {
       assert.equal(response.statusCode, 400);
       assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches/);
       assert.equal(pool.connects, 0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns no public data when the team profile is unpublished", async () => {
+    const pool = new FakePool();
+    pool.teamVisibility = "unpublished";
+    const app = await buildApp(pool);
+    try {
+      const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
+      assert.equal(response.statusCode, 404);
+      assert.deepEqual(response.json(), { error: "public_team_not_found" });
+      assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches/);
+      assert.equal(pool.calls.some((call) => call.text.includes("FROM matches")), false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("returns no public data when the team profile is missing", async () => {
+    const pool = new FakePool();
+    pool.teamVisibility = "missing";
+    const app = await buildApp(pool);
+    try {
+      const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
+      assert.equal(response.statusCode, 404);
+      assert.deepEqual(response.json(), { error: "public_team_not_found" });
+      assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches/);
     } finally {
       await app.close();
     }

@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { QueryResultRow } from "pg";
 
 import {
+  PublicTeamVisibilityError,
   loadAdminStatsSource,
   loadPublicStats,
   loadStatsSource,
@@ -19,6 +20,7 @@ class FakePool implements StatsPool {
   readonly calls: QueryCall[] = [];
   pollTablesPresent = false;
   awardRows: QueryResultRow[] = [];
+  teamVisibility: "published" | "unpublished" | "missing" = "published";
   connects = 0;
   releases = 0;
 
@@ -46,6 +48,17 @@ class FakePool implements StatsPool {
 
     if (text.startsWith("BEGIN") || text === "COMMIT" || text === "ROLLBACK") {
       return { rows: [] as R[] };
+    }
+    if (text.includes("FROM team_profile") && !text.includes("team_profile tp")) {
+      const rows = this.teamVisibility === "missing"
+        ? []
+        : [{
+            id: 1,
+            published_at: this.teamVisibility === "published"
+              ? "2026-01-01T00:00:00.000Z"
+              : null,
+          }];
+      return { rows: rows as unknown as R[] };
     }
     if (text.includes("to_regclass")) {
       const rows = this.pollTablesPresent
@@ -104,6 +117,10 @@ function assertPublicSourceQueries(fake: FakePool): void {
   assert.ok(sourceQueries.length >= 2);
   for (const call of sourceQueries) {
     assert.match(call.text, /m\.published_at IS NOT NULL/);
+    assert.match(
+      call.text.replace(/\s+/g, " "),
+      /EXISTS \( SELECT 1 FROM team_profile tp WHERE tp\.id = 1 AND tp\.published_at IS NOT NULL \)/,
+    );
     assert.doesNotMatch(call.text, /publishedOnly|\$1::boolean = false OR m\.published_at/);
   }
 }
@@ -130,6 +147,49 @@ describe("Stats SQL read model", () => {
     assert.equal(source.diagnostics.rosterCoverage, "not_modeled");
     assert.equal(source.diagnostics.awardsCoverage, "not_available");
     assert.equal(source.diagnostics.resultCoverage, "complete");
+  });
+
+  it("fails closed before reading matches/events/awards when the team profile is unpublished", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    fake.teamVisibility = "unpublished";
+    fake.pollTablesPresent = true;
+
+    await assert.rejects(
+      loadStatsSource(fake),
+      (error: unknown) =>
+        error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+    );
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM matches")), false);
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM match_events")), false);
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM polls")), false);
+    assert.equal(fake.calls.some((call) => call.text === "COMMIT"), false);
+    assert.equal(fake.calls.some((call) => call.text === "ROLLBACK"), true);
+    assert.equal(fake.releases, 1);
+  });
+
+  it("distinguishes a missing team profile from an unpublished one without leaking stats", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    fake.teamVisibility = "missing";
+
+    await assert.rejects(
+      loadPublicStats(fake),
+      (error: unknown) =>
+        error instanceof PublicTeamVisibilityError && error.reason === "missing",
+    );
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM matches")), false);
+    assert.equal(JSON.stringify(fake.calls).includes("player-1"), false);
+  });
+
+  it("cannot bypass team publication with a hostile publishedOnly option", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    fake.teamVisibility = "unpublished";
+
+    await assert.rejects(
+      loadPublicStats(fake, { publishedOnly: false } as never),
+      (error: unknown) =>
+        error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+    );
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM matches")), false);
   });
 
   it("ignores a hostile publishedOnly option at runtime", async () => {
@@ -200,13 +260,15 @@ describe("Stats SQL read model", () => {
     assert.doesNotMatch(serialized, /minute/);
   });
 
-  it("separates the unpublished admin diagnostics loader from the public loader", async () => {
+  it("keeps admin diagnostics separate even when the team profile is unpublished", async () => {
     const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    fake.teamVisibility = "unpublished";
     await loadAdminStatsSource(fake);
 
+    assert.equal(fake.calls.some((call) => call.text.includes("FROM team_profile")), false);
     const matchQuery = fake.calls.find((call) => call.text.includes("FROM matches m"));
     assert.ok(matchQuery);
-    assert.doesNotMatch(matchQuery.text, /published_at/);
+    assert.doesNotMatch(matchQuery.text, /published_at|team_profile/);
   });
 
   it("runs the projection inside a repeatable-read read-only transaction and releases the client", async () => {
@@ -270,6 +332,7 @@ describe("Stats SQL read model", () => {
     assert.match(awardQuery.text, /p\.status = 'announced'/);
     assert.match(awardQuery.text, /p\.kind IN \('potm', 'player_of_month'\)/);
     assert.match(awardQuery.text, /m\.published_at IS NOT NULL/);
+    assert.match(awardQuery.text.replace(/\s+/g, " "), /FROM team_profile tp/);
   });
 
   it("returns no awards when Core voting tables are not present", async () => {

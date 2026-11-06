@@ -6,6 +6,7 @@ import {
   type PublicStatsQuery,
 } from "./stats-public-contract.js";
 import {
+  PublicTeamVisibilityError,
   loadPublicStats,
   type PublicStatsFilter,
   type StatsPool,
@@ -33,8 +34,9 @@ function toPublicFilter(query: PublicStatsQuery): PublicStatsFilter {
 /**
  * Public stats route plugin. Core must call this from `createApp` after the
  * pool is available. The route has no publication flag: `loadPublicStats`
- * always enforces completed + published + official (unless friendlies are
- * explicitly requested) and never returns raw events/assists/minutes.
+ * always enforces a published team profile and completed + published + official
+ * matches (unless friendlies are explicitly requested) and never returns raw
+ * events/assists/minutes.
  */
 export function registerPublicStatsRoutes(
   app: FastifyInstance,
@@ -57,17 +59,27 @@ export function registerPublicStatsRoutes(
         response: {
           200: publicStatsResponseSchema,
           400: publicStatsErrorSchema,
+          404: publicStatsErrorSchema,
         },
       },
     },
-    async (request) => {
+    async (request, reply) => {
       const filter = toPublicFilter(request.query);
-      const result = await loadPublicStats(pool, filter);
-      return adaptPublicStats(result, {
-        includeFriendlies: filter.includeFriendlies === true,
-        ...(filter.seasonId === undefined ? {} : { seasonId: filter.seasonId }),
-        ...(filter.competitionId === undefined ? {} : { competitionId: filter.competitionId }),
-      });
+      try {
+        const result = await loadPublicStats(pool, filter);
+        return adaptPublicStats(result, {
+          includeFriendlies: filter.includeFriendlies === true,
+          ...(filter.seasonId === undefined ? {} : { seasonId: filter.seasonId }),
+          ...(filter.competitionId === undefined ? {} : { competitionId: filter.competitionId }),
+        });
+      } catch (error) {
+        // Preserve the existing public surface: both a missing and an
+        // unpublished team profile are indistinguishable to anonymous callers.
+        if (error instanceof PublicTeamVisibilityError) {
+          return reply.code(404).send({ error: "public_team_not_found" });
+        }
+        throw error;
+      }
     },
   );
 }

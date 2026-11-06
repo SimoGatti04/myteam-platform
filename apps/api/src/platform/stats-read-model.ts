@@ -14,9 +14,13 @@ import {
  * Read-only projection from the durable platform schema to the pure stats module.
  *
  * This module intentionally does not import the API service/routes and performs
- * SELECT queries only. Public functions are fail-closed: they always restrict
- * source rows to matches with `published_at IS NOT NULL`. There is no public
- * publication flag that a route, caller or stray object property can disable.
+ * SELECT queries only. Public functions are fail-closed in two layers:
+ * - the singleton team profile (`id = 1`) must exist and be published;
+ * - every public row must come from a published match.
+ *
+ * The team visibility check and every data query run in the same repeatable-read,
+ * read-only snapshot. There is no public publication flag that a route, caller or
+ * stray object property can disable.
  *
  * `loadAdminStatsSource` is a separate, explicitly named diagnostics API. It is
  * intended for an authenticated admin boundary and must never be mounted on a
@@ -74,6 +78,23 @@ export interface StatsReadModelOptions {
 
 export type PublicStatsFilter = StatsReadModelOptions;
 
+export type PublicTeamVisibilityReason = "missing" | "unpublished";
+
+/**
+ * Internal reason for a fail-closed public projection. The public route maps
+ * both reasons to the existing `public_team_not_found` response, while tests and
+ * diagnostics can assert the precise cause.
+ */
+export class PublicTeamVisibilityError extends Error {
+  readonly reason: PublicTeamVisibilityReason;
+
+  constructor(reason: PublicTeamVisibilityReason) {
+    super(`public stats unavailable: team_profile_${reason}`);
+    this.name = "PublicTeamVisibilityError";
+    this.reason = reason;
+  }
+}
+
 export type ResultCoverage = "complete" | "partial" | "none";
 
 export interface StatsReadModelDiagnostics {
@@ -124,6 +145,11 @@ export interface PublicStatsQuality {
 export interface PublicStatsResult {
   readonly aggregate: AggregatedStatsResult;
   readonly quality: PublicStatsQuality;
+}
+
+interface TeamProfileVisibilityRow extends QueryResultRow {
+  id: number;
+  published_at: Date | string | null;
 }
 
 interface MatchRow extends QueryResultRow {
@@ -195,6 +221,34 @@ function publicationPredicate(scope: ProjectionScope): string {
   return scope === "public" ? "AND m.published_at IS NOT NULL" : "";
 }
 
+/**
+ * Defense in depth: even if a future refactor accidentally skips the explicit
+ * team visibility guard, no public row can be returned unless team_profile is
+ * published in the same snapshot.
+ */
+function teamProfilePublicationPredicate(scope: ProjectionScope): string {
+  return scope === "public"
+    ? `AND EXISTS (
+         SELECT 1
+         FROM team_profile tp
+         WHERE tp.id = 1 AND tp.published_at IS NOT NULL
+       )`
+    : "";
+}
+
+async function assertPublicTeamIsPublished(queryable: StatsQueryable): Promise<void> {
+  const row = (
+    await queryable.query<TeamProfileVisibilityRow>(
+      `SELECT id, published_at
+       FROM team_profile
+       WHERE id = 1`,
+    )
+  ).rows[0];
+
+  if (!row) throw new PublicTeamVisibilityError("missing");
+  if (row.published_at === null) throw new PublicTeamVisibilityError("unpublished");
+}
+
 async function hasPollAwardTables(queryable: StatsQueryable): Promise<boolean> {
   const row = (
     await queryable.query<OptionalTablesRow>(
@@ -238,6 +292,7 @@ async function loadPollAwards(
      ) s ON true
      WHERE p.status = 'announced'
        AND p.kind IN ('potm', 'player_of_month')
+       ${teamProfilePublicationPredicate(scope)}
        ${scope === "public" ? "AND (m.id IS NULL OR m.published_at IS NOT NULL)" : ""}
        AND (
          p.kind <> 'potm'
@@ -301,6 +356,10 @@ async function loadStatsSourceWithQueryable(
   options: StatsReadModelOptions,
   scope: ProjectionScope,
 ): Promise<StatsSourceSnapshot> {
+  if (scope === "public") {
+    await assertPublicTeamIsPublished(queryable);
+  }
+
   const includeFriendlies = options.includeFriendlies === true;
   const seasonId = options.seasonId ?? null;
   const competitionId = options.competitionId ?? null;
@@ -318,6 +377,7 @@ async function loadStatsSourceWithQueryable(
        FROM matches m
        LEFT JOIN match_results r ON r.match_id = m.id
        WHERE m.status = 'completed'
+         ${teamProfilePublicationPredicate(scope)}
          ${publicationPredicate(scope)}
          AND ($1::boolean = true OR m.is_official = true)
          AND ($2::uuid IS NULL OR m.season_id = $2::uuid)
@@ -340,6 +400,7 @@ async function loadStatsSourceWithQueryable(
        LEFT JOIN players p ON p.id = e.player_id
        WHERE e.team_side = 'team'
          AND m.status = 'completed'
+         ${teamProfilePublicationPredicate(scope)}
          ${publicationPredicate(scope)}
          AND ($1::boolean = true OR m.is_official = true)
          AND ($2::uuid IS NULL OR m.season_id = $2::uuid)
@@ -418,8 +479,10 @@ async function loadStatsSourceWithQueryable(
 }
 
 /**
- * Public source loader. The published-only predicate is not parameterized and
+ * Public source loader. The published-only predicates are not parameterized and
  * extra object properties (including a hostile `publishedOnly`) are ignored.
+ * If team_profile is missing or unpublished, this rejects before reading any
+ * match, event or award row.
  */
 export async function loadStatsSource(
   pool: StatsPool,
@@ -446,9 +509,11 @@ export async function loadAdminStatsSource(
 
 /**
  * Public aggregation boundary. No raw events, minutes or assists are returned.
- * When result/lineup coverage is incomplete, `coverage.hasCompleteRosterCoverage`
- * remains false; callers must label confirmed appearances accordingly instead
- * of presenting them as definitive season totals.
+ * The same team visibility and match publication rules as `loadStatsSource`
+ * apply. When result/lineup coverage is incomplete,
+ * `coverage.hasCompleteRosterCoverage` remains false; callers must label
+ * confirmed appearances accordingly instead of presenting them as definitive
+ * season totals.
  */
 export async function loadPublicStats(
   pool: StatsPool,

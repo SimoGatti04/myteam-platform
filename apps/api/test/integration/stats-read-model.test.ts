@@ -3,10 +3,17 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import Fastify from "fastify";
-import { Pool } from "pg";
+import { Pool, type QueryResultRow } from "pg";
 
 import { applyMigrations } from "../../src/persistence/migrate.js";
-import { loadAdminStatsSource, loadPublicStats, loadStatsSource } from "../../src/platform/stats-read-model.js";
+import {
+  PublicTeamVisibilityError,
+  loadAdminStatsSource,
+  loadPublicStats,
+  loadStatsSource,
+  type StatsPool,
+  type StatsPoolClient,
+} from "../../src/platform/stats-read-model.js";
 import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -29,6 +36,47 @@ const PLAYER_ASSIST = "66666666-6666-4666-8666-666666666662";
 const PLAYER_CARD = "66666666-6666-4666-8666-666666666663";
 const PLAYER_FRIENDLY = "66666666-6666-4666-8666-666666666664";
 const PLAYER_UNPUBLISHED = "66666666-6666-4666-8666-666666666665";
+
+class TeamVisibilityHookPool implements StatsPool {
+  readonly queries: string[] = [];
+  hookFired = false;
+
+  constructor(
+    private readonly pool: Pool,
+    private readonly onTeamVisibilityRead: () => Promise<void>,
+  ) {}
+
+  query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ rows: R[] }> {
+    this.queries.push(text);
+    return this.pool.query<R>(text, values as unknown[]);
+  }
+
+  async connect(): Promise<StatsPoolClient> {
+    const client = await this.pool.connect();
+    return {
+      query: async <R extends QueryResultRow = QueryResultRow>(
+        text: string,
+        values?: unknown[],
+      ): Promise<{ rows: R[] }> => {
+        this.queries.push(text);
+        const result = await client.query<R>(text, values as unknown[]);
+        if (
+          !this.hookFired &&
+          text.includes("FROM team_profile") &&
+          !text.includes("team_profile tp")
+        ) {
+          this.hookFired = true;
+          await this.onTeamVisibilityRead();
+        }
+        return { rows: result.rows };
+      },
+      release: () => client.release(),
+    };
+  }
+}
 
 interface ScopedDatabase {
   adminPool: Pool;
@@ -70,6 +118,10 @@ async function seedBaseData(pool: Pool): Promise<void> {
     `INSERT INTO seasons (id, label, starts_on, ends_on)
      VALUES ($1, '2026/27', '2026-08-01', '2027-06-30')`,
     [SEASON_ID],
+  );
+  await pool.query(
+    `INSERT INTO team_profile (id, name, crest_url, published_at)
+     VALUES (1, 'MAPI', 'https://example.invalid/crest.png', now())`,
   );
   await pool.query(
     `INSERT INTO opponents (id, name) VALUES ($1, 'Avversaria')`,
@@ -286,6 +338,121 @@ test(
 );
 
 test(
+  "public stats fail closed when a published match belongs to an unpublished team",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
+
+      await assert.rejects(
+        loadStatsSource(db.scopedPool),
+        (error: unknown) =>
+          error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+      );
+      await assert.rejects(
+        loadPublicStats(db.scopedPool, { publishedOnly: false } as never),
+        (error: unknown) =>
+          error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+      );
+
+      // Admin diagnostics remain separately usable and can see unpublished rows.
+      const adminDiagnostics = await loadAdminStatsSource(db.scopedPool);
+      assert.equal(adminDiagnostics.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), true);
+
+      const statsApp = Fastify({ logger: false });
+      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      await statsApp.ready();
+      try {
+        const response = await statsApp.inject({ method: "GET", url: "/api/v1/public/stats" });
+        assert.equal(response.statusCode, 404);
+        assert.deepEqual(response.json(), { error: "public_team_not_found" });
+        assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches|match-win/i);
+      } finally {
+        await statsApp.close();
+      }
+
+      // Publishing the team enables the same public read model without restart.
+      await db.scopedPool.query("UPDATE team_profile SET published_at = now() WHERE id = 1");
+      const publishedAgain = await loadPublicStats(db.scopedPool);
+      assert.equal(publishedAgain.aggregate.team.goalsFor, 2);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "public stats distinguishes a missing team profile and returns no data",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await db.scopedPool.query("DELETE FROM team_profile WHERE id = 1");
+
+      await assert.rejects(
+        loadStatsSource(db.scopedPool),
+        (error: unknown) =>
+          error instanceof PublicTeamVisibilityError && error.reason === "missing",
+      );
+
+      const adminDiagnostics = await loadAdminStatsSource(db.scopedPool);
+      assert.equal(adminDiagnostics.matches.length, 3);
+
+      const statsApp = Fastify({ logger: false });
+      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      await statsApp.ready();
+      try {
+        const response = await statsApp.inject({ method: "GET", url: "/api/v1/public/stats" });
+        assert.equal(response.statusCode, 404);
+        assert.deepEqual(response.json(), { error: "public_team_not_found" });
+      } finally {
+        await statsApp.close();
+      }
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "team visibility is read in the same repeatable-read snapshot as public stats",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
+
+      let concurrentPublishCommitted = false;
+      const hookedPool = new TeamVisibilityHookPool(db.scopedPool, async () => {
+        await db.scopedPool.query("UPDATE team_profile SET published_at = now() WHERE id = 1");
+        concurrentPublishCommitted = true;
+      });
+
+      await assert.rejects(
+        loadStatsSource(hookedPool),
+        (error: unknown) =>
+          error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+      );
+      assert.equal(hookedPool.hookFired, true);
+      assert.equal(concurrentPublishCommitted, true);
+      assert.equal(hookedPool.queries.some((query) => query.includes("FROM matches")), false);
+      assert.equal(hookedPool.queries.some((query) => query.includes("FROM match_events")), false);
+      assert.equal(hookedPool.queries.some((query) => query.includes("FROM polls")), false);
+
+      // A later public read starts a fresh snapshot and sees the published team.
+      const afterPublish = await loadPublicStats(db.scopedPool);
+      assert.equal(afterPublish.aggregate.team.matchesPlayed, 1);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
   "Core @3be200a poll_winners are compatible when migration 0003 is present",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
@@ -316,6 +483,17 @@ test(
       assert.equal(scorer?.potmCount, 1);
       assert.equal(scorer?.playerOfTheMonthCount, 1);
       assert.equal(scorer?.totalAwards, 2);
+
+      // Real poll/award joins are also gated by team visibility. The admin
+      // diagnostics path remains separately available.
+      await db.scopedPool.query("UPDATE team_profile SET published_at = NULL WHERE id = 1");
+      await assert.rejects(
+        loadPublicStats(db.scopedPool),
+        (error: unknown) =>
+          error instanceof PublicTeamVisibilityError && error.reason === "unpublished",
+      );
+      const adminWithAwards = await loadAdminStatsSource(db.scopedPool);
+      assert.equal(adminWithAwards.awards.length, 3);
     } finally {
       await db.cleanup();
     }

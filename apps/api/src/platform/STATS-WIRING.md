@@ -34,8 +34,16 @@ a hostile `publishedOnly=false`.
 
 ## Public semantics
 
+- The singleton team profile (`team_profile.id = 1`) must exist and be published
+  (`published_at IS NOT NULL`). The check, match/event queries and award queries
+  run in the same `REPEATABLE READ READ ONLY` snapshot; a race cannot mix an
+  unpublished team with published metrics.
 - Published matches only; the public loader has no publication flag and its SQL
-  hard-codes `m.published_at IS NOT NULL`.
+  hard-codes `m.published_at IS NOT NULL`. Match/event/award SQL also carries a
+  defensive `EXISTS` predicate on the published team profile.
+- A missing or unpublished team profile returns `404 public_team_not_found` from
+  the public route, with no stats payload. Internally the read model distinguishes
+  `PublicTeamVisibilityError.reason = "missing" | "unpublished"`.
 - Completed matches only; official matches by default.
 - Friendlies are excluded unless `includeFriendlies=true`.
 - No raw match/event rows, assists or minutes are returned.
@@ -61,6 +69,8 @@ admin boundary. It is intentionally not mounted by the public route.
 
 ## Merge gates
 
+- R4 still does not mount the route in `app.ts`: the feature is not released
+  until Core performs the cross-ownership wiring below.
 - Core must register `registerPublicStatsRoutes` in `app.ts` (cross-ownership).
 - Web can consume the public DTO only after that registration.
 - Root `pnpm-workspace.yaml` / `pnpm-lock.yaml` currently include
