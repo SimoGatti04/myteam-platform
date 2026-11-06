@@ -11,6 +11,7 @@ import { DomainError } from "./platform/errors.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
 import { registerPublicStatsRoutes } from "./platform/stats-routes.js";
+import { registerStandingsRoutes } from "./platform/standings-routes.js";
 
 export interface AppOptions {
   logger?: boolean;
@@ -95,6 +96,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
+    registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
   }
 
   return app;
