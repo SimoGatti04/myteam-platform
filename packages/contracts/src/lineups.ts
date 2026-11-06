@@ -1,6 +1,7 @@
 import { Type, type Static } from "@sinclair/typebox";
 
 const UuidSchema = Type.String({ format: "uuid" });
+const DateSchema = Type.String({ format: "date" });
 const DateTimeSchema = Type.String({ format: "date-time" });
 
 /**
@@ -41,6 +42,16 @@ export const MatchLineupSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const LineupMatchParamsSchema = Type.Object(
+  { matchId: UuidSchema },
+  { additionalProperties: false },
+);
+
+export const LineupPeriodQuerySchema = Type.Object(
+  { periodStart: DateSchema, periodEnd: DateSchema },
+  { additionalProperties: false },
+);
+
 export const MatchLineupReplaceRequestSchema = Type.Object(
   {
     playerIds: Type.Array(UuidSchema, { minItems: 1 }),
@@ -67,6 +78,8 @@ export const LineupEligibilitySchema = Type.Object(
 );
 
 export type LineupSourceKind = Static<typeof LineupSourceKindSchema>;
+export type LineupMatchParams = Static<typeof LineupMatchParamsSchema>;
+export type LineupPeriodQuery = Static<typeof LineupPeriodQuerySchema>;
 export type LineupPlayerDto = Static<typeof LineupPlayerSchema>;
 export type MatchLineupDto = Static<typeof MatchLineupSchema>;
 export type MatchLineupReplaceRequest = Static<typeof MatchLineupReplaceRequestSchema>;
