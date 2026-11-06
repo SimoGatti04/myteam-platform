@@ -61,7 +61,7 @@ export const publicStatsResponseSchema = {
       required: ["status", "officialOnly", "publishedOnly", "includeFriendlies", "seasonId", "competitionId"],
       properties: {
         status: { type: "string", enum: ["completed"] },
-        officialOnly: { type: "boolean", enum: [true] },
+        officialOnly: { type: "boolean" },
         publishedOnly: { type: "boolean", enum: [true] },
         includeFriendlies: { type: "boolean" },
         seasonId: { type: ["string", "null"] },
@@ -128,7 +128,7 @@ export interface PublicPlayerStats {
 export interface PublicStatsResponse {
   readonly scope: {
     readonly status: "completed";
-    readonly officialOnly: true;
+    readonly officialOnly: boolean;
     readonly publishedOnly: true;
     readonly includeFriendlies: boolean;
     readonly seasonId: string | null;
@@ -183,7 +183,7 @@ export function adaptPublicStats(
   return {
     scope: {
       status: "completed",
-      officialOnly: true,
+      officialOnly: !scope.includeFriendlies,
       publishedOnly: true,
       includeFriendlies: scope.includeFriendlies,
       seasonId: scope.seasonId ?? null,

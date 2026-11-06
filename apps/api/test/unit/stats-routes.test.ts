@@ -101,6 +101,7 @@ describe("public stats route", () => {
 
       assert.equal(body.scope.publishedOnly, true);
       assert.equal(body.scope.officialOnly, true);
+      assert.equal(body.scope.includeFriendlies, false);
       assert.equal(body.scope.status, "completed");
       assert.equal(body.team.recordedMatches, 1);
       assert.equal(body.players[0].recordedAppearances, 1);
@@ -163,6 +164,7 @@ describe("public stats route", () => {
       // be the only thing hiding an accidental extra field.
       const direct = adaptPublicStats(await loadPublicStats(pool), { includeFriendlies: false });
       assert.deepEqual(Object.keys(direct).sort(), ["leaderboards", "players", "scope", "team"]);
+      assert.equal(direct.scope.officialOnly, true);
       assert.equal("coverage" in direct, false);
     } finally {
       await app.close();
@@ -227,6 +229,11 @@ describe("public stats route", () => {
       assert.ok(matchQuery);
       assert.deepEqual(matchQuery.values, [true, null, null]);
       assert.equal(response.json().scope.includeFriendlies, true);
+      assert.equal(response.json().scope.officialOnly, false);
+      const direct = adaptPublicStats(await loadPublicStats(pool, { includeFriendlies: true }), {
+        includeFriendlies: true,
+      });
+      assert.equal(direct.scope.officialOnly, false);
     } finally {
       await app.close();
     }
