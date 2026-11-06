@@ -24,6 +24,7 @@ import type {
   RosterMembershipDto,
 } from '@myteam/contracts';
 import { apiService } from '../../services/api';
+import { MatchLineupEditor } from './MatchLineupEditor';
 
 export interface RealMatchReportPanelProps {
   matchId: string;
@@ -427,6 +428,7 @@ export const RealMatchReportPanel: React.FC<RealMatchReportPanelProps> = ({
           </div>
         ) : (
           <div className="w4-admin-report__body">
+            <MatchLineupEditor matchId={matchId} seasonId={seasonId} />
             <section className="w4-report-card" aria-labelledby="w5-result-heading">
               <div className="w4-report-card__heading">
                 <h3 id="w5-result-heading">Risultato finale</h3>
