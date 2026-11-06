@@ -39,6 +39,8 @@ import type {
   PollAnnounceRequest,
   PollCancelRequest,
   AdminPollVotesDto,
+  MatchLineupDto,
+  MatchLineupReplaceRequest,
 } from '@myteam/contracts';
 import { authService } from './auth';
 import {
@@ -372,6 +374,21 @@ class ApiService {
   // ==========================================
 
   /** Admin: legge il risultato registrato; 404 `match_result_not_found` = nessun risultato. */
+  async getAdminMatchLineup(matchId: string): Promise<ApiResult<MatchLineupDto | null>> {
+    return this.request<MatchLineupDto | null>(`/api/v1/admin/matches/${encodeURIComponent(matchId)}/lineup`);
+  }
+
+  async replaceAdminMatchLineup(
+    matchId: string,
+    request: MatchLineupReplaceRequest
+  ): Promise<ApiResult<MatchLineupDto>> {
+    return this.request<MatchLineupDto>(`/api/v1/admin/matches/${encodeURIComponent(matchId)}/lineup`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    });
+  }
+
   async getAdminMatchResult(matchId: string): Promise<ApiResult<MatchResultDto>> {
     return this.request<MatchResultDto>(`/api/v1/admin/matches/${encodeURIComponent(matchId)}/result`);
   }
