@@ -7,3 +7,7 @@ node_modules/
 coverage/
 .DS_Store
 *.log
+__pycache__/
+*.pyc
+# Local-only private project documentation (never commit)
+/docs/private/
