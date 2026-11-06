@@ -1,299 +1,81 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { apiService } from '../services/api';
-import type { TeamSeasonStats, PlayerStats } from '../types/domain';
-import {
-  BarChart2,
-  Trophy,
-  Award,
-  ChevronLeft,
-  Flame,
-  Shield,
-  HelpCircle,
-  Filter,
-  CheckCircle2,
-  Sparkles,
-  ArrowRight
-} from 'lucide-react';
+import { getPublicStats, PublicStatsApiError, type PublicStatsResponse, type PublicPlayerStats } from '../services/publicStatsApi';
+import type { PlayerStats } from '../types/domain';
+import { Award, BarChart2, ChevronLeft, RefreshCw, Trophy } from 'lucide-react';
+import './statistiche.css';
+
+const cardStyle: React.CSSProperties = { background: 'var(--bg-card)', border: '1px solid var(--border-subtle)', borderRadius: 14, padding: 20 };
+const formatNumber = (value: number) => new Intl.NumberFormat('it-IT').format(value);
 
 export const StatisticheView: React.FC = () => {
-  const { selectedPlayerId, setSelectedPlayerId, dataMode, setDataMode, isDemoData } = useApp();
-
-  const [isOfficialOnly, setIsOfficialOnly] = useState<boolean>(true);
-  const [teamStats, setTeamStats] = useState<TeamSeasonStats | null>(null);
-  const [playersStats, setPlayersStats] = useState<PlayerStats[]>([]);
+  const { selectedPlayerId, setSelectedPlayerId, isDemoData } = useApp();
+  const [includeFriendlies, setIncludeFriendlies] = useState(false);
+  const [stats, setStats] = useState<PublicStatsResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [retryKey, setRetryKey] = useState(0);
+  const [error, setError] = useState<PublicStatsApiError | null>(null);
+  const [demoPlayers, setDemoPlayers] = useState<PlayerStats[]>([]);
+  const [demoTeam, setDemoTeam] = useState<ReturnType<typeof apiService.getDemoTeamStats> | null>(null);
 
   useEffect(() => {
+    let active = true;
     if (isDemoData) {
-      setTeamStats(apiService.getDemoTeamStats(isOfficialOnly));
-      setPlayersStats(apiService.getDemoPlayerStats());
+      setStats(null);
+      setError(null);
+      setDemoTeam(apiService.getDemoTeamStats(!includeFriendlies));
+      setDemoPlayers(apiService.getDemoPlayerStats());
+      return () => { active = false; };
     }
-  }, [isOfficialOnly, isDemoData]);
+    // Clear demo and stale real data immediately when entering real mode or changing filters.
+    setStats(null);
+    setDemoTeam(null);
+    setDemoPlayers([]);
+    setLoading(true);
+    setError(null);
+    getPublicStats({ includeFriendlies }).then((data) => {
+      if (active) setStats(data);
+    }).catch((reason: unknown) => {
+      if (active) setError(reason instanceof PublicStatsApiError ? reason : new PublicStatsApiError(0));
+    }).finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [includeFriendlies, isDemoData, retryKey]);
 
-  // Se siamo in Real Mode, mostriamo lo stato onesto di assenza dati API senza inventare nulla
-  if (!isDemoData) {
-    return (
-      <div style={{ maxWidth: '800px', margin: '40px auto', padding: '16px' }}>
-        <div style={{
-          backgroundColor: 'var(--bg-card)',
-          borderRadius: '16px',
-          border: '1px solid var(--border-subtle)',
-          padding: '40px 24px',
-          textAlign: 'center',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.3)',
-        }}>
-          <div style={{
-            width: '64px',
-            height: '64px',
-            borderRadius: '20px',
-            backgroundColor: 'rgba(59, 130, 246, 0.1)',
-            border: '1px solid rgba(59, 130, 246, 0.2)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            margin: '0 auto 16px auto',
-            color: 'var(--brand-secondary)',
-          }}>
-            <BarChart2 size={32} />
-          </div>
-
-          <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#ffffff', marginBottom: '8px' }}>
-            Statistiche non ancora disponibili
-          </h2>
-
-          <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', maxWidth: '580px', margin: '0 auto', lineHeight: '1.5' }}>
-            Le statistiche di rendimento della squadra e i dati individuali dei giocatori saranno disponibili al termine delle prossime gare ufficiali.
-          </p>
-        </div>
-      </div>
-    );
+  if (isDemoData) {
+    const player = selectedPlayerId ? demoPlayers.find((item) => item.id === selectedPlayerId) : null;
+    if (player) return <main className="stats-page"><button className="stats-back" onClick={() => setSelectedPlayerId(null)}><ChevronLeft size={18} /> Torna alle statistiche demo</button><section style={cardStyle}><h1>{player.displayName}</h1><p>Statistiche dimostrative</p><StatsGrid items={[["Presenze registrate", player.appearances], ["Gol", player.goals], ["Premi Uomo partita", player.potmCount]]} /></section></main>;
+    if (!demoTeam) return <main className="stats-page" aria-busy="true">Caricamento demo…</main>;
+    return <main className="stats-page"><header><div><p className="stats-eyebrow">Modalità demo</p><h1>Statistiche</h1><p>Dati dimostrativi, separati dai dati pubblici reali.</p></div><label className="stats-toggle"><input type="checkbox" checked={includeFriendlies} onChange={(event) => setIncludeFriendlies(event.target.checked)} /> Includi amichevoli</label></header><section style={cardStyle}><h2>Squadra</h2><StatsGrid items={[["Partite", demoTeam.played], ["Vittorie", demoTeam.won], ["Pareggi", demoTeam.drawn], ["Sconfitte", demoTeam.lost], ["Gol fatti", demoTeam.goalsFor], ["Gol subiti", demoTeam.goalsAgainst]]} /></section><h2>Giocatori</h2><PlayerList players={demoPlayers.map((player) => ({ playerId: player.id, playerName: player.displayName, recordedAppearances: player.appearances, goals: player.goals, yellowCards: 0, redCards: 0, awards: { potm: player.potmCount, playerOfMonth: 0, total: player.potmCount } }))} onSelect={setSelectedPlayerId} /></main>;
   }
 
-  // -----------------------------------------------------------------
-  // MODALITÀ DIMOSTRATIVA: Visualizzazione Mockup Approvati per W1
-  // -----------------------------------------------------------------
+  const allPublicPlayers = stats ? [...stats.players, ...stats.leaderboards.topScorers, ...stats.leaderboards.topRecordedAppearances, ...stats.leaderboards.topAwards] : [];
+  const selectedPlayer = selectedPlayerId ? allPublicPlayers.find((player) => player.playerId === selectedPlayerId) : undefined;
+  if (selectedPlayer) return <main className="stats-page"><button className="stats-back" onClick={() => setSelectedPlayerId(null)}><ChevronLeft size={18} /> Torna alle statistiche</button><section style={cardStyle}><p className="stats-eyebrow">Statistiche pubbliche</p><h1>{selectedPlayer.playerName || 'Giocatore'}</h1><p>Presenze registrate, non necessariamente presenze complete della stagione.</p><StatsGrid items={[["Presenze registrate", selectedPlayer.recordedAppearances], ["Gol", selectedPlayer.goals], ["Ammonizioni", selectedPlayer.yellowCards], ["Espulsioni", selectedPlayer.redCards], ["Premi", selectedPlayer.awards.total]]} /></section></main>;
 
-  const selectedPlayer = selectedPlayerId
-    ? playersStats.find(p => p.id === selectedPlayerId)
-    : null;
-
-  if (selectedPlayer) {
-    return (
-      <div style={{ maxWidth: '700px', margin: '0 auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
-        <button
-          onClick={() => setSelectedPlayerId(null)}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'none',
-            border: 'none',
-            color: 'var(--brand-secondary)',
-            fontSize: '0.85rem',
-            fontWeight: 600,
-            cursor: 'pointer',
-            padding: 0,
-            alignSelf: 'flex-start',
-          }}
-        >
-          <ChevronLeft size={16} /> Torna a tutte le statistiche
-        </button>
-
-        <div style={{
-          backgroundColor: 'var(--bg-card)',
-          borderRadius: '16px',
-          border: '1px solid var(--border-subtle)',
-          padding: '24px',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '20px',
-        }}>
-
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <div style={{
-              width: '60px',
-              height: '60px',
-              borderRadius: '14px',
-              backgroundColor: 'rgba(59, 130, 246, 0.15)',
-              color: 'var(--brand-secondary)',
-              fontWeight: 900,
-              fontSize: '1.6rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              border: '1px solid rgba(59, 130, 246, 0.3)',
-            }}>
-              {selectedPlayer.jerseyNumber !== null ? selectedPlayer.jerseyNumber : '—'}
-            </div>
-            <div>
-              <h3 style={{ fontSize: '1.3rem', fontWeight: 800, color: '#ffffff' }}>
-                {selectedPlayer.displayName}
-              </h3>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                {selectedPlayer.isGoalkeeper ? 'Portiere' : 'Giocatore di Movimento'} • Stagione 2026/2027
-              </p>
-            </div>
-          </div>
-
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px' }}>
-            <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', padding: '16px', borderRadius: '12px', textAlign: 'center' }}>
-              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#ffffff' }}>{selectedPlayer.appearances}</div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Presenze</div>
-            </div>
-            <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', padding: '16px', borderRadius: '12px', textAlign: 'center' }}>
-              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: 'var(--brand-secondary)' }}>{selectedPlayer.goals}</div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Gol Totali</div>
-            </div>
-            <div style={{ backgroundColor: 'rgba(15, 23, 42, 0.5)', padding: '16px', borderRadius: '12px', textAlign: 'center' }}>
-              <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#fbbf24' }}>{selectedPlayer.potmCount}</div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>POTM Vinti</div>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div style={{ maxWidth: '1000px', margin: '0 auto', padding: '16px', display: 'flex', flexDirection: 'column', gap: '24px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <h2 style={{ fontSize: '1.5rem', fontWeight: 800, color: '#ffffff' }}>
-              Statistiche Generali
-            </h2>
-
-          </div>
-          <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            Rendimento squadra e statistiche individuali
-          </p>
-        </div>
-
-        {/* Filtro Ufficiali / Tutte */}
-        <div style={{
-          display: 'flex',
-          backgroundColor: 'rgba(15, 23, 42, 0.8)',
-          borderRadius: '10px',
-          padding: '4px',
-          border: '1px solid var(--border-subtle)',
-        }}>
-          <button
-            onClick={() => setIsOfficialOnly(true)}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '7px',
-              fontSize: '0.8rem',
-              fontWeight: isOfficialOnly ? 700 : 500,
-              backgroundColor: isOfficialOnly ? 'var(--brand-secondary)' : 'transparent',
-              color: isOfficialOnly ? '#0f172a' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            Solo Gare Ufficiali
-          </button>
-          <button
-            onClick={() => setIsOfficialOnly(false)}
-            style={{
-              padding: '6px 14px',
-              borderRadius: '7px',
-              fontSize: '0.8rem',
-              fontWeight: !isOfficialOnly ? 700 : 500,
-              backgroundColor: !isOfficialOnly ? 'var(--brand-secondary)' : 'transparent',
-              color: !isOfficialOnly ? '#0f172a' : 'var(--text-muted)',
-              border: 'none',
-              cursor: 'pointer',
-            }}
-          >
-            Tutte le Gare
-          </button>
-        </div>
-      </div>
-
-      {/* Box Rendimento Squadra Demo */}
-      {teamStats && (
-        <div style={{
-          backgroundColor: 'var(--bg-card)',
-          borderRadius: '16px',
-          border: '1px solid var(--border-subtle)',
-          padding: '24px',
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))',
-          gap: '12px',
-        }}>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#ffffff' }}>{teamStats.played}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Giocate</div>
-          </div>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#34d399' }}>{teamStats.won}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Vinte</div>
-          </div>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#fbbf24' }}>{teamStats.drawn}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Nulle</div>
-          </div>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: '#f87171' }}>{teamStats.lost}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Perse</div>
-          </div>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: 'var(--brand-secondary)' }}>{teamStats.goalsFor}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Gol Fatti</div>
-          </div>
-          <div style={{ textAlign: 'center', padding: '12px' }}>
-            <div style={{ fontSize: '1.6rem', fontWeight: 900, color: 'var(--text-dim)' }}>{teamStats.goalsAgainst}</div>
-            <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Gol Subiti</div>
-          </div>
-        </div>
-      )}
-
-      {/* Classifica Marcatori Demo */}
-      <div style={{
-        backgroundColor: 'var(--bg-card)',
-        borderRadius: '16px',
-        border: '1px solid var(--border-subtle)',
-        padding: '24px',
-        display: 'flex',
-        flexDirection: 'column',
-        gap: '16px',
-      }}>
-        <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#ffffff' }}>
-          Classifica Marcatori
-        </h3>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {[...playersStats].sort((a, b) => b.goals - a.goals).map((pl, idx) => (
-            <div
-              key={pl.id}
-              onClick={() => setSelectedPlayerId(pl.id)}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '10px 14px',
-                borderRadius: '8px',
-                backgroundColor: 'rgba(255, 255, 255, 0.03)',
-                cursor: 'pointer',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                <span style={{ fontWeight: 700, color: idx === 0 ? 'var(--brand-secondary)' : 'var(--text-muted)', width: '20px' }}>
-                  {idx + 1}°
-                </span>
-                <span style={{ fontWeight: 600, color: '#ffffff' }}>{pl.displayName}</span>
-                {pl.jerseyNumber !== null && (
-                  <span style={{ fontSize: '0.72rem', color: 'var(--text-dim)' }}>#{pl.jerseyNumber}</span>
-                )}
-              </div>
-              <div style={{ fontWeight: 800, color: 'var(--brand-secondary)' }}>
-                {pl.goals} gol
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
+  return <main className="stats-page">
+    <header className="stats-header"><div><p className="stats-eyebrow">Dati pubblicati della squadra</p><h1>Statistiche</h1><p>Numeri basati su partite completate e risultati pubblicati.</p></div><label className="stats-toggle"><input type="checkbox" checked={includeFriendlies} onChange={(event) => setIncludeFriendlies(event.target.checked)} /> Includi amichevoli</label></header>
+    {loading && <p className="stats-state" role="status" aria-live="polite">Caricamento statistiche…</p>}
+    {error && <section className="stats-state" role="alert"><strong>{error.status === 404 ? 'Statistiche non disponibili' : 'Si è verificato un problema'}</strong><p>{error.message}</p><button className="stats-retry" onClick={() => setRetryKey((value) => value + 1)}><RefreshCw size={16} /> Riprova</button></section>}
+    {stats && stats.team.recordedMatches === 0 && <section className="stats-state" role="status"><BarChart2 size={28} /><h2>Nessuna statistica pubblicata</h2><p>Non ci sono ancora partite completate con risultati pubblicati per questo filtro.</p></section>}
+    {stats && stats.team.recordedMatches > 0 && <>
+      <p className="stats-scope">{stats.scope.officialOnly ? 'Solo partite ufficiali' : 'Partite ufficiali e amichevoli'} · Partite completate</p>
+      <section style={cardStyle} aria-labelledby="team-stats-title"><h2 id="team-stats-title">Riepilogo squadra</h2><StatsGrid items={[["Partite registrate", stats.team.recordedMatches], ["Vittorie", stats.team.wins], ["Pareggi", stats.team.draws], ["Sconfitte", stats.team.losses], ["Gol fatti", stats.team.goalsFor], ["Gol subiti", stats.team.goalsAgainst], ["Differenza reti", stats.team.goalDifference], ["Percentuale vittorie", `${formatNumber(stats.team.winRatePercentage)}%`]]} />{stats.team.streak.length > 0 && <p className="stats-streak">Forma recente: <strong>{stats.team.streak.join(' · ')}</strong> <span>(V / P / S)</span></p>}</section>
+      <section className="stats-section"><h2>Classifiche giocatori</h2><div className="stats-leaderboards"><Leaderboard title="Marcatori" icon={<Trophy size={18} />} players={stats.leaderboards.topScorers} metric="goals" metricLabel="gol" onSelect={setSelectedPlayerId} /><Leaderboard title="Presenze registrate" icon={<BarChart2 size={18} />} players={stats.leaderboards.topRecordedAppearances} metric="recordedAppearances" metricLabel="presenze" onSelect={setSelectedPlayerId} /><Leaderboard title="Premi" icon={<Award size={18} />} players={stats.leaderboards.topAwards} metric="awards.total" metricLabel="premi" onSelect={setSelectedPlayerId} /></div></section>
+      <section className="stats-section"><h2>Giocatori</h2><p className="stats-note">Le presenze mostrate sono quelle registrate nel sistema; potrebbero non coprire l’intera stagione.</p><PlayerList players={stats.players} onSelect={setSelectedPlayerId} /></section>
+    </>}
+  </main>;
 };
+
+function StatsGrid({ items }: { items: [string, string | number][] }) {
+  return <div className="stats-grid">{items.map(([label, value]) => <div className="stats-metric" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>;
+}
+
+function PlayerList({ players, onSelect }: { players: PublicPlayerStats[]; onSelect: (id: string) => void }) {
+  if (!players.length) return <p className="stats-empty">Nessun dato giocatore disponibile.</p>;
+  return <div className="stats-player-list">{players.map((player) => <button key={player.playerId} className="stats-player" onClick={() => onSelect(player.playerId)}><span>{player.playerName || 'Giocatore'}</span><span>{formatNumber(player.recordedAppearances)} presenze registrate · {formatNumber(player.goals)} gol</span></button>)}</div>;
+}
+
+function Leaderboard({ title, icon, players, metric, metricLabel, onSelect }: { title: string; icon: React.ReactNode; players: PublicPlayerStats[]; metric: 'goals' | 'recordedAppearances' | 'awards.total'; metricLabel: string; onSelect: (id: string) => void }) {
+  return <section className="stats-board" style={cardStyle}><h3>{icon}{title}</h3>{players.length ? <ol>{players.map((player) => <li key={player.playerId}><button onClick={() => onSelect(player.playerId)}>{player.playerName || 'Giocatore'}</button><strong>{metric === 'awards.total' ? player.awards.total : player[metric]} <small>{metricLabel}</small></strong></li>)}</ol> : <p className="stats-empty">Nessun dato.</p>}</section>;
+}
