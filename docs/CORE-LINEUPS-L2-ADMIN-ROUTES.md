@@ -77,4 +77,5 @@ TEST_DATABASE_URL=postgres://.../myteam_platform_test pnpm --filter @myteam/api 
 - Il plugin non è montato nell'app finché non viene risolto il merge gate su `app.ts`.
 - Le rotte non sostituiscono il fail-closed del servizio votazioni: `POST/PUT` candidati POTM/POM restano invariati e gated.
 - La data effettiva resta derivata da `scheduled_at` in UTC (limite L1); il fuso/data locale della gara va formalizzato prima dell'integrazione completa.
+- L'officialità è memorizzata su partita/competizione, non su una relazione competizione-stagione; il periodo POM non applica quindi un filtro di stagione. Se in futuro l'officialità diventerà stagionale, il contratto e la query andranno aggiornati.
 - Nessuna UI admin o Web R3 è stata modificata.
