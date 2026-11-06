@@ -307,3 +307,11 @@ Al 31/10/2026, il candidato `codex/integration-i0-candidate` @ `f6382175b2fa9488
 - **GET invariati:** la scadenza resta una proiezione di sola lettura; nessun `GET` scrive finché non arriva una mutazione.
 - **Test:** `pnpm check` PASS; integrazione PostgreSQL 16 reale 8/8 PASS, incluso il nuovo caso *annuncio rifiutato su poll scaduto* (chiusura persistita, un solo audit, retry idempotente, annuncio valido che prosegue, nessun risultato prematuro) e la race di due annunci concorrenti. Il nuovo test è stato verificato fallire contro il codice difettoso.
 - **Stato:** pronto per QA indipendente R3.
+
+## Candidate I6 isolato (6 novembre 2026)
+
+- **Stato:** candidato locale in `/private/tmp/myteam-platform-integration-i6-candidate-20261106`, branch `integration/i6-candidate`; non è una release e non è pubblicato. Il checkout canonico `main` è rimasto intatto.
+- **Integrato nel candidato:** Core Voting R3 e Web Voting R4; Lineups L2 è in corso di integrazione. Migrazioni attese: PostgreSQL `0001 → 0002 → 0003 voting → 0004 lineups`. Le slice Stats R5 e i gate di test integrati devono ancora essere verificati.
+- **Gate verificato in questo checkpoint:** ancestry delle sorgenti rispetto al baseline comune; Core e Web merge senza conflitti. La risoluzione del conflitto documentale `docs/STATUS.md` conserva lo stato precedente e registra separatamente lo stato del candidato.
+- **Non verificato:** `pnpm install --frozen-lockfile`, `pnpm check`, E2E locale completo PostgreSQL 16/Fastify/Chromium e test Logto reale. Nessun accesso a staging, produzione o CSI live.
+- **Prossimo gate:** completare Stats R5 e l'audit dei contratti/plugin/auth/privacy; eseguire install/build/typecheck/suite e E2E con database effimero e credenziali sintetiche; registrare esiti reali prima della readiness QA indipendente. Logto reale e trust-proxy operativo restano gate separati per qualsiasi decisione release.
