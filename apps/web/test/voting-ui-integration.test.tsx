@@ -21,6 +21,31 @@ const CANDIDATE_2_ID = 'bbbbbbbb-2222-4222-8222-222222222222';
 const PLAYER_1_ID = 'cccccccc-3333-4333-8333-333333333333';
 const PLAYER_2_ID = 'dddddddd-4444-4444-8444-444444444444';
 
+type AdminPollResult = Awaited<ReturnType<typeof apiService.getAdminPoll>>;
+type AdminPollVotesResult = Awaited<ReturnType<typeof apiService.getAdminPollVotes>>;
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function makeAdminVote(pollId: string, voterName: string, playerDisplayName: string, id: string) {
+  return {
+    id,
+    pollId,
+    candidateId: CANDIDATE_1_ID,
+    playerId: PLAYER_1_ID,
+    playerDisplayName,
+    voterName,
+    createdAt: '2026-11-05T12:34:00.000Z',
+  };
+}
+
 const publicPollSummary: PublicPollSummaryDto = {
   id: POLL_OPEN_ID,
   kind: 'generic',
@@ -534,6 +559,158 @@ describe('Web Votazioni UI — Public & Admin Verification', () => {
     await screen.findByText(/Mario Rossi/);
     await waitFor(() => expect(screen.queryByTestId('admin-poll-votes-error')).toBeNull());
     expect(votesSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('14. Admin detail ignores a late response for poll A after navigating to poll B', async () => {
+    const first = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Primo');
+    const second = makeAdminPollSummary(POLL_CLOSED_ID, 'Sondaggio Admin Secondo', 'closed');
+    const firstDetail = deferred<AdminPollResult>();
+    const secondDetail = deferred<AdminPollResult>();
+    const detailSpy = vi.spyOn(apiService, 'getAdminPoll').mockImplementation((id: string) =>
+      id === first.id ? firstDetail.promise : secondDetail.promise
+    );
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [first, second] });
+    vi.spyOn(apiService, 'getAdminPollVotes').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByRole('button', { name: 'Sondaggio Admin Secondo' });
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(POLL_OPEN_ID));
+
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_CLOSED_ID}`));
+    await waitFor(() => expect(detailSpy).toHaveBeenCalledWith(POLL_CLOSED_ID));
+
+    secondDetail.resolve({ success: true, data: makeAdminPollDetail(second) });
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Secondo' });
+
+    firstDetail.resolve({ success: true, data: makeAdminPollDetail(first) });
+    await firstDetail.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(detailSpy).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading', { name: 'Sondaggio Admin Secondo' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: 'Sondaggio Admin Primo' })).toBeNull();
+    expect(screen.queryByTestId('admin-poll-detail-error')).toBeNull();
+    expect(screen.getByTestId('admin-poll-detail-panel').getAttribute('aria-busy')).toBe('false');
+  });
+
+  it('15. Admin vote audit ignores late votes when the selected poll changes during loading', async () => {
+    const first = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Primo');
+    const second = makeAdminPollSummary(POLL_CLOSED_ID, 'Sondaggio Admin Secondo', 'closed');
+    const firstVotes = deferred<AdminPollVotesResult>();
+    const votesSpy = vi.spyOn(apiService, 'getAdminPollVotes').mockImplementation((id: string) => {
+      if (id === first.id) return firstVotes.promise;
+      return Promise.resolve({
+        success: true,
+        data: [
+          makeAdminVote(
+            second.id,
+            'Votante B',
+            'Mario Rossi',
+            'bbbbbbbb-6666-4666-8666-666666666666',
+          ),
+        ],
+      });
+    });
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [first, second] });
+    vi.spyOn(apiService, 'getAdminPoll').mockImplementation(async (id: string) => ({
+      success: true,
+      data: makeAdminPollDetail(id === first.id ? first : second),
+    }));
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByRole('button', { name: 'Sondaggio Admin Secondo' });
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Primo' });
+    await screen.findByText('Caricamento schede...');
+    await waitFor(() => expect(votesSpy).toHaveBeenCalledWith(POLL_OPEN_ID));
+
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_CLOSED_ID}`));
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Secondo' });
+    await screen.findByText('Votante B');
+
+    firstVotes.resolve({
+      success: true,
+      data: [
+        makeAdminVote(
+          first.id,
+          'Votante A (stale)',
+          'Luigi Bianchi',
+          'aaaaaaaa-7777-4777-8777-777777777777',
+        ),
+      ],
+    });
+    await firstVotes.promise;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByText('Votante A (stale)')).toBeNull();
+    expect(screen.getByText('Votante B')).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Sondaggio Admin Secondo' })).toBeTruthy();
+    expect(screen.queryByTestId('admin-poll-votes-error')).toBeNull();
+  });
+
+  it('16. Admin detail retry preserves focus/ARIA through a second failure and clears aria-busy on success', async () => {
+    const summary = makeAdminPollSummary(POLL_OPEN_ID, 'Sondaggio Admin Test');
+    const firstRetry = deferred<AdminPollResult>();
+    const secondRetry = deferred<AdminPollResult>();
+    const detailSpy = vi.spyOn(apiService, 'getAdminPoll')
+      .mockResolvedValueOnce({
+        success: false,
+        status: 500,
+        errorCode: 'internal_error',
+        message: 'Errore interno del server.',
+      })
+      .mockImplementationOnce(() => firstRetry.promise)
+      .mockImplementationOnce(() => secondRetry.promise);
+    vi.spyOn(apiService, 'getAdminPolls').mockResolvedValue({ success: true, data: [summary] });
+    vi.spyOn(apiService, 'getAdminPollVotes').mockResolvedValue({ success: true, data: [] });
+
+    render(
+      <AppProvider>
+        <AdminVotazioniView />
+      </AppProvider>
+    );
+
+    await screen.findByText('Sondaggio Admin Test');
+    fireEvent.click(screen.getByTestId(`poll-item-${POLL_OPEN_ID}`));
+
+    const alert = await screen.findByTestId('admin-poll-detail-error');
+    await waitFor(() => expect(document.activeElement).toBe(alert));
+    expect(alert.getAttribute('aria-atomic')).toBe('true');
+
+    const panel = screen.getByRole('region', { name: 'Dettaglio votazione' });
+    fireEvent.click(screen.getByRole('button', { name: 'Riprova dettaglio' }));
+    expect(document.activeElement).toBe(panel);
+    expect(panel.getAttribute('aria-busy')).toBe('true');
+
+    firstRetry.resolve({
+      success: false,
+      status: 502,
+      errorCode: 'bad_gateway',
+      message: 'Secondo errore remoto.',
+    });
+    const secondAlert = await screen.findByTestId('admin-poll-detail-error');
+    await screen.findByText(/Secondo errore remoto/);
+    await waitFor(() => expect(document.activeElement).toBe(secondAlert));
+    expect(panel.getAttribute('aria-busy')).toBe('false');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Riprova dettaglio' }));
+    expect(document.activeElement).toBe(panel);
+    expect(panel.getAttribute('aria-busy')).toBe('true');
+
+    secondRetry.resolve({ success: true, data: makeAdminPollDetail(summary) });
+    await screen.findByRole('heading', { name: 'Sondaggio Admin Test' });
+    await waitFor(() => expect(panel.getAttribute('aria-busy')).toBe('false'));
+    expect(panel.contains(document.activeElement)).toBe(true);
+    expect(detailSpy).toHaveBeenCalledTimes(3);
   });
 
 });

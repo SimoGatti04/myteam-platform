@@ -229,16 +229,19 @@ def main() -> int:
             announce = admin.get_by_role("dialog", name="Annuncia Vincitore/i")
             expect(announce).to_be_visible()
 
-            policy_checked = os.environ.get("EXPECT_CORE_D262_POLICY") == "1"
+            policy_checked = (
+                os.environ.get("EXPECT_CORE_ANNOUNCE_POLICY") == "1"
+                or os.environ.get("EXPECT_CORE_D262_POLICY") == "1"
+            )
             if policy_checked:
-                # Core d262c07 rejects a runner-up before persisting the announcement.
+                # Core d262c07/R3+ rejects a runner-up before persisting the announcement.
                 announce.get_by_role("checkbox", name=re.compile("Luigi Bianchi")).check()
                 announce.get_by_role("button", name="Pubblica Annuncio").click()
                 expect(admin.get_by_role("alert")).to_contain_text(
                     "Il vincitore selezionato non è il candidato con il maggior numero di voti."
                 )
                 announce.get_by_role("checkbox", name=re.compile("Luigi Bianchi")).uncheck()
-                checkpoint("d262c07 non-top winner rejected without announcement")
+                checkpoint("Core announce policy rejected a non-top winner without announcing")
 
             announce.get_by_role("checkbox", name=re.compile("Mario Rossi")).check()
             announce.get_by_role("button", name="Pubblica Annuncio").click()
@@ -297,7 +300,7 @@ def main() -> int:
         "second_vote": "409 poll_already_voted",
         "pre_announcement_leak": "none",
         "post_announcement_results": "100% (1 voto)",
-        "announcement_policy": "d262c07 non-top rejected" if policy_checked else "not requested",
+        "announcement_policy": "Core non-top rejected" if policy_checked else "not requested",
         "mobile_390_overflow_px": overflow,
         "admin_detail_error_retry": "PASS (browser-injected HTTP 500)",
         "screenshot": str(SCREENSHOT),

@@ -102,3 +102,27 @@ Evidenze:
 - **Dipendenze Core:** POTM/POM e relativi criteri di eleggibilità dipendono dalle distinte ufficiali e dal contratto Core; questa slice Web non li simula. Il run contro `d262c07` prova il gate published e la policy winners, ma la correzione auto-close in corso sul worktree Core non è integrata né dichiarata QA-pass. Il merge richiede il prossimo SHA Core QA e un rerun reale di questo E2E.
 - **OIDC Logto staging:** **NOT RUN** — non sono disponibili un tenant, un test user e credenziali staging autorizzate in questo ambiente. Nessun PASS è stato dichiarato per il login Logto reale.
 - **Divieti rispettati:** nessuna modifica a `apps/api`, db, `packages/contracts`, `packages/stats`, integrations, dev-env, `docs/STATUS`, staging o produzione; nessun push/merge/deploy.
+
+## 7. Remediation QA R4 — race, focus e Core R3 (6 novembre 2026)
+
+Stato di partenza verificato: branch `web/voting-ui`, HEAD `777724f51bd5fa573a5a344a3a57e55c826cb5eb`, worktree write-isolated `/private/tmp/myteam-platform-web-voting`.
+
+1. **Race dettaglio admin A→B** — aggiunta regressione con risposta di A trattenuta e risolta dopo B: la UI mantiene il dettaglio B, non mostra errori stale e termina `aria-busy="false"`.
+2. **Cambio poll durante il caricamento voti** — aggiunta regressione in cui l'audit di A resta pendente mentre si seleziona B; la risposta tardiva di A viene ignorata e non sostituisce i voti B.
+3. **Retry, focus e ARIA** — il dettaglio espone una region nominata, il pannello riceve il focus durante il retry (il pulsante viene sostituito dallo spinner), l'alert d'errore è `role="alert"`, `aria-atomic="true"` e riceve focus anche dopo un secondo errore, e il successo rimuove `aria-busy`.
+4. **Nessuna modifica Core** — non sono stati eseguiti rebase, cherry-pick o merge di Core nel branch Web.
+
+Verifica automatica eseguita oggi:
+- `pnpm check`: **PASS** (build, typecheck, test API).
+- `pnpm --filter @myteam/web test`: **16 file, 183 test PASS**.
+- `pnpm --filter @myteam/web typecheck`: **PASS**.
+
+E2E reale eseguito oggi, distinto dalle evidenze R3 precedenti:
+- Backend Core **R3 `91cbd00a098e270b96aefda0810908bd19f74a06`** estratto in un archivio separato `/private/tmp/myteam-platform-core-91cbd00-r4` (nessuna scrittura al worktree Core attivo).
+- Web Vite → Fastify reale → PostgreSQL 16 effimero (`mp-web-voting-r4-pg`, porta locale 55433).
+- Comando con `EXPECT_CORE_ANNOUNCE_POLICY=1`: create/open/vote/duplicate/close/announce/privacy, policy non-top, risultati post-annuncio, 390px e errore/retry admin iniettato nel browser — **PASS**.
+- Audit PostgreSQL R4: 1 voto, Mario Rossi vincitore, nessuna riga winner prima dell'annuncio — `e2e-r4-core-91cbd00-db-audit.txt`.
+- Checkpoint E2E R4: `e2e-r4-core-91cbd00.txt`.
+- Le evidenze R3 `e2e-run.txt`/`e2e-db-audit.txt` restano riferite ai run precedenti su Core `3be200a` e `d262c07`; non sono state riscritte come se fossero eseguite oggi.
+
+Gate residui: il branch Web non incorpora ancora Core R3 `91cbd00`; l'integrazione richiede il prossimo SHA Core QA e un rerun E2E dopo il merge/rebase coordinato. OIDC Logto staging resta **NOT RUN** per assenza di tenant/test user/credenziali autorizzate. Nessun push, merge o deploy.

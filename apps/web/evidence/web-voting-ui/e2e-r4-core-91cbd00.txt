@@ -1,0 +1,20 @@
+[e2e] players ready
+[e2e] team published for public voting surface
+[e2e] admin authenticated
+[e2e] admin modal 390px overflow=0px
+[e2e] poll draft created
+[e2e] candidates set
+[e2e] poll opened
+[e2e] public poll detail loaded
+[e2e] candidate radio keyboard navigation passed
+[e2e] first vote accepted
+[e2e] mp_voter httpOnly cookie issued
+[e2e] second vote rejected
+[e2e] poll closed
+[e2e] pre-announcement zero-leak check passed
+[e2e] Core announce policy rejected a non-top winner without announcing
+[e2e] winners announced
+[e2e] post-announcement results visible
+[e2e] mobile 390px overflow=0px screenshot saved
+[e2e] admin detail error and retry passed (browser-injected HTTP 500)
+{"status": "PASS", "title": "E2E Miglior prestazione 62469102", "cookie": "mp_voter issued", "second_vote": "409 poll_already_voted", "pre_announcement_leak": "none", "post_announcement_results": "100% (1 voto)", "announcement_policy": "Core non-top rejected", "mobile_390_overflow_px": 0, "admin_detail_error_retry": "PASS (browser-injected HTTP 500)", "screenshot": "/private/tmp/myteam-platform-web-voting/apps/web/evidence/web-voting-ui/e2e-public-announced.png"}

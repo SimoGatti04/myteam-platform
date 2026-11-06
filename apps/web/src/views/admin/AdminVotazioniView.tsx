@@ -107,6 +107,8 @@ export const AdminVotazioniView: React.FC = () => {
   const pollsRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const votesRequestRef = useRef(0);
+  const detailPanelRef = useRef<HTMLDivElement>(null);
+  const detailErrorRef = useRef<HTMLDivElement>(null);
 
   // Form Creazione Poll
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -159,6 +161,18 @@ export const AdminVotazioniView: React.FC = () => {
       setVotesLoading(false);
     }
   }, [selectedPollId]);
+
+  useEffect(() => {
+    if (detailError) detailErrorRef.current?.focus();
+  }, [detailError]);
+
+  const retryDetail = () => {
+    if (!selectedPollId) return;
+    // Il pannello resta montato durante il retry: spostiamo qui il focus perché
+    // il pulsante di errore viene sostituito dallo stato di caricamento.
+    detailPanelRef.current?.focus();
+    void loadDetail(selectedPollId);
+  };
 
   const loadPolls = async () => {
     const requestId = ++pollsRequestRef.current;
@@ -612,7 +626,11 @@ export const AdminVotazioniView: React.FC = () => {
         {/* Colonna Dettaglio e Controlli Lifecycle */}
         {selectedPollId && (
           <div
+            ref={detailPanelRef}
+            role="region"
+            aria-label="Dettaglio votazione"
             aria-busy={detailLoading}
+            tabIndex={-1}
             data-testid="admin-poll-detail-panel"
             style={{
               backgroundColor: 'var(--bg-card)',
@@ -632,7 +650,10 @@ export const AdminVotazioniView: React.FC = () => {
               </div>
             ) : detailError ? (
               <div
+                ref={detailErrorRef}
                 role="alert"
+                aria-atomic="true"
+                tabIndex={-1}
                 data-testid="admin-poll-detail-error"
                 style={{
                   padding: '28px 20px',
@@ -653,9 +674,7 @@ export const AdminVotazioniView: React.FC = () => {
                 <p style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>{detailError}</p>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (selectedPollId) void loadDetail(selectedPollId);
-                  }}
+                  onClick={retryDetail}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -679,9 +698,7 @@ export const AdminVotazioniView: React.FC = () => {
                 <div style={{ fontSize: '0.85rem', marginBottom: '14px' }}>Seleziona una votazione dall'elenco per vederne i dettagli.</div>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (selectedPollId) void loadDetail(selectedPollId);
-                  }}
+                  onClick={retryDetail}
                   style={{
                     backgroundColor: 'var(--brand-primary)',
                     color: '#0f172a',

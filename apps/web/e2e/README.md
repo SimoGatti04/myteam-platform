@@ -19,9 +19,9 @@ PLAYWRIGHT_CHROMIUM_EXECUTABLE=/percorso/chrome-headless-shell \
   python apps/web/e2e/voting-happy-path.py
 ```
 
-Variabili opzionali: `API_BASE_URL`, `WEB_BASE_URL`, `ADMIN_TOKEN`, `EXPECT_CORE_D262_POLICY=1`.
+Variabili opzionali: `API_BASE_URL`, `WEB_BASE_URL`, `ADMIN_TOKEN`, `EXPECT_CORE_ANNOUNCE_POLICY=1` (alias legacy: `EXPECT_CORE_D262_POLICY=1`).
 
-`EXPECT_CORE_D262_POLICY=1` abilita il controllo reale della policy winners di Core `d262c07`: dopo un voto a Mario, il test tenta di annunciare Luigi e richiede il `409 poll_winner_not_top` con messaggio utente, poi annuncia Mario. Lasciare la variabile non impostata quando il backend non include ancora la policy.
+`EXPECT_CORE_ANNOUNCE_POLICY=1` abilita il controllo reale della policy winners di Core `d262c07`/R3+: dopo un voto a Mario, il test tenta di annunciare Luigi e richiede il `409 poll_winner_not_top` con messaggio utente, poi annuncia Mario. Lasciare la variabile non impostata quando il backend non include ancora la policy.
 
 Il test chiude sempre browser e context in `finally`, anche in caso di errore. Dopo il percorso reale, una fase separata inietta un HTTP 500 solo nella richiesta browser del dettaglio admin per verificare alert e retry; non sostituisce né simula il backend per create/open/vote/close/announce.
 
