@@ -116,3 +116,16 @@ Un sondaggio `open` la cui finestra `closes_at` è trascorsa viene presentato co
 - `results`, `winners` e `totalVotes` sono esposti **solo** dopo `announce`; in `open`/`closed` valgono `[]`, `[]`, `0`.
 
 POTM e Player of the Month richiedono candidature provenienti dalla distinta. La slice L1 introduce il modello persistente e gli helper di idoneità, ma il service API non è ancora collegato: la selezione candidati continua a fallire chiusa con `409 poll_eligibility_unavailable`. Nessuna candidatura viene dedotta o inventata. Cfr. `docs/CORE-LINEUPS-ELIGIBILITY-L1.md` e `docs/VOTING-ENGINE-FOUNDATION.md`.
+
+## Competition standings (I7 first slice)
+
+Manual standings are stored as immutable revisions scoped by `(seasonId, competitionId)`. Saving a revision never publishes it; publication is a separate admin action. The public projection returns only the published snapshot and is also gated by the published team profile. Rows always contain the full manually supplied table, with one `isOurTeam: true` row whose `opponentId` is null; every other row must reference a stable existing `opponents.id`. Ranks, points, played, wins, draws, losses, goals for/against, classification, source reference and observation time are retained. No standings are inferred from match results and no provider polling or overwrite path is installed.
+
+- `GET /admin/v1/seasons/{seasonId}/competitions/{competitionId}/standings` — latest revision, including unpublished state.
+- `PUT /admin/v1/seasons/{seasonId}/competitions/{competitionId}/standings` — authenticated full-snapshot revision. Body: `expectedRevision`, `sourceReference`, `observedAt`, `classification` (`official|provisional`), and complete `rows`. `expectedRevision` is `0` for the first entry and prevents stale writes. A correction creates a new immutable revision and audit event.
+- `POST /admin/v1/seasons/{seasonId}/competitions/{competitionId}/standings/publish` — authenticated `{ "revision": n }`; only the latest revision can be published.
+- `GET /public/v1/seasons/{seasonId}/competitions/{competitionId}/standings` — complete table, only when a published snapshot and published team profile exist.
+- `GET /public/v1/standings/positions?seasonId=…&competitionId=…&scope=home&opponentId=…` — only our row and the selected opponent row; returns 404 if either is unavailable.
+- `GET /public/v1/standings/positions?seasonId=…&competitionId=…&scope=stats` — only our row.
+
+All public results are bound to explicit season and competition IDs. Public responses omit revisions' actor, audit and unpublished-management state. Missing or ambiguous standings return 404 rather than synthesized values.
