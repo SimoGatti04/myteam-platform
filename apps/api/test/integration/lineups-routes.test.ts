@@ -90,7 +90,6 @@ async function withHarness(
       "0004-match-lineups.sql",
     ]);
     app = createApp({ logger: false, pool, verifyAdminToken: jwks.verifier });
-    registerLineupsRoutes(app, pool, jwks.verifier);
     await app.ready();
 
     const defaultAuthorization = `Bearer ${await jwks.token()}`;

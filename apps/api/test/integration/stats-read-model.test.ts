@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
 import { test } from "node:test";
-import Fastify from "fastify";
 import { Pool, type QueryResultRow } from "pg";
 
+import { createApp } from "../../src/app.js";
 import { applyMigrations } from "../../src/persistence/migrate.js";
 import {
   PublicTeamVisibilityError,
@@ -14,18 +13,11 @@ import {
   type StatsPool,
   type StatsPoolClient,
 } from "../../src/platform/stats-read-model.js";
-import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
-const coreVotingMigrationPath = process.env.CORE_VOTING_MIGRATION_PATH;
 
 if (!testDatabaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
   throw new Error("TEST_DATABASE_URL is required; run `pnpm db:up` and copy .env.example to .env");
-}
-if (testDatabaseUrl && !coreVotingMigrationPath) {
-  throw new Error(
-    "CORE_VOTING_MIGRATION_PATH is required for PostgreSQL integration; point it at Core migration 0003",
-  );
 }
 
 const SEASON_ID = "11111111-1111-4111-8111-111111111111";
@@ -106,10 +98,6 @@ async function createScopedDatabase(): Promise<ScopedDatabase> {
     options: `-c search_path=${schema}`,
   });
   await applyMigrations(scopedPool);
-  if (!coreVotingMigrationPath) {
-    throw new Error("CORE_VOTING_MIGRATION_PATH is required for the unified test schema");
-  }
-  await scopedPool.query(await readFile(coreVotingMigrationPath, "utf8"));
 
   return {
     adminPool,
@@ -305,8 +293,7 @@ test(
       assert.equal(adminDiagnostics.matches.some((m) => m.id === SCHEDULED_MATCH_ID), false);
       assert.equal(adminDiagnostics.matches.some((m) => m.id === FRIENDLY_MATCH_ID), false);
 
-      const statsApp = Fastify({ logger: false });
-      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      const statsApp = createApp({ logger: false, pool: db.scopedPool });
       await statsApp.ready();
       try {
         const hostileRoute = await statsApp.inject({
@@ -363,8 +350,7 @@ test(
       const adminDiagnostics = await loadAdminStatsSource(db.scopedPool);
       assert.equal(adminDiagnostics.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), true);
 
-      const statsApp = Fastify({ logger: false });
-      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      const statsApp = createApp({ logger: false, pool: db.scopedPool });
       await statsApp.ready();
       try {
         const response = await statsApp.inject({ method: "GET", url: "/api/v1/public/stats" });
@@ -403,8 +389,7 @@ test(
       const adminDiagnostics = await loadAdminStatsSource(db.scopedPool);
       assert.equal(adminDiagnostics.matches.length, 3);
 
-      const statsApp = Fastify({ logger: false });
-      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      const statsApp = createApp({ logger: false, pool: db.scopedPool });
       await statsApp.ready();
       try {
         const response = await statsApp.inject({ method: "GET", url: "/api/v1/public/stats" });
@@ -494,7 +479,7 @@ test(
 );
 
 test(
-  "unified migrations 0001-0003 map Core @3be200a announced poll winners",
+  "unified migrations 0001-0004 map Core announced poll winners",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();

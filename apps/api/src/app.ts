@@ -8,7 +8,9 @@ import type { Pool } from "pg";
 import { checkDatabaseReadiness } from "./persistence/readiness.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
 import { DomainError } from "./platform/errors.js";
+import { registerLineupsRoutes } from "./platform/lineups-routes.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
+import { registerPublicStatsRoutes } from "./platform/stats-routes.js";
 
 export interface AppOptions {
   logger?: boolean;
@@ -91,6 +93,8 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
 
   if (options.pool) {
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);
+    registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
+    registerPublicStatsRoutes(app, options.pool);
   }
 
   return app;
