@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import Fastify from "fastify";
+import type { QueryResultRow } from "pg";
+
+import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
+import type { StatsPool, StatsPoolClient } from "../../src/platform/stats-read-model.js";
+
+interface QueryCall {
+  text: string;
+  values: unknown[] | undefined;
+}
+
+class FakePool implements StatsPool {
+  readonly calls: QueryCall[] = [];
+  connects = 0;
+  releases = 0;
+
+  async connect(): Promise<StatsPoolClient> {
+    this.connects++;
+    return {
+      query: <R extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) =>
+        this.query<R>(text, values),
+      release: () => {
+        this.releases++;
+      },
+    };
+  }
+
+  async query<R extends QueryResultRow = QueryResultRow>(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ rows: R[] }> {
+    this.calls.push({ text, values });
+    if (text.startsWith("BEGIN") || text === "COMMIT" || text === "ROLLBACK") {
+      return { rows: [] as R[] };
+    }
+    if (text.includes("to_regclass")) {
+      return {
+        rows: [{ polls: null, poll_candidates: null, poll_winners: null }] as unknown as R[],
+      };
+    }
+    if (text.includes("FROM match_events")) {
+      return {
+        rows: [{
+          id: "event-goal",
+          match_id: "match-win",
+          kind: "goal",
+          team_side: "team",
+          player_id: "player-1",
+          player_name: "Mario Rossi",
+        }] as unknown as R[],
+      };
+    }
+    if (text.includes("FROM matches")) {
+      return {
+        rows: [{
+          id: "match-win",
+          season_id: "season-1",
+          competition_id: "league-1",
+          is_official: true,
+          status: "completed",
+          scheduled_at: "2026-10-10T15:00:00.000Z",
+          team_score: 2,
+          opponent_score: 1,
+        }] as unknown as R[],
+      };
+    }
+    throw new Error(`Unexpected SQL in fake pool: ${text.slice(0, 80)}`);
+  }
+}
+
+async function buildApp(pool: StatsPool) {
+  const app = Fastify({ logger: false });
+  registerPublicStatsRoutes(app, pool);
+  await app.ready();
+  return app;
+}
+
+describe("public stats route", () => {
+  it("returns a contract-shaped aggregate with no raw events, assists or minutes", async () => {
+    const pool = new FakePool();
+    const app = await buildApp(pool);
+    try {
+      const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
+      assert.equal(response.statusCode, 200);
+      const body = response.json();
+
+      assert.equal(body.scope.publishedOnly, true);
+      assert.equal(body.scope.officialOnly, true);
+      assert.equal(body.scope.status, "completed");
+      assert.equal(body.team.recordedMatches, 1);
+      assert.equal(body.players[0].recordedAppearances, 1);
+      assert.equal(body.players[0].goals, 1);
+      assert.equal(body.coverage.appearancesAreComplete, false);
+      assert.equal(body.coverage.appearancesSemantics, "confirmed_entry_only");
+      assert.equal(body.coverage.rosterCoverage, "not_modeled");
+      assert.equal("matches" in body, false);
+      assert.equal("goalsPerAppearance" in body.players[0], false);
+      assert.doesNotMatch(response.body, /assist|minute|match_events/);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("fails closed on a hostile publishedOnly query parameter", async () => {
+    const pool = new FakePool();
+    const app = await buildApp(pool);
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/v1/public/stats?publishedOnly=false",
+      });
+      assert.equal(response.statusCode, 400);
+      assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches/);
+      assert.equal(pool.connects, 0);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("passes the explicit friendly filter through to the public read model", async () => {
+    const pool = new FakePool();
+    const app = await buildApp(pool);
+    try {
+      const response = await app.inject({
+        method: "GET",
+        url: "/api/v1/public/stats?includeFriendlies=true",
+      });
+      assert.equal(response.statusCode, 200);
+      const matchQuery = pool.calls.find((call) => call.text.includes("FROM matches m"));
+      assert.ok(matchQuery);
+      assert.deepEqual(matchQuery.values, [true, null, null]);
+      assert.equal(response.json().scope.includeFriendlies, true);
+    } finally {
+      await app.close();
+    }
+  });
+});

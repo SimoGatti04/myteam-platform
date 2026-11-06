@@ -2,7 +2,6 @@ import type { QueryResultRow } from "pg";
 import {
   adaptAward,
   aggregateAllStats,
-  computeCoverageReport,
   type AggregatedStatsResult,
   type MatchStatus,
   type StatAward,
@@ -15,10 +14,13 @@ import {
  * Read-only projection from the durable platform schema to the pure stats module.
  *
  * This module intentionally does not import the API service/routes and performs
- * SELECT queries only. A future public route must call `loadPublicStats` rather
- * than returning `loadStatsSource` directly: the source snapshot contains raw
- * match/event rows, while the public result contains only aggregate fields
- * approved for publication (no individual minutes or assist totals).
+ * SELECT queries only. Public functions are fail-closed: they always restrict
+ * source rows to matches with `published_at IS NOT NULL`. There is no public
+ * publication flag that a route, caller or stray object property can disable.
+ *
+ * `loadAdminStatsSource` is a separate, explicitly named diagnostics API. It is
+ * intended for an authenticated admin boundary and must never be mounted on a
+ * public route.
  */
 
 export interface StatsQueryable {
@@ -28,27 +30,25 @@ export interface StatsQueryable {
   ): Promise<{ rows: R[] }>;
 }
 
-interface StatsPoolClient extends StatsQueryable {
+export interface StatsPoolClient extends StatsQueryable {
   release(): void;
 }
 
-interface ConnectableStatsQueryable extends StatsQueryable {
+export interface StatsPool extends StatsQueryable {
   connect(): Promise<StatsPoolClient>;
 }
 
 /**
- * A Pool creates a new connection per query unless explicitly acquired. Use a
- * single repeatable-read, read-only snapshot when possible so a concurrent
- * result/event correction cannot produce a mixed projection.
+ * Loads all SELECTs for one projection from a single repeatable-read,
+ * read-only transaction. `BEGIN ... READ ONLY` is enforced even when the
+ * caller passes a value that is structurally a PoolClient wrapped in a Pool-
+ * compatible object; the loader only ever receives the acquired client.
  */
 async function withConsistentSnapshot<T>(
-  queryable: StatsQueryable,
+  pool: StatsPool,
   operation: (snapshot: StatsQueryable) => Promise<T>,
 ): Promise<T> {
-  const connect = (queryable as Partial<ConnectableStatsQueryable>).connect;
-  if (typeof connect !== "function") return operation(queryable);
-
-  const client = await connect.call(queryable);
+  const client = await pool.connect();
   try {
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const result = await operation(client);
@@ -62,16 +62,17 @@ async function withConsistentSnapshot<T>(
   }
 }
 
+/**
+ * Public filter contract. It deliberately has no `publishedOnly` field:
+ * publication is a hard-coded public projection invariant.
+ */
 export interface StatsReadModelOptions {
   readonly includeFriendlies?: boolean;
   readonly seasonId?: string;
   readonly competitionId?: string;
-  /**
-   * Public projections must use the default `true`. `false` is reserved for
-   * explicit admin diagnostics and must never be wired to a public route.
-   */
-  readonly publishedOnly?: boolean;
 }
+
+export type PublicStatsFilter = StatsReadModelOptions;
 
 export type ResultCoverage = "complete" | "partial" | "none";
 
@@ -108,11 +109,16 @@ export interface StatsSourceSnapshot {
 
 export interface PublicStatsQuality {
   readonly completedMatchesRead: number;
+  readonly matchesWithResult: number;
+  readonly matchesMissingResult: number;
   readonly resultCoverage: ResultCoverage;
   /** Presenze can only be inferred today from goals/cards, never from a lineup. */
   readonly appearances: "event_derived_only";
   readonly appearancesAreComplete: false;
+  readonly rosterCoverage: "not_modeled";
   readonly awardsSource: "announced_polls" | "not_available";
+  readonly historicalAwardsCoverage: "not_modeled";
+  readonly warnings: readonly StatsReadModelWarning[];
 }
 
 export interface PublicStatsResult {
@@ -157,6 +163,8 @@ interface PollAwardRow extends QueryResultRow {
   winner_count: number;
 }
 
+type ProjectionScope = "public" | "admin";
+
 function buildFilter(options: StatsReadModelOptions): StatsFilter {
   return {
     ...(options.includeFriendlies === true ? { includeFriendlies: true } : {}),
@@ -183,6 +191,10 @@ function resultCoverage(matchesRead: number, matchesWithResult: number): ResultC
   return matchesWithResult === matchesRead ? "complete" : "partial";
 }
 
+function publicationPredicate(scope: ProjectionScope): string {
+  return scope === "public" ? "AND m.published_at IS NOT NULL" : "";
+}
+
 async function hasPollAwardTables(queryable: StatsQueryable): Promise<boolean> {
   const row = (
     await queryable.query<OptionalTablesRow>(
@@ -197,7 +209,7 @@ async function hasPollAwardTables(queryable: StatsQueryable): Promise<boolean> {
 async function loadPollAwards(
   queryable: StatsQueryable,
   options: StatsReadModelOptions,
-  publishedOnly: boolean,
+  scope: ProjectionScope,
 ): Promise<StatAward[]> {
   const result = await queryable.query<PollAwardRow>(
     `SELECT p.id AS poll_id,
@@ -226,30 +238,27 @@ async function loadPollAwards(
      ) s ON true
      WHERE p.status = 'announced'
        AND p.kind IN ('potm', 'player_of_month')
+       ${scope === "public" ? "AND (m.id IS NULL OR m.published_at IS NOT NULL)" : ""}
        AND (
          p.kind <> 'potm'
          OR (
            m.id IS NOT NULL
            AND m.status = 'completed'
            AND m.is_official = true
-           AND ($1::boolean = false OR m.published_at IS NOT NULL)
+           ${publicationPredicate(scope)}
          )
        )
        AND (
-         $2::uuid IS NULL
-         OR (p.kind = 'potm' AND m.season_id = $2::uuid)
-         OR (p.kind = 'player_of_month' AND s.id = $2::uuid)
+         $1::uuid IS NULL
+         OR (p.kind = 'potm' AND m.season_id = $1::uuid)
+         OR (p.kind = 'player_of_month' AND s.id = $1::uuid)
        )
        AND (
-         $3::uuid IS NULL
-         OR (p.kind = 'potm' AND m.competition_id = $3::uuid)
+         $2::uuid IS NULL
+         OR (p.kind = 'potm' AND m.competition_id = $2::uuid)
        )
      ORDER BY p.announced_at NULLS LAST, p.id, c.sort_order, c.id`,
-    [
-      publishedOnly,
-      options.seasonId ?? null,
-      options.competitionId ?? null,
-    ],
+    [options.seasonId ?? null, options.competitionId ?? null],
   );
 
   const awards: StatAward[] = [];
@@ -278,21 +287,20 @@ async function loadPollAwards(
 }
 
 /**
- * Loads the approved public perimeter:
- * - completed and, by default, published matches;
- * - official matches by default, friendlies only with an explicit flag;
- * - scores from match_results;
- * - goals/cards for our team from match_events.
+ * Loads completed matches in the requested perimeter and projects only the
+ * fields approved for the public boundary. Public callers always receive the
+ * hard-coded published-match predicate; the separate admin diagnostic loader
+ * is the only path that can read unpublished completed matches.
  *
  * Lineups/confirmed participation are not present in migrations 0001/0002, so
- * every match is marked `result_only`. A goal/card can still prove that a player
- * entered the pitch; a roster membership alone never can.
+ * every match is marked `result_only`. A goal/card can still prove that a
+ * player entered the pitch; a roster membership alone never can.
  */
 async function loadStatsSourceWithQueryable(
   queryable: StatsQueryable,
   options: StatsReadModelOptions,
+  scope: ProjectionScope,
 ): Promise<StatsSourceSnapshot> {
-  const publishedOnly = options.publishedOnly !== false;
   const includeFriendlies = options.includeFriendlies === true;
   const seasonId = options.seasonId ?? null;
   const competitionId = options.competitionId ?? null;
@@ -310,12 +318,12 @@ async function loadStatsSourceWithQueryable(
        FROM matches m
        LEFT JOIN match_results r ON r.match_id = m.id
        WHERE m.status = 'completed'
-         AND ($1::boolean = false OR m.published_at IS NOT NULL)
-         AND ($2::boolean = true OR m.is_official = true)
-         AND ($3::uuid IS NULL OR m.season_id = $3::uuid)
-         AND ($4::uuid IS NULL OR m.competition_id = $4::uuid)
+         ${publicationPredicate(scope)}
+         AND ($1::boolean = true OR m.is_official = true)
+         AND ($2::uuid IS NULL OR m.season_id = $2::uuid)
+         AND ($3::uuid IS NULL OR m.competition_id = $3::uuid)
        ORDER BY m.scheduled_at NULLS LAST, m.id`,
-      [publishedOnly, includeFriendlies, seasonId, competitionId],
+      [includeFriendlies, seasonId, competitionId],
     )
   ).rows;
 
@@ -332,12 +340,12 @@ async function loadStatsSourceWithQueryable(
        LEFT JOIN players p ON p.id = e.player_id
        WHERE e.team_side = 'team'
          AND m.status = 'completed'
-         AND ($1::boolean = false OR m.published_at IS NOT NULL)
-         AND ($2::boolean = true OR m.is_official = true)
-         AND ($3::uuid IS NULL OR m.season_id = $3::uuid)
-         AND ($4::uuid IS NULL OR m.competition_id = $4::uuid)
+         ${publicationPredicate(scope)}
+         AND ($1::boolean = true OR m.is_official = true)
+         AND ($2::uuid IS NULL OR m.season_id = $2::uuid)
+         AND ($3::uuid IS NULL OR m.competition_id = $3::uuid)
        ORDER BY e.match_id, e.id`,
-      [publishedOnly, includeFriendlies, seasonId, competitionId],
+      [includeFriendlies, seasonId, competitionId],
     )
   ).rows;
 
@@ -373,7 +381,7 @@ async function loadStatsSourceWithQueryable(
 
   const pollAwardsAvailable = await hasPollAwardTables(queryable);
   const awards = pollAwardsAvailable
-    ? await loadPollAwards(queryable, options, publishedOnly)
+    ? await loadPollAwards(queryable, options, scope)
     : [];
 
   const matchesWithResult = matchRows.filter(
@@ -409,39 +417,60 @@ async function loadStatsSourceWithQueryable(
   };
 }
 
+/**
+ * Public source loader. The published-only predicate is not parameterized and
+ * extra object properties (including a hostile `publishedOnly`) are ignored.
+ */
 export async function loadStatsSource(
-  queryable: StatsQueryable,
+  pool: StatsPool,
   options: StatsReadModelOptions = {},
 ): Promise<StatsSourceSnapshot> {
-  return withConsistentSnapshot(queryable, (snapshot) =>
-    loadStatsSourceWithQueryable(snapshot, options),
+  return withConsistentSnapshot(pool, (snapshot) =>
+    loadStatsSourceWithQueryable(snapshot, options, "public"),
   );
 }
 
 /**
- * Public aggregation boundary. No events, minutes or assists are returned.
+ * Internal admin diagnostics source. It is deliberately named differently from
+ * the public loader and must be protected by the authenticated admin boundary
+ * upstream. It is not mounted by the public stats route.
+ */
+export async function loadAdminStatsSource(
+  pool: StatsPool,
+  options: StatsReadModelOptions = {},
+): Promise<StatsSourceSnapshot> {
+  return withConsistentSnapshot(pool, (snapshot) =>
+    loadStatsSourceWithQueryable(snapshot, options, "admin"),
+  );
+}
+
+/**
+ * Public aggregation boundary. No raw events, minutes or assists are returned.
  * When result/lineup coverage is incomplete, `coverage.hasCompleteRosterCoverage`
  * remains false; callers must label confirmed appearances accordingly instead
  * of presenting them as definitive season totals.
  */
 export async function loadPublicStats(
-  queryable: StatsQueryable,
-  options: StatsReadModelOptions = {},
+  pool: StatsPool,
+  options: PublicStatsFilter = {},
 ): Promise<PublicStatsResult> {
-  const source = await loadStatsSource(queryable, options);
+  const source = await loadStatsSource(pool, options);
   const aggregate = aggregateAllStats(source.matches, source.awards, {
     filter: source.filter,
   });
-  const coverage = computeCoverageReport(source.matches, source.filter);
-
   return {
     aggregate,
     quality: {
       completedMatchesRead: source.diagnostics.matchesRead,
+      matchesWithResult: source.diagnostics.matchesWithResult,
+      matchesMissingResult: source.diagnostics.matchesMissingResult,
       resultCoverage: source.diagnostics.resultCoverage,
       appearances: "event_derived_only",
       appearancesAreComplete: false,
+      rosterCoverage: source.diagnostics.rosterCoverage,
       awardsSource: source.diagnostics.awardsCoverage,
+      historicalAwardsCoverage: source.diagnostics.historicalAwardsCoverage,
+      warnings: source.diagnostics.warnings,
     },
   };
 }

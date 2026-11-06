@@ -3,9 +3,11 @@ import { describe, it } from "node:test";
 import type { QueryResultRow } from "pg";
 
 import {
+  loadAdminStatsSource,
   loadPublicStats,
   loadStatsSource,
-  type StatsQueryable,
+  type StatsPool,
+  type StatsPoolClient,
 } from "../../src/platform/stats-read-model.js";
 
 interface QueryCall {
@@ -13,15 +15,28 @@ interface QueryCall {
   values: unknown[] | undefined;
 }
 
-class FakeQueryable implements StatsQueryable {
+class FakePool implements StatsPool {
   readonly calls: QueryCall[] = [];
   pollTablesPresent = false;
   awardRows: QueryResultRow[] = [];
+  connects = 0;
+  releases = 0;
 
   constructor(
     private readonly matchRows: QueryResultRow[],
     private readonly eventRows: QueryResultRow[],
   ) {}
+
+  async connect(): Promise<StatsPoolClient> {
+    this.connects++;
+    return {
+      query: <R extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) =>
+        this.query<R>(text, values),
+      release: () => {
+        this.releases++;
+      },
+    };
+  }
 
   async query<R extends QueryResultRow = QueryResultRow>(
     text: string,
@@ -29,6 +44,9 @@ class FakeQueryable implements StatsQueryable {
   ): Promise<{ rows: R[] }> {
     this.calls.push({ text, values });
 
+    if (text.startsWith("BEGIN") || text === "COMMIT" || text === "ROLLBACK") {
+      return { rows: [] as R[] };
+    }
     if (text.includes("to_regclass")) {
       const rows = this.pollTablesPresent
         ? [{ polls: "polls", poll_candidates: "poll_candidates", poll_winners: "poll_winners" }]
@@ -38,7 +56,7 @@ class FakeQueryable implements StatsQueryable {
     if (text.includes("FROM match_events")) return { rows: this.eventRows as R[] };
     if (text.includes("FROM polls")) return { rows: this.awardRows as R[] };
     if (text.includes("FROM matches")) return { rows: this.matchRows as R[] };
-    throw new Error(`Unexpected SQL in fake queryable: ${text.slice(0, 80)}`);
+    throw new Error(`Unexpected SQL in fake pool: ${text.slice(0, 80)}`);
   }
 }
 
@@ -73,19 +91,34 @@ const TEAM_EVENT = {
   player_name: "Mario Rossi",
 };
 
+function assertPublicSourceQueries(fake: FakePool): void {
+  const sourceQueries = fake.calls.filter(
+    (call) =>
+      !call.text.startsWith("BEGIN") &&
+      call.text !== "COMMIT" &&
+      call.text !== "ROLLBACK" &&
+      (call.text.includes("FROM matches m") ||
+        call.text.includes("FROM match_events e") ||
+        call.text.includes("FROM polls p")),
+  );
+  assert.ok(sourceQueries.length >= 2);
+  for (const call of sourceQueries) {
+    assert.match(call.text, /m\.published_at IS NOT NULL/);
+    assert.doesNotMatch(call.text, /publishedOnly|\$1::boolean = false OR m\.published_at/);
+  }
+}
+
 describe("Stats SQL read model", () => {
   it("queries only the public default perimeter and maps lineups as result_only", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     const source = await loadStatsSource(fake);
 
-    const matchQueries = fake.calls.filter(
-      (call) => call.text.includes("FROM matches m") || call.text.includes("FROM match_events e"),
-    );
-    assert.equal(matchQueries.length, 2);
-    for (const call of matchQueries) {
-      assert.deepEqual(call.values, [true, false, null, null]);
+    assertPublicSourceQueries(fake);
+    for (const call of fake.calls.filter(
+      (candidate) => candidate.text.includes("FROM matches m") || candidate.text.includes("FROM match_events e"),
+    )) {
+      assert.deepEqual(call.values, [false, null, null]);
       assert.match(call.text, /m\.status = 'completed'/);
-      assert.match(call.text, /m\.published_at IS NOT NULL/);
       assert.match(call.text, /m\.is_official = true/);
     }
 
@@ -99,8 +132,18 @@ describe("Stats SQL read model", () => {
     assert.equal(source.diagnostics.resultCoverage, "complete");
   });
 
+  it("ignores a hostile publishedOnly option at runtime", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    await loadPublicStats(fake, { publishedOnly: false } as never);
+
+    assertPublicSourceQueries(fake);
+    for (const call of fake.calls.filter((candidate) => candidate.text.includes("FROM matches m"))) {
+      assert.deepEqual(call.values, [false, null, null]);
+    }
+  });
+
   it("passes an explicit friendly/include filter to both match and event queries", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     await loadStatsSource(fake, {
       includeFriendlies: true,
       seasonId: "season-1",
@@ -112,12 +155,12 @@ describe("Stats SQL read model", () => {
     );
     assert.equal(matchQueries.length, 2);
     for (const call of matchQueries) {
-      assert.deepEqual(call.values, [true, true, "season-1", "league-1"]);
+      assert.deepEqual(call.values, [true, "season-1", "league-1"]);
     }
   });
 
   it("does not select individual minutes or assists from match_events", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     await loadStatsSource(fake);
 
     const eventQuery = fake.calls.find((call) => call.text.includes("FROM match_events"));
@@ -127,12 +170,14 @@ describe("Stats SQL read model", () => {
   });
 
   it("reports missing results as partial coverage instead of inventing a score", async () => {
-    const fake = new FakeQueryable([MATCH_WIN, MATCH_WITHOUT_RESULT], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN, MATCH_WITHOUT_RESULT], [TEAM_EVENT]);
     const result = await loadPublicStats(fake);
 
     assert.equal(result.aggregate.team.matchesPlayed, 1);
     assert.equal(result.aggregate.team.goalsFor, 2);
     assert.equal(result.quality.completedMatchesRead, 2);
+    assert.equal(result.quality.matchesWithResult, 1);
+    assert.equal(result.quality.matchesMissingResult, 1);
     assert.equal(result.quality.resultCoverage, "partial");
     assert.equal(result.aggregate.coverage.totalCompletedMatches, 2);
     assert.equal(result.aggregate.coverage.hasCompleteRosterCoverage, false);
@@ -140,7 +185,7 @@ describe("Stats SQL read model", () => {
   });
 
   it("aggregates goals without exposing the raw match/event source", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     const result = await loadPublicStats(fake);
 
     assert.equal(result.aggregate.team.wins, 1);
@@ -155,8 +200,30 @@ describe("Stats SQL read model", () => {
     assert.doesNotMatch(serialized, /minute/);
   });
 
+  it("separates the unpublished admin diagnostics loader from the public loader", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    await loadAdminStatsSource(fake);
+
+    const matchQuery = fake.calls.find((call) => call.text.includes("FROM matches m"));
+    assert.ok(matchQuery);
+    assert.doesNotMatch(matchQuery.text, /published_at/);
+  });
+
+  it("runs the projection inside a repeatable-read read-only transaction and releases the client", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    await loadStatsSource(fake);
+
+    assert.equal(fake.connects, 1);
+    assert.equal(fake.releases, 1);
+    assert.equal(
+      fake.calls.filter((call) => call.text === "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").length,
+      1,
+    );
+    assert.equal(fake.calls.filter((call) => call.text === "COMMIT").length, 1);
+  });
+
   it("maps announced Core poll winners as shared awards and ignores generic polls", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     fake.pollTablesPresent = true;
     fake.awardRows = [
       {
@@ -202,10 +269,11 @@ describe("Stats SQL read model", () => {
     assert.ok(awardQuery);
     assert.match(awardQuery.text, /p\.status = 'announced'/);
     assert.match(awardQuery.text, /p\.kind IN \('potm', 'player_of_month'\)/);
+    assert.match(awardQuery.text, /m\.published_at IS NOT NULL/);
   });
 
   it("returns no awards when Core voting tables are not present", async () => {
-    const fake = new FakeQueryable([MATCH_WIN], [TEAM_EVENT]);
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     fake.pollTablesPresent = false;
     fake.awardRows = [{ poll_id: "should-not-be-read" }];
 

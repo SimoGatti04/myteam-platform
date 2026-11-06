@@ -2,10 +2,12 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import Fastify from "fastify";
 import { Pool } from "pg";
 
 import { applyMigrations } from "../../src/persistence/migrate.js";
-import { loadPublicStats, loadStatsSource } from "../../src/platform/stats-read-model.js";
+import { loadAdminStatsSource, loadPublicStats, loadStatsSource } from "../../src/platform/stats-read-model.js";
+import { registerPublicStatsRoutes } from "../../src/platform/stats-routes.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -223,9 +225,60 @@ test(
       assert.equal(withFriendlies.matches.some((m) => m.id === FRIENDLY_MATCH_ID), true);
       assert.equal(withFriendlies.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), false);
 
-      const adminDiagnostics = await loadStatsSource(db.scopedPool, { publishedOnly: false });
+      // P1 privacy regression: a hostile extra option cannot switch the public
+      // loader to unpublished rows, even though the property exists at runtime.
+      const hostilePublic = await loadStatsSource(
+        db.scopedPool,
+        { publishedOnly: false } as never,
+      );
+      assert.equal(hostilePublic.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), false);
+      assert.equal(hostilePublic.matches.every((m) => m.rosterCoverage === "result_only"), true);
+
+      const hostilePublicAggregate = await loadPublicStats(
+        db.scopedPool,
+        { publishedOnly: false } as never,
+      );
+      assert.equal(
+        hostilePublicAggregate.aggregate.players.some((p) => p.playerId === PLAYER_UNPUBLISHED),
+        false,
+      );
+      assert.equal(hostilePublicAggregate.aggregate.team.goalsFor, 2);
+
+      // Separate, intentionally named diagnostics loader for an authenticated
+      // admin boundary. It is not mounted by the public route.
+      const adminDiagnostics = await loadAdminStatsSource(db.scopedPool);
       assert.equal(adminDiagnostics.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), true);
       assert.equal(adminDiagnostics.matches.some((m) => m.id === SCHEDULED_MATCH_ID), false);
+      assert.equal(adminDiagnostics.matches.some((m) => m.id === FRIENDLY_MATCH_ID), false);
+
+      const statsApp = Fastify({ logger: false });
+      registerPublicStatsRoutes(statsApp, db.scopedPool);
+      await statsApp.ready();
+      try {
+        const hostileRoute = await statsApp.inject({
+          method: "GET",
+          url: "/api/v1/public/stats?publishedOnly=false",
+        });
+        assert.equal(hostileRoute.statusCode, 400);
+        assert.doesNotMatch(hostileRoute.body, /Mario Rossi|recordedMatches/);
+
+        const publicRoute = await statsApp.inject({
+          method: "GET",
+          url: "/api/v1/public/stats",
+        });
+        assert.equal(publicRoute.statusCode, 200);
+        const publicBody = publicRoute.json();
+        assert.equal(publicBody.scope.publishedOnly, true);
+        assert.equal(publicBody.scope.officialOnly, true);
+        assert.equal(
+          publicBody.players.some((player: { playerId: string }) => player.playerId === PLAYER_UNPUBLISHED),
+          false,
+        );
+        assert.doesNotMatch(publicRoute.body, new RegExp(PLAYER_UNPUBLISHED));
+        assert.doesNotMatch(publicRoute.body, /assist|minute|match_events/i);
+      } finally {
+        await statsApp.close();
+      }
     } finally {
       await db.cleanup();
     }
