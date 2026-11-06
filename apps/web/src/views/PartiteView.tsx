@@ -328,11 +328,7 @@ export const PartiteView: React.FC = () => {
                       }}>
                         {match.competitionName || (match.isOfficial ? 'Gara Ufficiale' : 'Amichevole')}
                       </span>
-                      {match.isDemo && (
-                        <span style={{ fontSize: '0.65rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 6px', borderRadius: '4px' }}>
-                          DEMO
-                        </span>
-                      )}
+
                     </div>
 
                     <span style={{
@@ -422,11 +418,8 @@ export const PartiteView: React.FC = () => {
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#ffffff' }}>
-                  Classifica Campionato (Dimostrativa)
+                  Classifica Campionato
                 </h3>
-                <span style={{ fontSize: '0.7rem', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#f59e0b', padding: '2px 8px', borderRadius: '4px' }}>
-                  DEMO MOCK
-                </span>
               </div>
 
               <div style={{ overflowX: 'auto' }}>
@@ -497,7 +490,7 @@ export const PartiteView: React.FC = () => {
                 Classifica non ancora pubblicata
               </h3>
               <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', maxWidth: '500px', margin: '0 auto', lineHeight: '1.5' }}>
-                Il server Core (C1.1/C2) non ha ancora reso disponibili le API per la pubblicazione della classifica di campionato. I dati ufficiali appariranno qui automaticamente appena integrati.
+                La classifica per la stagione attiva non è ancora disponibile. I dati appariranno qui appena pubblicati dalla società.
               </p>
             </div>
           )}

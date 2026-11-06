@@ -1,0 +1,19 @@
+Ephemeral PostgreSQL 16 audit after Web E2E run (2026-11-06 UTC)
+Backend exercised: Core d262c07 in isolated checkout (polls read/vote/announce real)
+Schema: test_qa_a37cab14aae24e70aeb7d11fff4b09db
+
+SELECT p.title, p.status, count(v.id) AS votes
+FROM test_qa_a37cab14aae24e70aeb7d11fff4b09db.polls p
+LEFT JOIN test_qa_a37cab14aae24e70aeb7d11fff4b09db.poll_votes v ON v.poll_id = p.id
+WHERE p.title LIKE 'E2E Miglior prestazione 7a933b3b'
+GROUP BY p.id, p.title, p.status;
+
+              title               |  status   | votes
+----------------------------------+-----------+-------
+ E2E Miglior prestazione 7a933b3b | announced |     1
+(1 row)
+
+Poll audit trail: poll_create -> poll_candidates_replace -> poll_open -> poll_close ->
+[rejected non-top announce, no row] -> poll_announce with tally snapshot
+(candidate 770e... votes=1, candidate 25eb... votes=0) and winner 770e...
+Voter: anonymous, one stored ballot for Mario Rossi.

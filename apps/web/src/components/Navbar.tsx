@@ -78,7 +78,7 @@ export const Navbar: React.FC = () => {
         borderBottom: '1px solid rgba(255, 255, 255, 0.05)',
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-          {demoAllowed ? (
+          {adminMode && (demoAllowed ? (
             <>
               {isDemoData ? (
                 <span style={{
@@ -92,7 +92,7 @@ export const Navbar: React.FC = () => {
                   fontWeight: 700,
                   border: '1px solid rgba(245, 158, 11, 0.4)',
                 }}>
-                  <Sparkles size={12} /> MODALITÀ DIMOSTRATIVA (MOCK DI SVILUPPO)
+                  <Sparkles size={12} /> Dati dimostrativi (mock)
                 </span>
               ) : (
                 <span style={{
@@ -106,7 +106,7 @@ export const Navbar: React.FC = () => {
                   fontWeight: 600,
                   border: '1px solid rgba(16, 185, 129, 0.3)',
                 }}>
-                  <Globe size={12} /> DATI REALI (Core Platform API)
+                  <Globe size={12} /> Dati server (API)
                 </span>
               )}
 
@@ -125,7 +125,7 @@ export const Navbar: React.FC = () => {
                   alignItems: 'center',
                   gap: '4px',
                 }}
-                title="Passa tra chiamate API reali e dati dimostrativi di sviluppo"
+                title="Cambia sorgente dati per collaudo"
               >
                 <RefreshCw size={10} />
                 Passa a {dataMode === 'real' ? 'Demo' : 'Reale'}
@@ -143,9 +143,9 @@ export const Navbar: React.FC = () => {
               fontWeight: 600,
               border: '1px solid rgba(16, 185, 129, 0.3)',
             }}>
-              <Globe size={12} /> myteam-platform • Produzione
+              <Globe size={12} /> Produzione
             </span>
-          )}
+          ))}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
@@ -187,7 +187,7 @@ export const Navbar: React.FC = () => {
             }}
           >
             {adminMode ? <Globe size={12} /> : <Lock size={12} />}
-            {adminMode ? 'Vai a Sito Pubblico' : 'Area Admin'}
+            {adminMode ? 'Vai a Sito Pubblico' : 'Area Riservata'}
           </button>
         </div>
       </div>
@@ -332,7 +332,7 @@ export const Navbar: React.FC = () => {
               >
                 <Users size={16} /> Rosa
               </button>
-              {isDemoData && (
+              {(isDemoData || isAuthenticated) && (
                 <>
                   <button
                     onClick={() => handleAdminNavClick('votazioni')}
@@ -340,16 +340,18 @@ export const Navbar: React.FC = () => {
                       ...navButtonStyle(adminTab === 'votazioni'),
                     }}
                   >
-                    <Vote size={16} /> Votazioni (Demo)
+                    <Vote size={16} /> Votazioni{isDemoData ? ' (Demo)' : ''}
                   </button>
-                  <button
-                    onClick={() => handleAdminNavClick('contenuti')}
-                    style={{
-                      ...navButtonStyle(adminTab === 'contenuti'),
-                    }}
-                  >
-                    <Layers size={16} /> Contenuti (Demo)
-                  </button>
+                  {isDemoData && (
+                    <button
+                      onClick={() => handleAdminNavClick('contenuti')}
+                      style={{
+                        ...navButtonStyle(adminTab === 'contenuti'),
+                      }}
+                    >
+                      <Layers size={16} /> Contenuti (Demo)
+                    </button>
+                  )}
                 </>
               )}
               <button
@@ -420,14 +422,16 @@ export const Navbar: React.FC = () => {
               <button onClick={() => handleAdminNavClick('rosa')} style={mobileNavButtonStyle(adminTab === 'rosa')}>
                 <Users size={18} /> Rosa
               </button>
-              {isDemoData && (
+              {(isDemoData || isAuthenticated) && (
                 <>
                   <button onClick={() => handleAdminNavClick('votazioni')} style={mobileNavButtonStyle(adminTab === 'votazioni')}>
-                    <Vote size={18} /> Votazioni (Demo)
+                    <Vote size={18} /> Votazioni{isDemoData ? ' (Demo)' : ''}
                   </button>
-                  <button onClick={() => handleAdminNavClick('contenuti')} style={mobileNavButtonStyle(adminTab === 'contenuti')}>
-                    <Layers size={18} /> Contenuti (Demo)
-                  </button>
+                  {isDemoData && (
+                    <button onClick={() => handleAdminNavClick('contenuti')} style={mobileNavButtonStyle(adminTab === 'contenuti')}>
+                      <Layers size={18} /> Contenuti (Demo)
+                    </button>
+                  )}
                 </>
               )}
               <button onClick={() => handleAdminNavClick('impostazioni')} style={mobileNavButtonStyle(adminTab === 'impostazioni')}>

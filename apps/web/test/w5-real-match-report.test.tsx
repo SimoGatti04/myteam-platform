@@ -158,7 +158,8 @@ describe('W5 real public scoreboard dialog', () => {
     await screen.findByText('2 - 1');
     expect(screen.getByText('Avversario Reale')).toBeTruthy();
     expect(screen.getAllByText('MAPI').length).toBeGreaterThan(0);
-    expect(screen.getByText('DATI DAL SERVER')).toBeTruthy();
+    expect(screen.getByText('Tabellino ufficiale')).toBeTruthy();
+    expect(screen.queryByText('DATI DAL SERVER')).toBeNull();
     expect(screen.queryByText(/DEMO/)).toBeNull();
     expect(screen.queryByText('ASD Aurora Calcio')).toBeNull();
     expect(screen.getByText('Giocatore Reale Uno')).toBeTruthy();
