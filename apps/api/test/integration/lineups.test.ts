@@ -213,7 +213,7 @@ test(
         reason: string | null;
         changes: { revision: { before: number | null; after: number }; playerIds: { before: string[]; after: string[] } };
       }>(
-        `SELECT operation, source_kind, actor_subject, reason, changes
+        `SELECT ae.operation, ae.source_kind, ae.actor_subject, ae.reason, ae.changes
          FROM audit_events ae
          JOIN match_lineups ml ON ml.id::text = ae.entity_id
          WHERE ae.entity_type = 'match_lineup' AND ml.match_id = $1
