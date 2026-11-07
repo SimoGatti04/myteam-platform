@@ -1,0 +1,290 @@
+<!doctype html>
+<!--
+  CSI Live — group page fixture (CSI-S3B).
+
+  Structure copied from a public group page served by
+  https://live.centrosportivoitaliano.it/ (season index `/26/`, football 5,
+  Lombardia / Bergamo committee), acquired 2026-11-01 with ordinary HTTP
+  requests. Follows the real markup on purpose, including the source's own
+  quirks: thead/td/th/tr are not closed, the standings table omits colspan,
+  the calendar is a list of `div.row-card` cards and the venue lives in a
+  `data-bs-title` attribute ending with ` (matchId)`.
+
+  The *content* is synthetic: club names, identifiers, dates, scores, tokens
+  and logo URLs were replaced or invented. No captured club, player, logo or
+  sponsor data is reproduced here. Do not treat these values as real results.
+-->
+<html lang="it">
+<head><meta charset="utf-8"><title>Fixture girone — CSI-S3B</title></head>
+<body>
+
+<div class="bg-blur">
+  <div class="hero-campionato">
+    <div class="hero-campionato-content">
+      <div class="d-none d-md-block me-3"></div>
+      <div class="w-100">
+        <h6 class="fw-400">Lombardia / CSI Bergamo</h6>
+        <h5 class="mb-3"></h5>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="dropdown">
+  <a class="nav-link dropdown-toggle pe-0" data-bs-toggle="dropdown" href="#" role="button" aria-expanded="false">26/27</a>
+  <ul class="dropdown-menu dropdown-menu-end" style="min-width: auto;">
+    <li><a class="dropdown-item" href="/26/?j=RklYVFVSRVNFQVNPTh0">2026/27</a></li>
+    <li><a class="dropdown-item" href="/25/?j=RklYVFVSRVNFQVNPTh0">2025/26</a></li>
+  </ul>
+</div>
+
+<div class="accordion accordion-flush accordion-menu">
+  <div class="accordion-item">
+    <h3 class="accordion-header">
+      <button class="accordion-button accordion-btn-icon-off collapsed">CAC / Calcio A 5 Special</button>
+    </h3>
+    <div class="accordion-collapse collapse">
+      <div class="accordion-body">
+        <ul class="list-gironi list-unstyled mb-0">
+          <li><a class="link-s-to-p d-block" href="/26/Calcio-a-5/Lombardia/Bergamo/C208/?j=RklYVFVSRU9USEVS" onclick="cs();">Girone A</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="accordion-item">
+    <h3 class="accordion-header">
+      <button class="accordion-button accordion-btn-icon-off collapsed">CAC / Dilettanti A 5 Gruppo C</button>
+    </h3>
+    <div class="accordion-collapse collapse">
+      <div class="accordion-body">
+        <ul class="list-gironi list-unstyled mb-0">
+          <li><a class="link-s-to-p d-block" href="/26/Calcio-a-5/Lombardia/Bergamo/C203/?j=RklYVFVSRUdST1VQ" onclick="cs();">Girone A</a></li>
+          <li><a class="link-s-to-p d-block" href="/26/Calcio-a-5/Lombardia/Bergamo/C203/?j=RklYVFVSRUdST1VQQg==" onclick="cs();">Girone B</a></li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="col-lg-8 mt-4">
+  <div class="card">
+    <div class="card-body">
+      <div class="table-sticky">
+        <table class="table table-hover table-sm">
+          <thead>
+            <tr><th class="sticky-col pos-col position">#
+            <th class="sticky-col team-col team-cell">Squadra
+            <th class='stats-cell'><span title='Punti'>Pt</span><th class='stats-cell'><span title='Partite giocate'>PG</span><th class='stats-cell'><span title='Vittorie'>V</span><th class='stats-cell'><span title='Pareggi'>N</span><th class='stats-cell'><span title='Sconfitte'>P</span><th class='stats-cell'><span title='Numero di goal'>GF</span><th class='stats-cell'><span title='Gol subiti'>GS</span><th class='stats-cell'><span title='Differenza reti'>DR</span></thead>
+          <tbody>
+            <tr class=''><td class='sticky-col pos-col position'>1<td class='sticky-col team-col team-cell border-end'><a class='link-b-to-p d-flex align-items-center' onclick='cs();' href='/26/Calcio-a-5/Lombardia/Bergamo/S101/?j=RklYVFVSRUdST1VQ'>
+              <span class="logo-squadra-24 me-2">
+                <div class="ratio ratio-1x1">
+                  <img loading="lazy" src="https://static.example.invalid/logo/101.jpg" class="obj-contain" >
+                </div>
+              </span>
+              <span>Squadra Alfa</span></a><td class='stats-cell border-end'><b>9</b><td class='stats-cell'>4<td class='stats-cell'>3<td class='stats-cell'>0<td class='stats-cell'>1<td class='stats-cell'>12<td class='stats-cell'>5<td class='stats-cell'>7
+            <tr class=''><td class='sticky-col pos-col position'>2<td class='sticky-col team-col team-cell border-end'><a class='link-b-to-p d-flex align-items-center' onclick='cs();' href='/26/Calcio-a-5/Lombardia/Bergamo/S102/?j=RklYVFVSRUdST1VQ'>
+              <span class="logo-squadra-24 me-2">
+                <div class="ratio ratio-1x1">
+                  <img loading="lazy" src="https://static.example.invalid/logo/102.jpg" class="obj-contain" >
+                </div>
+              </span>
+              <span>Squadra Bravo</span></a><td class='stats-cell border-end'><b>7</b><td class='stats-cell'>4<td class='stats-cell'>2<td class='stats-cell'>1<td class='stats-cell'>1<td class='stats-cell'>9<td class='stats-cell'>7<td class='stats-cell'>2
+            <tr class=''><td class='sticky-col pos-col position'>3<td class='sticky-col team-col team-cell border-end'><a class='link-b-to-p d-flex align-items-center' onclick='cs();' href='/26/Calcio-a-5/Lombardia/Bergamo/S103/?j=RklYVFVSRUdST1VQ'>
+              <span class="logo-squadra-24 me-2">
+                <div class="ratio ratio-1x1">
+                  <img loading="lazy" src="https://static.example.invalid/logo/103.jpg" class="obj-contain" >
+                </div>
+              </span>
+              <span>Squadra Charlie</span></a><td class='stats-cell border-end'><b><span class='text-danger'>4</span></b><td class='stats-cell'>4<td class='stats-cell'>1<td class='stats-cell'>1<td class='stats-cell'>2<td class='stats-cell'>6<td class='stats-cell'>9<td class='stats-cell'>-3
+            <tr class=''><td class='sticky-col pos-col position'>4<td class='sticky-col team-col team-cell border-end'><span class="logo-squadra-24 me-2">
+              <div class="ratio ratio-1x1">
+                <img loading="lazy" src="https://static.example.invalid/logo/104.jpg" class="obj-contain" >
+              </div>
+            </span><span>Ospite Esterno</span></a><td class='stats-cell border-end'><b>1</b><td class='stats-cell'>4<td class='stats-cell'>0<td class='stats-cell'>1<td class='stats-cell'>3<td class='stats-cell'>3<td class='stats-cell'>9<td class='stats-cell'>-6
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-body">
+      <table class="table table-hover table-sm">
+        <thead>
+          <tr>
+            <th class="sticky-col pos-col">Giocatore
+            <th class="position">Gol
+            <th class='stats-cell team-col team-cell'>Squadra
+            <th class='stats-cell' title='Casa'><i class="fa fa-home" aria-hidden="true"></i>
+            <th class='stats-cell' title='Trasferta'><i class="fa fa-plane" aria-hidden="true"></i>
+            <th class='stats-cell'>Rigori
+        </thead><tbody><tr><td class='sticky-col pos-col border-end team-cell fw-500 font-roboto'>Giocatore Uno<td class='stats-cell border-end'><b>7</b><td class='team-col team-cell border-end'><a class='link-b-to-p d-flex align-items-center' onclick='cs();' href='/26/Calcio-a-5/Lombardia/Bergamo/S101/?j=RklYVFVSRUdST1VQ'><span>Squadra Alfa</span></a><td class='stats-cell'>5<td class='stats-cell'>2<td class='stats-cell'>0
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div>
+  <div class="label-giornata">
+    <label>Andata giornata 1</label>
+  </div>
+  <div class="row-card">
+    <div data-time="timegC" >
+      <a href="/26/Calcio-a-5/Lombardia/Bergamo/P2026001AA0101/?j=RklYVFVSRU1BVENI" class="btn btn-gara"
+        data-bs-toggle='tooltip' data-bs-title='Campo Comunale Via Uno, 1 Citta (2026001AA0101)'>
+        <div class="d-flex flex-column">
+          <span>30/09/26</span>
+          <span class="">20:00</span>
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column">
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/101.jpg" alt="00101" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Alfa</span>
+          </div>
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/102.jpg" alt="00102" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Bravo</span>
+          </div>
+        </div>
+        <div class="d-none d-sm-flex">
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column ">
+          <span><span class='text-secondary-700'>3</span></span>
+          <span><span class='text-secondary-400'>2</span></span>
+        </div>
+      </a>
+    </div>
+  </div>
+  <!-- Link Gara -->
+  <div class="row-card">
+    <div data-time="timegC" >
+      <a href="/26/Calcio-a-5/Lombardia/Bergamo/P2026001AA0102/?j=RklYVFVSRU1BVENI" class="btn btn-gara"
+        data-bs-toggle='tooltip' data-bs-title='Palestra Due Via Due, 2 Citta (2026001AA0102)'>
+        <div class="d-flex flex-column">
+          <span>01/10/26</span>
+          <span class="">21:15</span>
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column">
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/103.jpg" alt="00103" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Charlie</span>
+          </div>
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/104.jpg" alt="00104" >
+              </div>
+            </span>
+            <span class="nome-squadra">Ospite Esterno</span>
+          </div>
+        </div>
+        <div class="d-none d-sm-flex">
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column ">
+          <span><span class='text-danger'>1</span></span>
+          <span><span class='text-danger'>1</span></span>
+        </div>
+      </a>
+    </div>
+  </div>
+  <!-- Link Gara -->
+  <div class="label-giornata">
+    <label>Andata giornata 2</label>
+  </div>
+  <div class="row-card">
+    <div data-time="timegP" >
+      <a href="/26/Calcio-a-5/Lombardia/Bergamo/P2026001AA0201/?j=RklYVFVSRU1BVENI" class="btn btn-gara"
+        data-bs-toggle='tooltip' data-bs-title='Campo Comunale Via Uno, 1 Citta (2026001AA0201)'>
+        <div class="d-flex flex-column">
+          <span>12/02/27</span>
+          <span class="">20:00</span>
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column">
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/104.jpg" alt="00104" >
+              </div>
+            </span>
+            <span class="nome-squadra">Ospite Esterno</span>
+          </div>
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/101.jpg" alt="00101" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Alfa</span>
+          </div>
+        </div>
+        <div class="d-none d-sm-flex">
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column ">
+          <span>-</span>
+          <span>-</span>
+        </div>
+      </a>
+    </div>
+  </div>
+  <!-- Link Gara -->
+  <div class="row-card">
+    <div data-time="timegP" >
+      <a href="/26/Calcio-a-5/Lombardia/Bergamo/P2026001AA0202/?j=RklYVFVSRU1BVENI" class="btn btn-gara"
+        data-bs-toggle='tooltip' data-bs-title='Palestra Due Via Due, 2 Citta (2026001AA0202)'>
+        <div class="d-flex flex-column">
+          <span>10/09/26</span>
+          <span class="">19:00</span>
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column">
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/102.jpg" alt="00102" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Bravo</span>
+          </div>
+          <div class="d-flex align-items-center gap-2 ">
+            <span class="logo-squadra">
+              <div class="ratio ratio-1x1">
+                <img class="obj-contain" loading="lazy" src="https://static.example.invalid/logo/103.jpg" alt="00103" >
+              </div>
+            </span>
+            <span class="nome-squadra">Squadra Charlie</span>
+          </div>
+        </div>
+        <div class="d-none d-sm-flex">
+        </div>
+        <div class="vr"></div>
+        <div class="d-flex flex-column ">
+          <span>-</span>
+          <span>-</span>
+        </div>
+      </a>
+    </div>
+  </div>
+</div>
+
+</body>
+</html>
