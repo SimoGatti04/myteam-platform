@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, RefreshCw, Save } from 'lucide-react';
+import { AlertCircle, CheckCircle2, RefreshCw, Save, Search } from 'lucide-react';
 import type { MatchLineupDto, PlayerDto, RosterMembershipDto } from '@myteam/contracts';
 import { apiService } from '../../services/api';
 import { adminLineupsApi } from '../../services/adminLineupsApi';
@@ -7,6 +7,7 @@ import { adminLineupsApi } from '../../services/adminLineupsApi';
 interface Props {
   matchId: string;
   seasonId: string | null;
+  historical: boolean;
 }
 
 const SOURCE_LABEL: Record<MatchLineupDto['sourceKind'], string> = {
@@ -26,11 +27,12 @@ function currentRevisionMatches(a: MatchLineupDto | null, b: MatchLineupDto | nu
   return a.revision === b.revision && sameSelection(a.players.map((player) => player.id), b.players.map((player) => player.id));
 }
 
-export function MatchLineupEditor({ matchId, seasonId }: Props) {
+export function MatchLineupEditor({ matchId, seasonId, historical }: Props) {
   const [players, setPlayers] = useState<PlayerDto[]>([]);
   const [lineup, setLineup] = useState<MatchLineupDto | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [reason, setReason] = useState('');
+  const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [rosterReady, setRosterReady] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -44,35 +46,29 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
     setError(null);
     setFeedback(null);
     try {
-      if (!seasonId) {
-        setPlayers([]);
-        const result = await adminLineupsApi.get(matchId);
-        if (!result.success) throw Object.assign(new Error(result.message), { status: result.status });
-        setLineup(result.data);
-        setRosterReady(false);
-        setSelectedIds(result.data?.players.map((player) => player.id) ?? []);
-        setReason(result.data?.reason ?? '');
-        setStale(false);
-        return;
-      }
-      const [membershipsResult, playersResult, lineupResult] = await Promise.all([
-        apiService.getAdminRosterMemberships({ seasonId }),
+      const [playersResult, lineupResult, membershipsResult] = await Promise.all([
         apiService.getAdminPlayers(),
         adminLineupsApi.get(matchId),
+        !historical && seasonId ? apiService.getAdminRosterMemberships({ seasonId }) : Promise.resolve(null),
       ]);
-      const failed = [membershipsResult, playersResult, lineupResult].find((result) => !result.success);
+      const failed = [playersResult, lineupResult, membershipsResult].find((result) => result && !result.success);
       if (failed && !failed.success) throw Object.assign(new Error(failed.message), { status: failed.status });
-      const memberships = (membershipsResult as Extract<typeof membershipsResult, { success: true }>).data;
       const allPlayers = (playersResult as Extract<typeof playersResult, { success: true }>).data;
       const saved = (lineupResult as Extract<typeof lineupResult, { success: true }>).data;
-      const today = new Date().toISOString().slice(0, 10);
-      const activeIds = new Set(memberships
-        .filter((membership: RosterMembershipDto) => membership.activeFrom <= today && membership.activeUntil === null)
-        .map((membership: RosterMembershipDto) => membership.playerId));
-      setPlayers(allPlayers.filter((player: PlayerDto) => activeIds.has(player.id)));
+      const selected = saved?.players.map((player) => player.id) ?? [];
+      let selectable = historical ? allPlayers : allPlayers.filter((player) => selected.includes(player.id));
+      if (!historical && seasonId && membershipsResult?.success) {
+        const today = new Date().toISOString().slice(0, 10);
+        const activeIds = new Set(membershipsResult.data
+          .filter((membership: RosterMembershipDto) => membership.activeFrom <= today && membership.activeUntil === null)
+          .map((membership: RosterMembershipDto) => membership.playerId));
+        // Existing selections remain visible even after roster changes.
+        selectable = allPlayers.filter((player) => activeIds.has(player.id) || selected.includes(player.id));
+      }
+      setPlayers(selectable);
       setRosterReady(true);
       setLineup(saved);
-      setSelectedIds(saved?.players.map((player) => player.id) ?? []);
+      setSelectedIds(selected);
       setReason(saved?.reason ?? '');
       setStale(false);
     } catch (caught) {
@@ -85,7 +81,7 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
     } finally {
       setLoading(false);
     }
-  }, [matchId, seasonId]);
+  }, [historical, matchId, seasonId]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -147,7 +143,7 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
         <span className="w4-report-card__hint">Selezione convocati, non presenze in campo</span>
       </div>
       <p className="w5-lineup__notice">
-        La distinta non prova l’ingresso in campo e non crea presenze o minuti statistici. La selezione non viene precompilata dal roster.
+        La distinta è una convocazione: non prova l’ingresso in campo e non crea presenze, eventi o minuti statistici. La selezione non viene precompilata dal roster.
       </p>
       {loading ? <p role="status">Caricamento distinta e roster…</p> : error && !rosterReady ? (
         <div role="alert" className="w4-state w4-state--error">
@@ -156,17 +152,35 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
       ) : (
         <>
           {error && <p className="w5-lineup__error" role="alert"><AlertCircle size={15} /> {error}</p>}
-          {!seasonId && <p role="status">Partita senza stagione associata: il roster stagionale non è disponibile e la distinta non può essere salvata.</p>}
-          {seasonId && players.length === 0 && <p role="status">Nessun giocatore attivo trovato nel roster della stagione. Verifica stagione e appartenenze.</p>}
-          {players.length > 0 && <fieldset className="w5-lineup__players" disabled={saving || stale}>
-            <legend>Giocatori attivi della stagione · {selectedIds.length} selezionati</legend>
-            {players.map((player) => (
-              <label key={player.id} className="w5-lineup__player">
-                <input type="checkbox" checked={selectedIds.includes(player.id)} onChange={() => togglePlayer(player.id)} />
-                <span>{player.displayName}</span>
-              </label>
-            ))}
+          {!historical && !seasonId && <p role="status">Partita senza stagione associata: non è possibile applicare i suggerimenti del roster.</p>}
+          {historical && <p role="status">Partita storica: puoi selezionare qualsiasi giocatore dell’anagrafica, anche tesserato successivamente o non più in rosa.</p>}
+          {selectedIds.length > 0 && <fieldset className="w5-lineup__players" disabled={saving || stale}>
+            <legend>Giocatori selezionati · {selectedIds.length}</legend>
+            {selectedIds.map((id) => {
+              const player = players.find((item) => item.id === id);
+              const savedPlayer = lineup?.players.find((item) => item.id === id);
+              return <label key={id} className="w5-lineup__player">
+                <input type="checkbox" checked onChange={() => togglePlayer(id)} />
+                <span>{player?.displayName ?? savedPlayer?.displayName ?? id}</span>
+              </label>;
+            })}
           </fieldset>}
+          <label className="w5-lineup__reason">
+            <span><Search size={14} /> Cerca giocatori {historical ? 'nell’anagrafica' : 'disponibili'}</span>
+            <input className="w4-input" type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Nome giocatore" />
+          </label>
+          {(() => {
+            const candidates = players.filter((player) => !selectedIds.includes(player.id)
+              && player.displayName.toLocaleLowerCase('it').includes(search.trim().toLocaleLowerCase('it')));
+            return <fieldset className="w5-lineup__players" disabled={saving || stale}>
+              <legend>{historical ? 'Tutti i giocatori' : 'Rosa attiva della stagione'} · {candidates.length} disponibili</legend>
+              {candidates.map((player) => <label key={player.id} className="w5-lineup__player">
+                <input type="checkbox" checked={false} onChange={() => togglePlayer(player.id)} />
+                <span>{player.displayName}</span>
+              </label>)}
+              {candidates.length === 0 && <p role="status">Nessun giocatore trovato.</p>}
+            </fieldset>;
+          })()}
           <label className="w5-lineup__reason">
             <span>Motivo (facoltativo)</span>
             <textarea className="w4-input" maxLength={500} rows={2} value={reason} disabled={saving || stale}
@@ -175,7 +189,7 @@ export function MatchLineupEditor({ matchId, seasonId }: Props) {
           <div className="w5-lineup__actions">
             {stale && <button type="button" className="w4-text-button" onClick={() => void load()}>Ricarica versione server</button>}
             <button type="button" className="w4-button w4-button--primary" onClick={() => void save()}
-              disabled={saving || loading || !rosterReady || players.length === 0 || selectedIds.length === 0 || stale}>
+              disabled={saving || loading || !rosterReady || (!historical && !seasonId) || selectedIds.length === 0 || stale}>
               {saving ? <RefreshCw size={15} className="w4-spin" /> : <Save size={15} />} Salva distinta
             </button>
           </div>

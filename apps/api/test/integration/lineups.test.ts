@@ -245,6 +245,37 @@ test(
         })(),
         "poll_candidate_not_eligible",
       );
+
+      // Admin historical lineups accept persistent players regardless of roster chronology.
+      const futureJoin = await insertPlayer(pool, "Joined after match");
+      const former = await insertPlayer(pool, "Former, no longer rostered");
+      await pool.query(
+        `INSERT INTO season_roster_memberships
+          (id, player_id, season_id, active_from, active_until)
+         VALUES ($1, $2, $3, '2026-10-06', NULL), ($4, $5, $3, '2026-08-01', '2026-10-04')`,
+        [randomUUID(), futureJoin, seasonId, randomUUID(), former],
+      );
+      const historical = await replaceMatchLineup(pool, {
+        matchId,
+        expectedRevision: 2,
+        playerIds: [playerC, futureJoin, former],
+        actor,
+      });
+      assert.deepEqual(historical.players.map((player) => player.id), [playerC, futureJoin, former]);
+      assert.equal(historical.revision, 3);
+      assert.deepEqual((await getMatchLineup(pool, matchId))?.players.map((player) => player.id), [playerC, futureJoin, former]);
+      const noParticipation = await pool.query<{ event_count: string; lineup_count: string }>(
+        `SELECT
+           (SELECT count(*)::text FROM match_events WHERE match_id = $1) AS event_count,
+           (SELECT count(*)::text FROM match_lineup_entries
+            WHERE lineup_id = (SELECT id FROM match_lineups WHERE match_id = $1 AND revision = $2)) AS lineup_count`,
+        [matchId, historical.revision],
+      );
+      assert.deepEqual(noParticipation.rows[0], { event_count: "0", lineup_count: "3" });
+      await assert.rejects(
+        replaceMatchLineup(pool, { matchId, expectedRevision: 2, playerIds: [futureJoin], actor }),
+        (error: unknown) => domainCode(error) === "lineup_revision_conflict",
+      );
     });
   },
 );

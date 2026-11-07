@@ -30,6 +30,7 @@ export interface RealMatchReportPanelProps {
   matchId: string;
   opponentName: string;
   seasonId: string | null;
+  historical: boolean;
   onClose: () => void;
   onViewPublic: (matchId: string) => void;
 }
@@ -102,6 +103,7 @@ export const RealMatchReportPanel: React.FC<RealMatchReportPanelProps> = ({
   matchId,
   opponentName,
   seasonId,
+  historical,
   onClose,
   onViewPublic,
 }) => {
@@ -428,7 +430,7 @@ export const RealMatchReportPanel: React.FC<RealMatchReportPanelProps> = ({
           </div>
         ) : (
           <div className="w4-admin-report__body">
-            <MatchLineupEditor matchId={matchId} seasonId={seasonId} />
+            <MatchLineupEditor matchId={matchId} seasonId={seasonId} historical={historical} />
             <section className="w4-report-card" aria-labelledby="w5-result-heading">
               <div className="w4-report-card__heading">
                 <h3 id="w5-result-heading">Risultato finale</h3>

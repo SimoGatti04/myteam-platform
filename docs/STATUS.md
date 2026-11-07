@@ -335,3 +335,11 @@ Al 31/10/2026, il candidato `codex/integration-i0-candidate` @ `f6382175b2fa9488
 - `feat/i7-standings` adds migration `0005-competition-standings.sql` (additive), immutable complete table revisions, stable season/opponent/team identity, source and observed timestamp, official/provisional distinction, explicit publication, stale-write revision checks and `audit_events` entries.
 - Authenticated admin endpoints and public gated full-table/position projections are registered from `createApp`; no frontend, provider fetch, or result-derived standings were added. API behavior and request shapes are documented in `docs/API.md`.
 - Verification: `pnpm install --frozen-lockfile` and `pnpm check` pass (build, typecheck, unit/API tests; Web reports the existing >500 kB bundle warning). PostgreSQL integration suite was not run: `TEST_DATABASE_URL` is absent and `pg_isready` is unavailable; it requires a local PostgreSQL 16 `*_test` database. No push, merge, or deployment performed.
+
+## Candidato I7 — selezione admin nelle distinte storiche (7 novembre 2026)
+
+- **Branch/worktree:** `integration/i7-candidate`; preflight iniziale verificato su HEAD `32310b64b151e5edc60c4347f247ac02e156fd1a`, branch corretto e worktree pulito. Nessun accesso a checkout canonico, altri worktree, remoto o ambienti reali.
+- **Decisione applicata:** per le partite `completed`, l'editor admin cerca nell'anagrafica persistente e consente qualsiasi giocatore esistente, senza vincolo di membership stagionale; conserva sempre le selezioni salvate. Gare non completate mantengono l'elenco della rosa attiva, senza rimuovere selezioni già salvate.
+- **Confini:** route di distinta resta admin-only; il dominio verifica ID giocatore esistente, unicità e `expectedRevision`, non la membership. Nessuna modifica alle regole POTM/POM, API pubbliche, eventi o statistiche di partecipazione. La UI esplicita che distinta non equivale a presenza/minuti/eventi.
+- **Verifiche locali:** `mise exec node@26.5.0 pnpm@10.32.1 -- pnpm check` PASS; Web Vitest 20 file / 198 test PASS; `git diff --check` PASS. Test integrazione PostgreSQL non eseguiti: `TEST_DATABASE_URL` e `.env` assenti; Docker non avviato.
+- **Prossimo gate:** eseguire la suite integrazione su PostgreSQL 16 locale `*_test` disponibile, quindi revisione e commit nel solo branch candidato. Nessun push/merge/deploy autorizzato.

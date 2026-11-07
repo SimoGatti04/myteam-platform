@@ -70,7 +70,7 @@ export const AdminPartiteView: React.FC<{
   const [reportMatch, setReportMatch] = useState<MatchDetail | null>(null);
   const [localReportEdits, setLocalReportEdits] = useState<boolean>(() => hasLocalPreviewEdits());
   const initialReportOpenedRef = useRef(false);
-  const [realReportMatch, setRealReportMatch] = useState<{ id: string; opponentName: string } | null>(null);
+  const [realReportMatch, setRealReportMatch] = useState<{ id: string; opponentName: string; seasonId: string | null; historical: boolean } | null>(null);
 
   // Modalità aggiunta avversario rapida da subtab
   const [newOpponentInlineName, setNewOpponentInlineName] = useState<string>('');
@@ -785,7 +785,7 @@ export const AdminPartiteView: React.FC<{
                   <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
                     {!isDemoData && (
                       <button
-                        onClick={() => setRealReportMatch({ id: match.id, opponentName: oppName })}
+                        onClick={() => setRealReportMatch({ id: match.id, opponentName: oppName, seasonId: match.seasonId, historical: match.status === 'completed' })}
                         style={{
                           padding: '6px 10px',
                           borderRadius: '6px',
@@ -1602,7 +1602,8 @@ export const AdminPartiteView: React.FC<{
         <RealMatchReportPanel
           matchId={realReportMatch.id}
           opponentName={realReportMatch.opponentName}
-          seasonId={adminTeam?.currentSeasonId ?? null}
+          seasonId={realReportMatch.seasonId}
+          historical={realReportMatch.historical}
           onClose={() => setRealReportMatch(null)}
           onViewPublic={(matchId) => {
             setRealReportMatch(null);
