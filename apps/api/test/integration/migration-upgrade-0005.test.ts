@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, symlink } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { Pool } from "pg";
+import { applyMigrations } from "../../src/persistence/migrate.js";
+
+const databaseUrl = process.env.TEST_DATABASE_URL;
+if (!databaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
+  throw new Error("TEST_DATABASE_URL is required");
+}
+
+const migrationNames = [
+  "0001-platform-core.sql",
+  "0002-match-results-and-events.sql",
+  "0003-voting-polls.sql",
+  "0004-match-lineups.sql",
+  "0005-competition-standings.sql",
+];
+const retainedTables = [
+  "seasons", "team_profile", "players", "season_roster_memberships", "opponents",
+  "competitions", "matches", "match_schedule_history", "audit_events", "match_results",
+  "match_events", "polls", "poll_candidates", "poll_votes", "poll_winners",
+  "match_lineups", "match_lineup_entries",
+];
+
+async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
+  const result: Record<string, unknown> = {};
+  for (const table of retainedTables) {
+    const rows = await pool.query<{ rows: unknown }>(`
+      SELECT COALESCE(jsonb_agg(row_data ORDER BY row_data::text), '[]'::jsonb) AS rows
+      FROM (SELECT to_jsonb(t) AS row_data FROM ${table} AS t) AS captured
+    `);
+    result[table] = rows.rows[0]?.rows;
+  }
+  return result;
+}
+
+test("migration 0005 upgrades a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
+  const url = new URL(databaseUrl!);
+  assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname), "TEST_DATABASE_URL must use loopback");
+  assert.ok(url.pathname.endsWith("_test"), "TEST_DATABASE_URL database name must end in _test");
+
+  const adminPool = new Pool({ connectionString: databaseUrl });
+  const schema = `upgrade_${randomUUID().replaceAll("-", "")}`;
+  const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}`, max: 1 });
+  const migrationDirectory = await mkdtemp(join(fileURLToPath(new URL(".", import.meta.url)), ".migration-upgrade-"));
+
+  try {
+    await adminPool.query(`CREATE SCHEMA "${schema}"`);
+    const sourceDirectory = fileURLToPath(new URL("../../../../db/migrations/", import.meta.url));
+    for (const name of migrationNames.slice(0, 4)) {
+      await symlink(join(sourceDirectory, name), join(migrationDirectory, name));
+    }
+
+    assert.deepEqual(await applyMigrations(pool, migrationDirectory), migrationNames.slice(0, 4));
+
+    const seasonId = randomUUID();
+    const playerId = randomUUID();
+    const secondPlayerId = randomUUID();
+    const opponentId = randomUUID();
+    const competitionId = randomUUID();
+    const matchId = randomUUID();
+    const pollId = randomUUID();
+    const candidateId = randomUUID();
+    const lineupId1 = randomUUID();
+    const lineupId2 = randomUUID();
+
+    await pool.query(
+      "INSERT INTO seasons(id,label,starts_on,ends_on) VALUES ($1,'2026-27','2026-07-01','2027-06-30')",
+      [seasonId],
+    );
+    await pool.query(
+      "INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES (1,'Existing team',$1,'2026-08-01T12:00:00Z')",
+      [seasonId],
+    );
+    await pool.query("INSERT INTO players(id,display_name) VALUES ($1,'Synthetic Player'),($2,'Synthetic Assist')", [playerId, secondPlayerId]);
+    await pool.query(
+      "INSERT INTO season_roster_memberships(id,player_id,season_id,jersey_number,active_from) VALUES ($1,$2,$3,10,'2026-07-01')",
+      [randomUUID(), playerId, seasonId],
+    );
+    await pool.query("INSERT INTO opponents(id,name) VALUES ($1,'Synthetic Opponent')", [opponentId]);
+    await pool.query(
+      "INSERT INTO competitions(id,name,category,is_official) VALUES ($1,'Synthetic League','league',true)",
+      [competitionId],
+    );
+    await pool.query(
+      "INSERT INTO matches(id,season_id,opponent_id,competition_id,is_official,scheduled_at,status,published_at) VALUES ($1,$2,$3,$4,true,'2026-09-12T15:00:00Z','completed','2026-09-12T17:00:00Z')",
+      [matchId, seasonId, opponentId, competitionId],
+    );
+    await pool.query(
+      "INSERT INTO match_schedule_history(id,match_id,scheduled_at,status,source_kind,actor_subject,reason) VALUES ($1,$2,'2026-09-12T15:00:00Z','completed','admin_entry','synthetic-test','final schedule')",
+      [randomUUID(), matchId],
+    );
+    await pool.query(
+      "INSERT INTO match_results(match_id,team_score,opponent_score,recorded_by) VALUES ($1,2,1,'synthetic-test')",
+      [matchId],
+    );
+    await pool.query(
+      "INSERT INTO match_events(id,match_id,kind,team_side,period,minute,player_id,assist_player_id,client_event_id,recorded_by) VALUES ($1,$2,'goal','team',1,23,$3,$4,'migration-upgrade-goal','synthetic-test')",
+      [randomUUID(), matchId, playerId, secondPlayerId],
+    );
+    await pool.query(
+      "INSERT INTO audit_events(id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes) VALUES ($1,'match',$2,'result_recorded','admin_entry','synthetic-test','fixture', '{\"score\":\"2-1\"}'::jsonb)",
+      [randomUUID(), matchId],
+    );
+    await pool.query(
+      "INSERT INTO polls(id,kind,title,status,vote_mode,match_id,opens_at,closes_at,created_by) VALUES ($1,'potm','Synthetic poll','open','anonymous',$2,'2026-09-12T17:00:00Z','2026-09-19T17:00:00Z','synthetic-test')",
+      [pollId, matchId],
+    );
+    await pool.query("INSERT INTO poll_candidates(id,poll_id,player_id,sort_order) VALUES ($1,$2,$3,0)", [candidateId, pollId, playerId]);
+    await pool.query(
+      "INSERT INTO poll_votes(id,poll_id,candidate_id,voter_key_hash) VALUES ($1,$2,$3,$4)",
+      [randomUUID(), pollId, candidateId, "a".repeat(64)],
+    );
+    await pool.query(
+      "INSERT INTO match_lineups(id,match_id,revision,source_kind,recorded_by,reason) VALUES ($1,$3,1,'admin_entry','synthetic-test','initial'),($2,$3,2,'admin_correction','synthetic-test','correction')",
+      [lineupId1, lineupId2, matchId],
+    );
+    await pool.query(
+      "INSERT INTO match_lineup_entries(lineup_id,match_id,player_id,sort_order) VALUES ($1,$3,$4,0),($2,$3,$5,0)",
+      [lineupId1, lineupId2, matchId, playerId, secondPlayerId],
+    );
+
+    const before = await snapshot(pool);
+    const preUpgradeVisibility = await pool.query(
+      "SELECT (SELECT published_at FROM team_profile WHERE id=1) AS team, (SELECT published_at FROM matches WHERE id=$1) AS match",
+      [matchId],
+    );
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 4);
+
+    const applied = await applyMigrations(pool);
+    assert.deepEqual(applied, [migrationNames[4]]);
+    assert.deepEqual(await snapshot(pool), before);
+    assert.deepEqual(
+      await pool.query(
+        "SELECT (SELECT published_at FROM team_profile WHERE id=1) AS team, (SELECT published_at FROM matches WHERE id=$1) AS match",
+        [matchId],
+      ).then((query) => query.rows),
+      preUpgradeVisibility.rows,
+    );
+
+    for (const table of ["competition_standings", "competition_standing_rows"]) {
+      const exists = await pool.query("SELECT to_regclass($1) IS NOT NULL AS exists", [`${schema}.${table}`]);
+      assert.equal(exists.rows[0]?.exists, true, `${table} must be created by migration 0005`);
+      const rows = await pool.query(`SELECT count(*)::int AS count FROM ${table}`);
+      assert.equal(rows.rows[0]?.count, 0, `${table} must start empty and unpublished`);
+    }
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 5);
+    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migration 0005");
+  } finally {
+    await pool.end();
+    try {
+      await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    } finally {
+      await adminPool.end();
+      await rm(migrationDirectory, { recursive: true, force: true });
+    }
+  }
+});
