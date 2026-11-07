@@ -35,6 +35,7 @@ Nel primo MVP predisporre gestione:
 **Importazione CSV/Excel — APPROVATA (opzione B), non obbligatoria nel primo MVP:** recupero in blocco di giocatori, partite e risultati storici mediante file caricati dall'admin, con mapping colonne, **anteprima e verifica prima della conferma**, individuazione di errori/duplicati e associazione alle identità persistenti. Passaggio nei servizi di dominio ordinari, con provenienza e storico; il file **non è un override prioritario**, non sovrascrive rettifiche attendibili e non pubblica automaticamente dati incompleti. Da introdurre anche **dopo** il primo MVP manuale, senza nuove voci principali (Rosa e Partite → importazioni); implementazione non iniziata.
 
 **Import CSI facoltativo** già per calendario, squadre iscritte e loghi se uno spike reale ne prova fattibilità; mai farne prerequisito del rilascio. Con provider fattibile: controlli sporadici del calendario e aggiornamenti attendibili automatici con audit/admin alert; polling mirato del risultato dopo chiusura con attesa minima, aggiornamenti ufficiosi e stop all'ufficiale.
+Per la strategia HTML approvata, i limiti di accesso e i gate di implementazione vedere [CSI-INTEGRATION.md](CSI-INTEGRATION.md).
 
 ### Specifica colori del primo MVP — APPROVATA
 

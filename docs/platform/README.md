@@ -10,6 +10,7 @@ Questo dossier raccoglie le specifiche di prodotto approvate, trasferite in ques
 - [ADMIN-WEB.md](ADMIN-WEB.md) — navigazione amministrativa definitiva a sei sezioni, Panoramica operativa e sezione Partite unificata.
 - [IOS-INTEGRATION.md](IOS-INTEGRATION.md) — app iOS esistente, stato C3.3 e requisiti offline-first.
 - [BACKEND-DATA.md](BACKEND-DATA.md) — dati condivisi, differenza tra inserimento/override, sincronizzazione e provider.
+- [CSI-INTEGRATION.md](CSI-INTEGRATION.md) — strategia HTML CSI APPROVATA, sincronizzazione event-driven, salvaguardie e gate; non equivale a integrazione implementata.
 - [ACCESS-DEPLOYMENT.md](ACCESS-DEPLOYMENT.md) — Logto, Cloudflare Access, K3s e gestione operativa.
 - [MVP-HANDOFF.md](MVP-HANDOFF.md) — primo MVP, **roadmap approvata a quattro fasi**, modalità operativa multi-agente/parallela, checkpoint visibili, decisioni aperte e handoff.
 

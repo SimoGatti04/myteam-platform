@@ -97,6 +97,8 @@ Sia admin sia provider importano nel **medesimo percorso di aggiornamento** e in
 - **Roadmap:** requisito approvato, ma la funzionalità può seguire il primo MVP manuale; non è una dipendenza obbligatoria né una prova che l'importatore sia implementato.
 
 ## Provider esterni (CSI come primo esempio) — condizionato
+La strategia di acquisizione CSI HTML approvata e i gate operativi sono specificati in [CSI-INTEGRATION.md](CSI-INTEGRATION.md); questo riferimento non dichiara l’integrazione implementata o validata live.
+
 
 **Fattibilità non dimostrata:** verificare prima accessibilità consentita, semplicità, qualità degli ID, riconciliazione, dati ufficiali/ufficiosi, loghi, campi e stabilità. Se non è semplice e affidabile: **nessun importatore**, app e admin coprono tutte le funzioni.
 

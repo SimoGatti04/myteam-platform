@@ -1,5 +1,11 @@
 # Stato — myteam-platform
 
+## CSI — decisione documentata (7 novembre 2026)
+
+- Policy di acquisizione HTML CSI APPROVATA e registrata in [CSI-INTEGRATION.md](platform/CSI-INTEGRATION.md); integrazione CSI in I7 NON IMPLEMENTATA e accesso live NON VALIDATO. Nessuna richiesta live effettuata per questa decisione; autorizzazione del gestore e condizioni di accesso restano da verificare prima di qualsiasi richiesta.
+- **Verifica PostgreSQL 16 riferita dall’utente:** 21/21 PASS sul commit `9cc82d6e2b7ebaeb5c111a122b2ccc7b31ee7fec`, inclusa la migrazione 0004→0005 con schema popolato. Non rieseguita in questo task documentale.
+- Nessun push o deploy eseguito.
+
 ## Candidato locale I7 — Core standings + statistiche Web + distinte admin + remediation QA (6 novembre 2026)
 
 - **Base / isolamento:** branch `integration/i7-candidate`, basata su I7 baseline `67328126a99377a25ac553a63bdcf5a6f0d98caf`, nel Git worktree `.worktrees/i7-candidate`. Nessun push, fetch remoto, merge su `main` o deploy.
