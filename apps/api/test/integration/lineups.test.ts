@@ -155,6 +155,16 @@ test(
       assert.equal(domainCode(createConflict.reason), "lineup_revision_conflict");
       assert.deepEqual((await getMatchLineup(pool, concurrentCreateMatch))?.revision, 1);
 
+      const concurrentAudit = await pool.query<{ operation: string; event_count: string }>(
+        `SELECT ae.operation, count(*)::text AS event_count
+         FROM audit_events ae
+         JOIN match_lineups ml ON ml.id::text = ae.entity_id
+         WHERE ae.entity_type = 'match_lineup' AND ml.match_id = $1
+         GROUP BY ae.operation`,
+        [concurrentCreateMatch],
+      );
+      assert.deepEqual(concurrentAudit.rows, [{ operation: "match_lineup_create", event_count: "1" }]);
+
       const first = await replaceMatchLineup(pool, {
         matchId,
         expectedRevision: 0,
@@ -204,9 +214,11 @@ test(
         changes: { revision: { before: number | null; after: number }; playerIds: { before: string[]; after: string[] } };
       }>(
         `SELECT operation, source_kind, actor_subject, reason, changes
-         FROM audit_events
-         WHERE entity_type = 'match_lineup'
-         ORDER BY recorded_at, id`,
+         FROM audit_events ae
+         JOIN match_lineups ml ON ml.id::text = ae.entity_id
+         WHERE ae.entity_type = 'match_lineup' AND ml.match_id = $1
+         ORDER BY ae.recorded_at, ae.id`,
+        [matchId],
       );
       assert.deepEqual(
         audit.rows.map((row) => row.operation),

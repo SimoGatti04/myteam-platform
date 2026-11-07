@@ -462,7 +462,7 @@ test(
         [postponedMatch, [playerI]],
         [tbdMatch, [playerJ]],
       ] as Array<[string, string[]]>) {
-        const saved = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, { playerIds });
+        const saved = await call("PUT", `/api/v1/admin/matches/${matchId}/lineup`, { expectedRevision: 0, playerIds });
         assert.equal(saved.statusCode, 200, `${matchId}: ${JSON.stringify(saved.json())}`);
       }
 
