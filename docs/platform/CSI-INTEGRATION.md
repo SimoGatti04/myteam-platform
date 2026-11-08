@@ -2,6 +2,17 @@
 
 **Aggiornato:** 7 novembre 2026. **Stato:** architettura APPROVATA; integrazione in I7 NON IMPLEMENTATA e accesso live NON VALIDATO. Nessuna richiesta CSI è stata eseguita per questa decisione. L’approvazione qui registrata riguarda la policy di progetto: non attesta autorizzazioni del gestore, conformità dei termini né accessibilità corrente.
 
+
+## Binding Core/Admin — contratto e limiti (7 novembre 2026)
+
+Il parser HTML recuperato da S9A e il DTO Core sono due contratti distinti; non vanno collegati per somiglianza nominale. Il parser S9A espone `runCsiSync().snapshot` con `sourceId`, `locator.url`, `parserProfile`, `fetchedAt`, `CsiMatch.resultStatus/statusHints` e `standingsStatus`. Il contratto Core richiede `sourceId: "csi"`, `parserVersion`, `sourceReference`, `observedAt`, `seasonId`, `competitionId`, `teams`, `matches` e `standings`.
+
+Prima di implementare un adapter occorrono binding espliciti e testati: `locator.url` può essere la provenienza (`sourceReference`) e `fetchedAt` il tempo di osservazione (`observedAt`), mentre `parserProfile` può essere tradotto in `parserVersion` solo dopo averne fissato la semantica/versione; season e competition richiedono una configurazione/associazione amministrativa esplicita, perché non sono ricavabili dai campi elencati del parser. La conversione di `resultStatus/statusHints` e `standingsStatus` in `official`, `provisional`, `unmarked` o `unknown`, nonché di stato/data/identità di ciascuna gara e squadra, resta da definire a partire dalle definizioni effettive S9A e da fixture verificabili. Non promuovere mai `unmarked`/`unknown` a ufficiale. Nessun adapter o fetch live è incluso in questa slice.
+
+Il binding Core/Admin presente accetta un payload client per la sola preview manuale. `sourceId`, `parserVersion`, `sourceReference`, `observedAt`, ID esterni e stati `official`/`provisional` sono dichiarazioni non verificate: un token con scope generale `platform:admin` non prova provenienza CSI. La preview è sempre `manualReviewOnly: true` e `applicable: false`; `/apply` risponde `409 csi_trusted_adapter_required` senza scrivere identità, squadre, gare, risultati, standings, provenance o audit CSI. Restano utilizzabili gli ingressi manuali Core già esistenti, sotto la loro semantica e audit admin; non sono promossi a fonte CSI. `unmarked`/`unknown` non sono ufficiali.
+
+La preview rifiuta `observedAt` più vecchio di 24 ore o oltre 5 minuti nel futuro (limiti di plausibilità, non frequenza di sincronizzazione) e scade dopo 15 minuti; nessuno scheduler è implementato. In assenza di adapter verificato non esiste un percorso CSI di auto-creazione e quindi non c'è race CSI-vs-manual né attribuzione di `matches.is_official` derivata da `calendarStatus`. Quando un adapter sarà autorizzato, dovrà derivare l'ufficialità di gara dalla competizione/Core, senza usare il livello di verifica del calendario come proxy; match esistenti, conflitti/alias ambigui e override prioritari dovranno essere gestiti in review. Nessuna scrittura alle proiezioni pubbliche e nessuna deduzione di presenze/minuti.
+
 ## Decisione approvata
 
 In produzione, acquisire dati CSI con richieste HTTP dirette, sporadiche e solo quando necessarie, alle pagine HTML Live pubblicamente accessibili; analizzarle con il parser HTML già esistente e passare i risultati ai servizi Core per sincronizzazione automatica controllata. La pipeline e le evidenze di S2–S3C/S3D sono la base da recuperare e completare, non un progetto da rifare da zero.
@@ -29,12 +40,12 @@ Non dedurre presenze, partecipazione o minuti da distinta, convocazione o rosa C
 
 ## Stato e percorso di esecuzione
 
-I7 non contiene un’integrazione CSI completata né una validazione live. Il prossimo percorso, senza modifiche a codice in questa fase documentale, è:
+Il parser S3C è stato recuperato nel candidato S9A; il Core/Admin è presente in questo worktree candidato. I due non sono integrati: il DTO Core non viene riempito per supposizione e nessun fetch CSI live è stato eseguito.
 
-1. Recuperare e verificare la provenienza Git del checkpoint CSI-S3C `e7d259a36013d5c9becfc460a76c2b96fd03e0ac` e dei precedenti S2–S3D; lo snapshot S7 `300ab7633380fe89d77f6a6c0381bbc80fdc8f28` non è disponibile localmente. Preservare worktree e modifiche altrui; non ricostruire da copie manuali.
-2. Solo dopo il gate di accesso: validare in modo completo e limitato le pagine HTML Live correnti e il parser già esistente; registrare esiti e limiti senza aggirare protezioni.
-3. Integrare con Core/Admin: normalizzazione, matching, preview/revisione dei conflitti, apply controllato, audit e sincronizzazione automatica event-driven secondo questa policy.
-4. Superare test PostgreSQL 16, autenticazione/autorizzazione, regressioni, idempotenza e flussi end-to-end; validare in staging con kill switch e osservabilità.
-5. Abilitare in produzione soltanto dopo gate QA e autorizzazione operativa, iniziando dal flag disattivato e mantenendo un arresto immediato. Questa specifica non autorizza deploy o richieste live.
+1. Mantenere separati i candidati S9A parser e Core/Admin finché non sono definiti e verificati i binding descritti sopra; nessun merge dei candidati fa parte di questa slice.
+2. Implementare in una slice successiva un adapter con fixture che leghi fonte, timestamp, parser version/profile, season/competition e identità normalizzate; status `unmarked`/`unknown` deve restare non ufficiale.
+3. Superare test PostgreSQL 16, auth, rollback, idempotenza, revisioni e flussi end-to-end dell’adapter prima di considerare completata l’integrazione. Il candidato Core/Admin corrente ha superato `pnpm check` e la suite PostgreSQL 16 isolata; ciò non certifica l’adapter o l’intero flusso.
+4. Eseguire il gate autorizzativo/accesso prima di qualunque richiesta live. Pianificazione event-driven, scheduler e fetch live sono esclusi dalla slice corrente.
+5. Pubblicazione e deploy restano soggetti ai gate QA e alle autorizzazioni operative; questa specifica non autorizza deploy o richieste live.
 
-Fino al completamento dei gate, la policy resta APPROVATA ma l’integrazione NON IMPLEMENTATA e NON LIVE-VALIDATA.
+La policy è APPROVATA. Il candidato Core/Admin è **IMPLEMENTATO E TESTATO localmente**; l’adapter parser-Core è **NON IMPLEMENTATO**, l’integrazione end-to-end **NON COMPLETATA** e l’accesso live **NON VALIDATO**.

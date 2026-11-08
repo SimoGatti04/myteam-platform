@@ -18,6 +18,7 @@ const migrationNames = [
   "0003-voting-polls.sql",
   "0004-match-lineups.sql",
   "0005-competition-standings.sql",
+  "0006-csi-ingestion.sql",
 ];
 const retainedTables = [
   "seasons", "team_profile", "players", "season_roster_memberships", "opponents",
@@ -29,16 +30,17 @@ const retainedTables = [
 async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
   const result: Record<string, unknown> = {};
   for (const table of retainedTables) {
+    const rowData = table === "match_results" ? "to_jsonb(t) - ARRAY['source_reference','observed_at']::text[]" : "to_jsonb(t)";
     const rows = await pool.query<{ rows: unknown }>(`
       SELECT COALESCE(jsonb_agg(row_data ORDER BY row_data::text), '[]'::jsonb) AS rows
-      FROM (SELECT to_jsonb(t) AS row_data FROM ${table} AS t) AS captured
+      FROM (SELECT ${rowData} AS row_data FROM ${table} AS t) AS captured
     `);
     result[table] = rows.rows[0]?.rows;
   }
   return result;
 }
 
-test("migration 0005 upgrades a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
+test("migrations 0005-0006 upgrade a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
   const url = new URL(databaseUrl!);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname), "TEST_DATABASE_URL must use loopback");
   assert.ok(url.pathname.endsWith("_test"), "TEST_DATABASE_URL database name must end in _test");
@@ -132,7 +134,7 @@ test("migration 0005 upgrades a populated 0001-0004 schema without changing exis
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 4);
 
     const applied = await applyMigrations(pool);
-    assert.deepEqual(applied, [migrationNames[4]]);
+    assert.deepEqual(applied, migrationNames.slice(4));
     assert.deepEqual(await snapshot(pool), before);
     assert.deepEqual(
       await pool.query(
@@ -142,14 +144,14 @@ test("migration 0005 upgrades a populated 0001-0004 schema without changing exis
       preUpgradeVisibility.rows,
     );
 
-    for (const table of ["competition_standings", "competition_standing_rows"]) {
+    for (const table of ["competition_standings", "competition_standing_rows", "csi_import_previews", "csi_import_runs", "csi_external_ids", "csi_field_authority"]) {
       const exists = await pool.query("SELECT to_regclass($1) IS NOT NULL AS exists", [`${schema}.${table}`]);
-      assert.equal(exists.rows[0]?.exists, true, `${table} must be created by migration 0005`);
+      assert.equal(exists.rows[0]?.exists, true, `${table} must be created by migration 0005 or 0006`);
       const rows = await pool.query(`SELECT count(*)::int AS count FROM ${table}`);
-      assert.equal(rows.rows[0]?.count, 0, `${table} must start empty and unpublished`);
+      assert.equal(rows.rows[0]?.count, 0, `${table} must start empty`);
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 5);
-    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migration 0005");
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 6);
+    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migrations 0005 or 0006");
   } finally {
     await pool.end();
     try {

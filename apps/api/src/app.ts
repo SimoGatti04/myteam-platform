@@ -9,6 +9,7 @@ import { checkDatabaseReadiness } from "./persistence/readiness.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
 import { DomainError } from "./platform/errors.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
+import { registerCsiIngestionRoutes } from "./platform/csi-ingestion.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
 import { registerPublicStatsRoutes } from "./platform/stats-routes.js";
 import { registerStandingsRoutes } from "./platform/standings-routes.js";
@@ -17,6 +18,7 @@ export interface AppOptions {
   logger?: boolean;
   pool?: Pool;
   readinessTimeoutMs?: number;
+  csiIngestionEnabled?: boolean;
   verifyAdminToken?: AdminTokenVerifier;
   /**
    * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
@@ -97,6 +99,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
     registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
+    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false);
   }
 
   return app;

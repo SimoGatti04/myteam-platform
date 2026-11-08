@@ -37,6 +37,7 @@ test(
         "0003-voting-polls.sql",
         "0004-match-lineups.sql",
       "0005-competition-standings.sql",
+        "0006-csi-ingestion.sql",
       ]);
       assert.deepEqual(await applyMigrations(scopedPool), []);
 

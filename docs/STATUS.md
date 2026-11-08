@@ -1,5 +1,14 @@
 # Stato — myteam-platform
 
+
+## CSI Core/Admin recovery — S11 remediation QA (7 novembre 2026)
+
+- Verdetto della QA iniziale: **HOLD**. Remediation locale completata sul worktree S10 esistente; modifiche S10 preservate. L'admin snapshot rimane manual-review-only: preview non applicabile e `/apply` bloccato finché manca un adapter server-side verificato. Parser S9A e DTO Core ancora non connessi; adapter NOT IMPLEMENTED, nessun fetch live.
+- La preview applica limiti espliciti di plausibilità a `observedAt` (max 24h passato, max 5m futuro) e scade dopo 15m. Sono limiti della preview, non una cadenza di sincronizzazione. Nessuna auto-creazione CSI resta esposta; i dati manuali continuano a usare i percorsi Core esistenti. L'ufficialità delle gare CSI non deriva dal `calendarStatus` inviato dal client.
+- L'assenza del percorso auto-create CSI elimina la race CSI-vs-manual in questa slice; nessun vincolo globale potenzialmente incompatibile con i dati 0001–0005 è introdotto. La concurrency tra un futuro adapter fidato e `createMatch` resta da implementare/testare prima di riattivare qualsiasi auto-create. Nessuna mutazione di proiezioni pubbliche e nessuna deduzione presenze/minuti.
+- Verifiche S11: `mise exec node@26.5.0 pnpm@10.32.1 -- pnpm check` PASS; `pnpm test:integration` su container PostgreSQL 16 effimero `csi_s11_test` PASS. I test di integrazione dimostrano che preview/claims non applicano scritture; non pretendono di testare un adapter o una race adapter-vs-manual che restano disabilitati. `git diff --check` PASS. Il worktree resta intenzionalmente dirty; nessun staging/commit/push/merge/deploy, né modifica ai metadati Git.
+- Prossimo gate: fissare i binding S9A→Core e l'autorità/identità dell'adapter in una slice separata; aggiungere lock/check condivisi con `createMatch` e test PostgreSQL 16 concorrente prima di consentire scritture da adapter.
+
 ## CSI — decisione documentata (7 novembre 2026)
 
 - Policy di acquisizione HTML CSI APPROVATA e registrata in [CSI-INTEGRATION.md](platform/CSI-INTEGRATION.md); integrazione CSI in I7 NON IMPLEMENTATA e accesso live NON VALIDATO. Nessuna richiesta live effettuata per questa decisione; autorizzazione del gestore e condizioni di accesso restano da verificare prima di qualsiasi richiesta.

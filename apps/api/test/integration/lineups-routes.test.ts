@@ -89,6 +89,7 @@ async function withHarness(
       "0003-voting-polls.sql",
       "0004-match-lineups.sql",
       "0005-competition-standings.sql",
+        "0006-csi-ingestion.sql",
     ]);
     app = createApp({ logger: false, pool, verifyAdminToken: jwks.verifier });
     await app.ready();

@@ -18,7 +18,7 @@ test("GET /health returns the versioned liveness contract", async () => {
 });
 
 test("configuration defaults to loopback and the documented port", () => {
-  assert.deepEqual(loadConfig({}), { host: "127.0.0.1", port: 3000 });
+  assert.deepEqual(loadConfig({}), { host: "127.0.0.1", port: 3000, csiIngestionEnabled: false });
 });
 
 test("configuration rejects invalid ports", () => {

@@ -3,6 +3,7 @@ import { isIP } from "node:net";
 export interface ServerConfig {
   host: string;
   port: number;
+  csiIngestionEnabled: boolean;
 }
 
 export interface LogtoAdminConfig {
@@ -24,7 +25,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("HOST must not be empty");
   }
 
-  return { host, port };
+  return { host, port, csiIngestionEnabled: env.CSI_INGESTION_ENABLED === "true" };
 }
 
 /**

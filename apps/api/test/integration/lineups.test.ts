@@ -42,6 +42,7 @@ async function withPg(run: (context: PgContext) => Promise<void>): Promise<void>
       "0003-voting-polls.sql",
       "0004-match-lineups.sql",
       "0005-competition-standings.sql",
+        "0006-csi-ingestion.sql",
     ]);
     await run({ pool, cleanup: async () => {} });
   } finally {

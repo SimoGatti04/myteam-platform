@@ -15,6 +15,7 @@ const logtoConfig = loadLogtoAdminConfig();
 const verifyAdminToken = logtoConfig ? await createLogtoAdminTokenVerifier(logtoConfig) : undefined;
 const app = createApp({
   pool,
+  csiIngestionEnabled: config.csiIngestionEnabled,
   trustProxy,
   ...(verifyAdminToken ? { verifyAdminToken } : {}),
 });
