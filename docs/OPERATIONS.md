@@ -2,7 +2,7 @@
 
 ## Sviluppo locale
 
-1. Copiare `.env.example` in `.env` e installare con `pnpm install`.
+1. Installare dal lockfile con `pnpm install --frozen-lockfile`; copiare `.env.example` in `.env` e compilare solo valori locali non sensibili.
 2. `pnpm db:up` avvia `postgres:16-alpine`, solo su `127.0.0.1:54329`; il volume persiste anche dopo `pnpm db:down`.
 3. `pnpm db:migrate` applica le migrazioni. L'API non le applica automaticamente.
 4. `pnpm dev` parte con `DATABASE_URL`; `HOST` e `PORT` sono configurabili. `/health` controlla solo la liveness del processo; `/ready` verifica la disponibilità di PostgreSQL (query `SELECT 1` con timeout limitato) e risponde `503` in caso di errore, timeout, pool assente o non inizializzato.

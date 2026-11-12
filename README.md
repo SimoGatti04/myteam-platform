@@ -1,6 +1,6 @@
 # myteam-platform
 
-Piattaforma Web/PWA e backend condiviso per MAPI GROUP. Il repository contiene oggi il frontend Web/PWA (`apps/web`), l'API backend e il primo flusso persistente su PostgreSQL (`apps/api`, `packages/contracts`); **non è l'MVP completo**. L'app iOS e la sua sincronizzazione vivono in un repository separato e non sono incluse qui.
+Piattaforma Web/PWA e backend condiviso per MAPI GROUP. Il repository contiene l'API backend, i contratti condivisi e i servizi di dominio su PostgreSQL (`apps/api`, `packages/contracts`, `packages/stats`, `packages/integrations`); **non è l'MVP completo**. La cartella storica `apps/web` è ancora presente nel contenuto Git e non è un prerequisito per i comandi backend documentati qui. L'app iOS e la sua sincronizzazione vivono in un repository separato e non sono incluse qui.
 
 Stato verificato, gate aperti e candidati non ancora integrati: [docs/STATUS.md](docs/STATUS.md).
 
@@ -9,7 +9,7 @@ Stato verificato, gate aperti e candidati non ancora integrati: [docs/STATUS.md]
 Prerequisiti: Node.js `26.5.0` (versione in `.node-version`), pnpm `10.32.1` e Docker Compose per il PostgreSQL 16 locale.
 
 ```sh
-pnpm install
+pnpm install --frozen-lockfile
 cp .env.example .env
 pnpm db:up
 pnpm db:migrate

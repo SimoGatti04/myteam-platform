@@ -1,10 +1,8 @@
-# Stato — backend MAPI
+# Backend status — 12 November 2026
 
-**Stato:** repository locale separato; nessun rilascio eseguito.
+- This is an independent Git checkout with its own pnpm workspace and lockfile. API, contracts, stats, and integrations are built/tested through root package scripts; historical `apps/web` remains in this repository snapshot but is not needed by the documented backend commands.
+- The standalone commands are documented in `README.md` and `docs/OPERATIONS.md` (`pnpm install --frozen-lockfile`, `pnpm check`, and isolated `pnpm test:integration`).
+- No backend install/build/test was run in this autonomy check; the checkout has no linked `node_modules`. Existing S11 test results are not evidence of a test in this checkout.
+- No push, merge, or deployment was performed.
 
-- `main` contiene l'integrazione locale API/Core/CSI S11. Le sorgenti API CSI e la migrazione provenance 0008 sono state confrontate byte-per-byte con il candidato S11; l'intero checkout backend non è stato ricostruito o testato in questo passaggio.
-- Verifiche precedenti del candidato S11 (non ripetute nel checkout separato): PostgreSQL 16 integration 22/22 e test unit CSI 31/31 PASS. Non equivalgono a una certificazione della build autonoma backend.
-- In questo turno non sono stati eseguiti test o build backend. `main` è locale, 47 commit avanti al tracking locale `origin/main`; nessun push/merge/deploy effettuato.
-- I vecchi report di stato sotto questa intestazione erano snapshot storici e non descrivono più il codice S11.
-
-**Prossimo gate:** verificare/risolvere la build autonoma del backend e controllare gli artefatti di deploy prima di qualsiasi richiesta di rilascio.
+**Next:** provision dependencies from this repository's lockfile, then run the documented checks before claiming standalone build readiness.
