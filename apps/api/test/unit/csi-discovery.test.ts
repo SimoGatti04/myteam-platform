@@ -10,10 +10,20 @@ import { registerCsiIngestionRoutes } from "../../src/platform/csi-ingestion.js"
 
 const indexHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-live/season-index.html", import.meta.url), "utf8");
 const groupHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-live/group-page.html", import.meta.url), "utf8");
-const realFootballIndexHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-real-local/index-calcio-a5-26.html", import.meta.url), "utf8");
-const realVolleyballIndexHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-real-local/index-pallavolo-25.html", import.meta.url), "utf8");
-const realVolleyballGroupHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-real-local/group-pallavolo-25-g4.html", import.meta.url), "utf8");
-const realRootDeniedHtml = await readFile(new URL("../../../../packages/integrations/fixtures/csi-real-local/supplemental-committee-discovery-20261110/root.html", import.meta.url), "utf8");
+// Real CSI captures are private, gitignored QA inputs. Their absence must not
+// prevent synthetic unit tests from running in a clean public checkout.
+async function optionalPrivateCapture(relativePath: string): Promise<string | null> {
+  try {
+    return await readFile(new URL(relativePath, import.meta.url), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+const realFootballIndexHtml = await optionalPrivateCapture("../../../../packages/integrations/fixtures/csi-real-local/index-calcio-a5-26.html");
+const realVolleyballIndexHtml = await optionalPrivateCapture("../../../../packages/integrations/fixtures/csi-real-local/index-pallavolo-25.html");
+const realVolleyballGroupHtml = await optionalPrivateCapture("../../../../packages/integrations/fixtures/csi-real-local/group-pallavolo-25-g4.html");
+const realRootDeniedHtml = await optionalPrivateCapture("../../../../packages/integrations/fixtures/csi-real-local/supplemental-committee-discovery-20261110/root.html");
 const at = "2026-11-09T12:00:00.000Z";
 function documentClient(body: string, onAcquire: (url: string) => void = () => {}, status = 200): DocumentClient {
   return {
@@ -25,21 +35,21 @@ function documentClient(body: string, onAcquire: (url: string) => void = () => {
   };
 }
 
-test("root discovery reports the real public-index denial instead of inferring choices", async () => {
+test("root discovery reports the real public-index denial instead of inferring choices", { skip: realRootDeniedHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
   const requested: string[] = [];
-  const result = await discoverCsiContexts({}, documentClient(realRootDeniedHtml, (url) => requested.push(url), 403));
+  const result = await discoverCsiContexts({}, documentClient(realRootDeniedHtml!, (url) => requested.push(url), 403));
   assert.deepEqual(requested, ["https://live.centrosportivoitaliano.it/"]);
   assert.deepEqual(result.contexts, []);
   assert.equal(result.diagnostics[0]?.code, "discovery_contexts_unavailable");
 });
 
-test("committee discovery expands the captured CSI menu without losing Bergamo, Lecco or Lodi", async () => {
+test("committee discovery expands the captured CSI menu without losing Bergamo, Lecco or Lodi", { skip: realFootballIndexHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
   const requested: string[] = [];
   const publishedSeed = '<a href="/26/Calcio-a-5/Lombardia/Bergamo/C208/?j=opaque">Girone</a>';
   const client: DocumentClient = {
     async acquire(url): Promise<AcquiredDocument> {
       requested.push(url);
-      const body = url === "https://live.centrosportivoitaliano.it/" ? publishedSeed : realFootballIndexHtml;
+      const body = url === "https://live.centrosportivoitaliano.it/" ? publishedSeed : realFootballIndexHtml!;
       return { url, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
     clearCache() {},
@@ -66,8 +76,8 @@ test("committee discovery will not probe a seed absent from the published contex
   assert.equal(result.diagnostics[0]?.code, "discovery_committee_seed_unpublished");
 });
 
-test("committee navigation rejects foreign, wrong-season, wrong-region and unkeyed links", async () => {
-  const html = `${realFootballIndexHtml}<a class="nav-link" href="https://example.com/26/Lombardia/Fake/?j=x">Fake</a><a class="nav-link" href="/25/Lombardia/Old/?j=x">Old</a><a class="nav-link" href="/26/Emilia-Romagna/Wrong/?j=x">Wrong</a><a class="nav-link" href="/26/Lombardia/NoKey/">NoKey</a>`;
+test("committee navigation rejects foreign, wrong-season, wrong-region and unkeyed links", { skip: realFootballIndexHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
+  const html = `${realFootballIndexHtml ?? ""}<a class="nav-link" href="https://example.com/26/Lombardia/Fake/?j=x">Fake</a><a class="nav-link" href="/25/Lombardia/Old/?j=x">Old</a><a class="nav-link" href="/26/Emilia-Romagna/Wrong/?j=x">Wrong</a><a class="nav-link" href="/26/Lombardia/NoKey/">NoKey</a>`;
   const root = '<a href="/26/Calcio-a-5/Lombardia/Bergamo/C208/?j=opaque">Girone</a>';
   const client: DocumentClient = {
     async acquire(url): Promise<AcquiredDocument> {
@@ -81,7 +91,7 @@ test("committee navigation rejects foreign, wrong-season, wrong-region and unkey
   assert.ok(result.committees.some((committee) => committee.value === "Bergamo"));
 });
 
-test("committee discovery route is authenticated and returns only provider navigation", async () => {
+test("committee discovery route is authenticated and returns only provider navigation", { skip: realFootballIndexHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
   const requested: string[] = [];
   const app = Fastify();
   app.setErrorHandler((error, _request, reply) => {
@@ -92,7 +102,7 @@ test("committee discovery route is authenticated and returns only provider navig
   const client: DocumentClient = {
     async acquire(url): Promise<AcquiredDocument> {
       requested.push(url);
-      const body = url === "https://live.centrosportivoitaliano.it/" ? root : realFootballIndexHtml;
+      const body = url === "https://live.centrosportivoitaliano.it/" ? root : realFootballIndexHtml!;
       return { url, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
     clearCache() {},
@@ -114,13 +124,13 @@ test("committee discovery route is authenticated and returns only provider navig
   await app.close();
 });
 
-test("national group discovery uses the published shortened path and preserves opaque group keys", async () => {
+test("national group discovery uses the published shortened path and preserves opaque group keys", { skip: realVolleyballIndexHtml === null || realVolleyballGroupHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
   const requested: string[] = [];
-  const groups = await discoverCsiGroups({ seasonSegment: "25", disciplineSlug: "Pallavolo", regionSlug: "Nazionale", committeeSlug: "Nazionale" }, documentClient(realVolleyballIndexHtml, (url) => requested.push(url)));
+  const groups = await discoverCsiGroups({ seasonSegment: "25", disciplineSlug: "Pallavolo", regionSlug: "Nazionale", committeeSlug: "Nazionale" }, documentClient(realVolleyballIndexHtml!, (url) => requested.push(url)));
   assert.equal(requested[0], "https://live.centrosportivoitaliano.it/25/Pallavolo/Nazionale/");
   assert.ok(groups.groups.some((group) => group.groupUrl.includes("/25/Pallavolo/Nazionale/") && group.groupUrl.includes("?j=")));
   const teamRequests: string[] = [];
-  await discoverCsiTeams({ groupUrl: "https://live.centrosportivoitaliano.it/25/Pallavolo/Nazionale/C35813/?j=NEU9R0REJjRGPWtraw==" }, documentClient(realVolleyballGroupHtml, (url) => teamRequests.push(url)));
+  await discoverCsiTeams({ groupUrl: "https://live.centrosportivoitaliano.it/25/Pallavolo/Nazionale/C35813/?j=NEU9R0REJjRGPWtraw==" }, documentClient(realVolleyballGroupHtml!, (url) => teamRequests.push(url)));
   assert.equal(teamRequests[0], "https://live.centrosportivoitaliano.it/25/Pallavolo/Nazionale/C35813/?j=NEU9R0REJjRGPWtraw==");
 });
 
@@ -130,7 +140,7 @@ test("context discovery rejects unsafe links and reports empty published choices
   assert.equal(result.diagnostics[0]?.code, "discovery_contexts_unavailable");
 });
 
-test("context route is admin-authenticated, accepts only empty input and does not persist", async () => {
+test("context route is admin-authenticated, accepts only empty input and does not persist", { skip: realRootDeniedHtml === null ? "REAL_FIXTURE_UNAVAILABLE" : false }, async () => {
   const app = Fastify();
   app.setErrorHandler((error, _request, reply) => {
     const domain = error instanceof DomainError ? error : undefined;
@@ -139,7 +149,7 @@ test("context route is admin-authenticated, accepts only empty input and does no
   registerCsiIngestionRoutes(app, {} as Pool, async (header) => {
     if (header !== "Bearer ok") throw new DomainError(401, "authentication_required");
     return { subject: "admin-test" };
-  }, true, documentClient(realRootDeniedHtml, () => {}, 403));
+  }, true, documentClient(realRootDeniedHtml!, () => {}, 403));
   const denied = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discovery-contexts", payload: {} });
   assert.equal(denied.statusCode, 401);
   const accepted = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discovery-contexts", headers: { authorization: "Bearer ok" }, payload: {} });
