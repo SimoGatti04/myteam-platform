@@ -5,7 +5,8 @@ import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { createApp } from "../../src/app.js";
 import { createLogtoAdminTokenVerifier } from "../../src/platform/auth.js";
-import { csiMayReplace, csiObservedAtIsPlausible } from "../../src/platform/csi-ingestion.js";
+import { csiObservedAtIsPlausible } from "../../src/platform/csi-ingestion.js";
+import { canReplaceCsiField } from "../../src/platform/csi-reconcile.js";
 import { DomainError } from "../../src/platform/errors.js";
 
 test("CSI timestamps must be fresh and not materially future-dated", () => {
@@ -18,13 +19,14 @@ test("CSI timestamps must be fresh and not materially future-dated", () => {
 });
 
 test("CSI source authority respects override > official > provisional > iOS", () => {
-  assert.equal(csiMayReplace(null, "external_unofficial"), true);
-  assert.equal(csiMayReplace("ios", "external_unofficial"), true);
-  assert.equal(csiMayReplace("external_unofficial", "external_official"), true);
-  assert.equal(csiMayReplace("external_official", "external_unofficial"), false);
-  assert.equal(csiMayReplace("external_official", "external_official", "2026-11-06T00:00:00Z", "2026-11-07T00:00:00Z"), true);
-  assert.equal(csiMayReplace("external_official", "external_official", "2026-11-07T00:00:00Z", "2026-11-06T00:00:00Z"), false);
-  assert.equal(csiMayReplace("admin_correction", "external_official"), false);
+  const incomingAt = "2026-11-07T00:00:00.000Z";
+  assert.equal(canReplaceCsiField({ sourceKind: null, observedAt: null, adminOverride: false }, "external_unofficial", incomingAt), true);
+  assert.equal(canReplaceCsiField({ sourceKind: "ios", observedAt: null, adminOverride: false }, "external_unofficial", incomingAt), true);
+  assert.equal(canReplaceCsiField({ sourceKind: "external_unofficial", observedAt: null, adminOverride: false }, "external_official", incomingAt), true);
+  assert.equal(canReplaceCsiField({ sourceKind: "external_official", observedAt: null, adminOverride: false }, "external_unofficial", incomingAt), false);
+  assert.equal(canReplaceCsiField({ sourceKind: "external_official", observedAt: "2026-11-06T00:00:00.000Z", adminOverride: false }, "external_official", incomingAt), true);
+  assert.equal(canReplaceCsiField({ sourceKind: "external_official", observedAt: "2026-11-07T00:00:00.000Z", adminOverride: false }, "external_official", "2026-11-06T00:00:00.000Z"), false);
+  assert.equal(canReplaceCsiField({ sourceKind: "admin_correction", observedAt: null, adminOverride: true }, "external_official", incomingAt), false);
 });
 
 test("CSI admin routes fail closed and preview requires a real JWT verified against local JWKS", async (t) => {
@@ -39,7 +41,17 @@ test("CSI admin routes fail closed and preview requires a real JWT verified agai
   const issuer = `http://127.0.0.1:${address.port}/oidc`;
   const verifier = await createLogtoAdminTokenVerifier({ issuer, audience: "csi-api", requiredScope: "platform:admin", jwksUrl: `${issuer}/jwks` });
   const token = await new SignJWT({ scope: "platform:admin" }).setProtectedHeader({ alg: "RS256", kid: "csi-test-key" }).setIssuer(issuer).setAudience("csi-api").setSubject("admin:csi-test").setIssuedAt().setExpirationTime("5m").sign(privateKey);
-  const fakePool = { query: async (sql: string) => sql.includes("competition_standings") ? { rows: [], rowCount: 0 } : { rows: [], rowCount: 1 } };
+  const fakePool = {
+    query: async (sql: string) => sql.includes("competition_standings") ? { rows: [], rowCount: 0 } : { rows: [], rowCount: 1 },
+    connect: async () => ({
+      query: async (sql: string) => sql.includes("FROM csi_import_runs")
+        ? { rows: [], rowCount: 0 }
+        : sql.includes("FROM csi_import_previews")
+          ? { rows: [{ provenance: "client_supplied" }], rowCount: 1 }
+          : { rows: [], rowCount: 1 },
+      release: () => undefined,
+    }),
+  };
   const app = createApp({ logger: false, pool: fakePool as never, verifyAdminToken: verifier, csiIngestionEnabled: true });
   try {
     const noAuth = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/preview", payload: { snapshot: {} } });
@@ -54,7 +66,7 @@ test("CSI admin routes fail closed and preview requires a real JWT verified agai
     assert.ok(Date.parse(previewResult.expiresAt) > Date.now());
     const apply = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/apply", headers: { authorization: `Bearer ${token}` }, payload: { previewId: previewResult.previewId, digest: previewResult.digest, idempotencyKey: "not-applicable-test", confirm: true } });
     assert.equal(apply.statusCode, 409);
-    assert.equal(apply.json<{ error: string }>().error, "csi_trusted_adapter_required");
+    assert.equal(apply.json<{ error: string }>().error, "csi_preview_not_server_acquired");
   } finally { await app.close(); }
   const disabled = createApp({ logger: false, pool: fakePool as never, verifyAdminToken: verifier });
   try {

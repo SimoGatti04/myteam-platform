@@ -38,6 +38,8 @@ test(
         "0004-match-lineups.sql",
       "0005-competition-standings.sql",
         "0006-csi-ingestion.sql",
+        "0007-csi-source-bindings.sql",
+        "0008-csi-preview-provenance.sql",
       ]);
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
@@ -461,6 +463,8 @@ test(
       assert.deepEqual(publicMatchDetail.json(), {
         id: match.id,
         seasonId: season.id,
+        opponentId: opponent.id,
+        competitionId: competition.id,
         opponentName: "Away Club",
         competitionName: "League",
         isOfficial: true,

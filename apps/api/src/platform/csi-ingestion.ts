@@ -1,33 +1,27 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
-import { CsiApplyRequestSchema, CsiOverrideRequestSchema, CsiPreviewRequestSchema, type CsiSnapshot } from "@myteam/contracts";
+import { CsiApplyRequestSchema, CsiOverrideRequestSchema, CsiPreviewRequestSchema, type CsiSnapshot, type CsiApplyRequest } from "@myteam/contracts";
+import { CSI_PROFILE_LIVE_V1, CSI_SOURCE_POLICY, createCsiDocumentClient, defaultCsiSourceConfig, mapCsiSnapshotToCore, runCsiSync, validateSourceUrl, type CsiLocator, type DocumentClient } from "@myteam/integrations";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
+import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput } from "./csi-source-bindings.js";
+import { canReplaceCsiField, digest, reconcileTrustedCsiPreview, strongestCsiAuthority } from "./csi-reconcile.js";
+import { discoverCsiCommittees, discoverCsiContexts, discoverCsiGroups, discoverCsiTeams } from "./csi-discovery.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_SNAPSHOT_AGE_MS = 24 * 60 * 60 * 1000;
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const defaultServerDocumentClient = createCsiDocumentClient({
+  limits: { ...defaultCsiSourceConfig().limits, maxBytes: 2 * 1024 * 1024 },
+});
 
 export function csiObservedAtIsPlausible(observedAt: string, now = Date.now()): boolean {
   const timestamp = Date.parse(observedAt);
   return Number.isFinite(timestamp) && timestamp <= now + MAX_FUTURE_SKEW_MS && timestamp >= now - MAX_SNAPSHOT_AGE_MS;
 }
-type Plan = { teams: Array<{ externalId: string; localId: string | null; action: "matched" | "create" | "ambiguous"; reasons: string[] }>; matches: Array<{ externalId: string; localId: string | null; action: "create" | "review"; reasons: string[] }>; standings: { action: "create" | "review" | "skip"; reasons: string[] } };
-const rank = (source: "ios" | "external_unofficial" | "external_official" | "admin_correction") => ({ ios: 1, external_unofficial: 2, external_official: 3, admin_correction: 4 })[source];
-export function csiMayReplace(current: "ios" | "external_unofficial" | "external_official" | "admin_correction" | null, incoming: "external_unofficial" | "external_official", currentObservedAt?: string | null, incomingObservedAt?: string): boolean {
-  if (current === null || rank(incoming) > rank(current)) return true;
-  return rank(incoming) === rank(current) && Boolean(incomingObservedAt && (!currentObservedAt || Date.parse(incomingObservedAt) > Date.parse(currentObservedAt)));
-}
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-function digest(value: unknown): string { return createHash("sha256").update(canonicalJson(value)).digest("hex"); }
+type Plan = { teams: Array<{ externalId: string; localId: string | null; action: "matched" | "create" | "ambiguous" | "skip"; reasons: string[] }>; matches: Array<{ externalId: string; localId: string | null; action: "create" | "update" | "review"; reasons: string[] }>; standings: { action: "create" | "review" | "skip"; reasons: string[] }; partial: boolean; safeMatchCount: number; reviewMatchCount: number; reviewReasons: string[] };
 
 async function buildPlan(client: Pool | PoolClient, snapshot: CsiSnapshot): Promise<Plan> {
   const teams: Plan["teams"] = [];
@@ -44,35 +38,206 @@ async function buildPlan(client: Pool | PoolClient, snapshot: CsiSnapshot): Prom
   for (const match of snapshot.matches) {
     const alias = await client.query<{ local_id: string }>("SELECT local_id FROM csi_external_ids WHERE entity_type='match' AND season_id=$1 AND competition_id=$2 AND external_id=$3", [snapshot.seasonId, snapshot.competitionId, match.externalId]);
     const team = teamMap.get(match.opponentExternalId);
-    if (match.calendarStatus === "unmarked" || match.calendarStatus === "unknown") matches.push({ externalId: match.externalId, localId: null, action: "review", reasons: ["calendar_authority_unknown"] });
-    else if (alias.rows[0]) matches.push({ externalId: match.externalId, localId: alias.rows[0].local_id, action: "review", reasons: ["existing_match_update_requires_field_authority_review"] });
-    else if (!team || team.action === "ambiguous") matches.push({ externalId: match.externalId, localId: null, action: "review", reasons: ["opponent_unresolved"] });
-    else if (!team.localId) matches.push({ externalId: match.externalId, localId: null, action: "create", reasons: ["stable_provider_match_identity_new"] });
-    else {
-      const possibleDuplicate = await client.query("SELECT 1 FROM matches WHERE season_id=$1 AND competition_id=$2 AND opponent_id=$3 AND scheduled_at IS NOT DISTINCT FROM $4 LIMIT 1", [snapshot.seasonId, snapshot.competitionId, team.localId, match.scheduledAt]);
-      if (possibleDuplicate.rowCount) matches.push({ externalId: match.externalId, localId: null, action: "review", reasons: ["possible_existing_match_requires_admin_review"] });
-      else matches.push({ externalId: match.externalId, localId: null, action: "create", reasons: ["stable_provider_match_identity_new"] });
+    if (match.result && (match.result.status === "unknown" || match.result.status === "unmarked")) { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["result_status_review_required"] }); continue; }
+    if (match.calendarStatus === "unknown") { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["calendar_status_unknown"] }); continue; }
+    if (!team || team.action === "ambiguous") { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["opponent_unresolved"] }); continue; }
+    if (alias.rows[0]) {
+      const existing = await client.query<{ id: string; season_id: string; competition_id: string | null; opponent_id: string; scheduled_at: Date | string | null; status: string; published_at: Date | string | null; schedule_source: string | null; schedule_time: Date | string | null; schedule_override: boolean; schedule_history_source: string | null; schedule_history_time: Date | string | null; result_source: string | null; result_time: Date | string | null; result_override: boolean; current_result_source: string | null; current_result_time: Date | string | null }>(
+        `SELECT m.id,m.season_id,m.competition_id,m.opponent_id,m.scheduled_at,m.status,m.published_at,
+          sa.source_kind AS schedule_source,sa.observed_at AS schedule_time,COALESCE(sa.is_admin_override,false) AS schedule_override,
+          sh.source_kind AS schedule_history_source,sh.recorded_at AS schedule_history_time,
+          ra.source_kind AS result_source,ra.observed_at AS result_time,COALESCE(ra.is_admin_override,false) AS result_override,
+          mr.source_kind AS current_result_source,mr.observed_at AS current_result_time
+         FROM matches m LEFT JOIN csi_field_authority sa ON sa.entity_type='match' AND sa.entity_id=m.id::text AND sa.field_name='schedule'
+         LEFT JOIN LATERAL (SELECT source_kind,recorded_at FROM match_schedule_history WHERE match_id=m.id ORDER BY recorded_at DESC,id DESC LIMIT 1) sh ON true
+         LEFT JOIN csi_field_authority ra ON ra.entity_type='match' AND ra.entity_id=m.id::text AND ra.field_name='result'
+         LEFT JOIN match_results mr ON mr.match_id=m.id WHERE m.id=$1`, [alias.rows[0].local_id]);
+      const current = existing.rows[0];
+      if (!current || current.season_id !== snapshot.seasonId || current.competition_id !== snapshot.competitionId || current.opponent_id !== team.localId) {
+        matches.push({ externalId: match.externalId, localId: alias.rows[0].local_id, action: "review", reasons: ["provider_alias_identity_mismatch"] }); continue;
+      }
+      const scheduleKind = match.calendarStatus === "official" ? "external_official" : "external_unofficial";
+      const scheduleAuthority = strongestCsiAuthority(
+        { sourceKind: current.schedule_source, observedAt: current.schedule_time, adminOverride: current.schedule_override },
+        { sourceKind: current.schedule_history_source, observedAt: current.schedule_history_time, adminOverride: false },
+      );
+      const canSchedule = current.published_at === null && current.status !== "completed" && canReplaceCsiField(scheduleAuthority, scheduleKind, snapshot.observedAt);
+      const resultKind = match.result ? (match.result.status === "official" ? "external_official" : match.result.status === "provisional" ? "external_unofficial" : null) : null;
+      const resultAuthority = strongestCsiAuthority(
+        { sourceKind: current.result_source, observedAt: current.result_time, adminOverride: current.result_override },
+        { sourceKind: current.current_result_source, observedAt: current.current_result_time, adminOverride: false },
+      );
+      const canResult = Boolean(current.published_at === null && match.result && resultKind && canReplaceCsiField(resultAuthority, resultKind, snapshot.observedAt));
+      const completionNeedsProtectedSchedule = match.status === "completed" && current.status !== "completed" && !canSchedule;
+      if (current.published_at !== null) matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["published_match_requires_explicit_review"] });
+      else if (completionNeedsProtectedSchedule) matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["completion_status_protected_by_schedule_authority"] });
+      else if (canSchedule || canResult) matches.push({ externalId: match.externalId, localId: current.id, action: "update", reasons: [canSchedule ? "schedule_authority_allows_update" : "schedule_unchanged_or_protected", canResult ? "result_authority_allows_update" : "result_unchanged_or_protected"] });
+      else matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["no_higher_authority_field_to_update"] });
+      continue;
     }
+    if (!team.localId) { matches.push({ externalId: match.externalId, localId: null, action: "create", reasons: ["stable_provider_match_identity_new"] }); continue; }
+    const possibleDuplicate = await client.query("SELECT 1 FROM matches WHERE season_id=$1 AND competition_id=$2 AND opponent_id=$3 AND scheduled_at IS NOT DISTINCT FROM $4 LIMIT 1", [snapshot.seasonId, snapshot.competitionId, team.localId, match.scheduledAt]);
+    if (possibleDuplicate.rowCount) matches.push({ externalId: match.externalId, localId: null, action: "review", reasons: ["possible_existing_match_requires_admin_review"] });
+    else matches.push({ externalId: match.externalId, localId: null, action: "create", reasons: ["stable_provider_match_identity_new", ...(match.calendarStatus === "unmarked" ? ["calendar_unmarked_not_official"] : [])] });
   }
-  const existingStanding = await client.query("SELECT 1 FROM competition_standings WHERE season_id=$1 AND competition_id=$2 LIMIT 1", [snapshot.seasonId, snapshot.competitionId]);
+  const standing = snapshot.standings;
   let standings: Plan["standings"];
-  if (!snapshot.standings || !["official", "provisional"].includes(snapshot.standings.status)) standings = { action: "skip", reasons: ["standing_status_not_publishable_or_unknown"] };
-  else if (existingStanding.rowCount) standings = { action: "review", reasons: ["existing_standing_authority_requires_review"] };
-  else if (snapshot.standings.rows.some((row) => !row.isOurTeam && (!row.opponentExternalId || !teamMap.has(row.opponentExternalId) || teamMap.get(row.opponentExternalId)!.action === "ambiguous"))) standings = { action: "review", reasons: ["standing_team_identity_unresolved"] };
-  else standings = { action: "create", reasons: ["first_snapshot_unpublished"] };
-  return { teams, matches, standings };
+  if (!standing || !["official", "provisional"].includes(standing.status)) standings = { action: "skip", reasons: ["standing_status_not_publishable_or_unknown"] };
+  else {
+    const binding = await client.query<{ expected_standings_rows: number }>("SELECT expected_standings_rows FROM csi_source_bindings WHERE season_id=$1 AND competition_id=$2 AND enabled=true", [snapshot.seasonId, snapshot.competitionId]);
+    const authority = await client.query<{ source_kind: string; observed_at: Date | string | null; is_admin_override: boolean }>("SELECT source_kind,observed_at,is_admin_override FROM csi_field_authority WHERE entity_type='competition_standing' AND entity_id=$1 AND field_name='snapshot'", [`${snapshot.seasonId}:${snapshot.competitionId}`]);
+    const latest = await client.query<{ source_kind: string; observed_at: Date | string }>("SELECT source_kind,observed_at FROM competition_standings WHERE season_id=$1 AND competition_id=$2 ORDER BY revision DESC LIMIT 1", [snapshot.seasonId, snapshot.competitionId]);
+    const standingSource = standing.status === "official" ? "external_official" : "external_unofficial";
+    const currentAuthority = strongestCsiAuthority(
+      { sourceKind: authority.rows[0]?.source_kind ?? null, observedAt: authority.rows[0]?.observed_at ?? null, adminOverride: authority.rows[0]?.is_admin_override ?? false },
+      { sourceKind: latest.rows[0]?.source_kind ?? null, observedAt: latest.rows[0]?.observed_at ?? null, adminOverride: false },
+    );
+    const canUpdateStanding = canReplaceCsiField(currentAuthority, standingSource, snapshot.observedAt);
+    const mappedOpponents = standing.rows.filter((row) => !row.isOurTeam).map((row) => row.opponentExternalId);
+    const validRows = standing.rows.length === binding.rows[0]?.expected_standings_rows && standing.rows.filter((row) => row.isOurTeam).length === 1 &&
+      new Set(mappedOpponents).size === mappedOpponents.length && standing.rows.every((row, index) =>
+        row.wins + row.draws + row.losses === row.played && (index === 0 || row.rank >= standing.rows[index - 1]!.rank) &&
+        (row.isOurTeam ? row.opponentExternalId === null : row.opponentExternalId !== null && teamMap.get(row.opponentExternalId)?.localId != null && teamMap.get(row.opponentExternalId)?.action !== "ambiguous"));
+    standings = currentAuthority.adminOverride ? { action: "review", reasons: ["admin_standing_override_protected"] }
+      : !validRows ? { action: "review", reasons: ["standing_rows_incomplete_or_unmapped"] }
+      : canUpdateStanding ? { action: "create", reasons: ["verified_private_revision"] }
+      : { action: "skip", reasons: ["standing_source_not_newer_or_authoritative"] };
+  }
+  const safeMatches = matches.filter((match) => match.action === "create" || match.action === "update");
+  const requiredTeams = new Set(safeMatches.map((match) => snapshot.matches.find((item) => item.externalId === match.externalId)?.opponentExternalId).filter((id): id is string => Boolean(id)));
+  if (standings.action === "create") for (const row of snapshot.standings?.rows ?? []) if (!row.isOurTeam && row.opponentExternalId) requiredTeams.add(row.opponentExternalId);
+  for (const team of teams) if (!requiredTeams.has(team.externalId) && team.action !== "ambiguous") {
+    team.action = "skip";
+    team.reasons = ["not_required_by_safe_import"];
+  }
+  const reviewedMatches = matches.filter((match) => match.action === "review");
+  const reviewReasons = [...new Set([
+    ...reviewedMatches.flatMap((match) => match.reasons),
+    ...teams.filter((team) => team.action === "ambiguous").flatMap((team) => team.reasons),
+    ...(standings.action === "review" ? standings.reasons : []),
+    ...(snapshot.standings !== null && standings.action === "skip" ? standings.reasons : []),
+  ])];
+  const partial = reviewedMatches.length > 0 || teams.some((team) => team.action === "ambiguous") || (snapshot.standings !== null && standings.action !== "create");
+  return { teams, matches, standings, partial, safeMatchCount: safeMatches.length, reviewMatchCount: reviewedMatches.length, reviewReasons };
 }
 
 async function insertAudit(client: PoolClient, actor: AdminActor, entityType: string, entityId: string, operation: string, sourceKind: string, changes: unknown, reason: string): Promise<void> {
   await client.query("INSERT INTO audit_events(id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)", [randomUUID(), entityType, entityId, operation, sourceKind, actor.subject, reason, JSON.stringify(changes)]);
 }
 
-export function registerCsiIngestionRoutes(app: FastifyInstance, pool: Pool, verifyAdminToken?: AdminTokenVerifier, enabled = false): void {
+export async function createServerCsiPreview(
+  pool: Pool,
+  actor: AdminActor,
+  binding: Awaited<ReturnType<typeof readCsiSourceBinding>>,
+  seasonLabel: string,
+  documentClient: DocumentClient,
+) {
+  const url = validateSourceUrl(binding.canonicalSourceUrl, CSI_SOURCE_POLICY);
+  const locator: CsiLocator = {
+    sourceId: "csi-live", seasonLabel, seasonSegment: binding.seasonSegment,
+    regionSlug: null, committeeSlug: null, disciplineSlug: null,
+    competitionSegment: binding.competitionSegment, groupLabel: null, url: url.toString(),
+  };
+  const config = { ...defaultCsiSourceConfig(), enabled: true, baseUrl: `${url.origin}/` };
+  const acquired = await runCsiSync({ client: documentClient, config, locator, profile: CSI_PROFILE_LIVE_V1 });
+  if (!acquired.assessment.importable) throw new DomainError(502, "csi_source_page_not_importable");
+  const mapped = mapCsiSnapshotToCore(acquired.snapshot, {
+    season: { id: binding.seasonId, seasonSegment: binding.seasonSegment },
+    competition: { id: binding.competitionId, competitionSegment: binding.competitionSegment, groupKey: binding.groupKey, expectedStandingsRows: binding.expectedStandingsRows },
+    ourTeam: binding.ourTeam,
+  });
+  const previewId = randomUUID();
+  const storedSnapshot = mapped.snapshot ?? { kind: "provider_snapshot_review_only", snapshot: acquired.snapshot };
+  const snapshotDigest = digest(storedSnapshot);
+  const plan = mapped.snapshot ? await buildPlan(pool, mapped.snapshot) : null;
+  const review = { mappingStatus: mapped.status, diagnostics: mapped.diagnostics, plan, acquisition: { status: acquired.acquisition.status, bytes: acquired.acquisition.bytes, fetchedAt: acquired.acquisition.fetchedAt, fromCache: acquired.acquisition.fromCache } };
+  const safeOpponentIds = mapped.snapshot && plan
+    ? new Set(mapped.snapshot.matches.filter((match) => plan.matches.some((item) => item.externalId === match.externalId && (item.action === "create" || item.action === "update"))).map((match) => match.opponentExternalId))
+    : new Set<string>();
+  const hasAmbiguousRequiredTeam = Boolean(plan?.teams.some((team) => safeOpponentIds.has(team.externalId) && team.action === "ambiguous"));
+  const applicable = mapped.status === "mapped" && mapped.snapshot !== null && plan !== null && !hasAmbiguousRequiredTeam &&
+    (plan.safeMatchCount > 0 || plan.standings.action === "create");
+  const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS).toISOString();
+  await pool.query("INSERT INTO csi_import_previews(id,snapshot_digest,snapshot,preview,created_by,expires_at,provenance) VALUES($1,$2,$3::jsonb,$4::jsonb,$5,$6,'server_acquired')", [previewId, snapshotDigest, JSON.stringify(storedSnapshot), JSON.stringify(review), actor.subject, expiresAt]);
+  return { previewId, digest: snapshotDigest, expiresAt, manualReviewOnly: !applicable, applicable, partial: plan?.partial ?? false, safeMatchCount: plan?.safeMatchCount ?? 0, reviewMatchCount: plan?.reviewMatchCount ?? 0, reviewReasons: plan?.reviewReasons ?? [], ...review };
+}
+
+export function registerCsiIngestionRoutes(
+  app: FastifyInstance,
+  pool: Pool,
+  verifyAdminToken?: AdminTokenVerifier,
+  enabled = false,
+  documentClient?: DocumentClient,
+): void {
   const admin = async (request: FastifyRequest) => {
     if (!enabled) throw new DomainError(503, "csi_ingestion_disabled");
     if (!verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
     actors.set(request, await verifyAdminToken(request.headers.authorization));
   };
+  const bindingBodySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["seasonSegment", "competitionSegment", "groupKey", "expectedStandingsRows", "ourTeam", "canonicalSourceUrl", "enabled"],
+    properties: {
+      seasonSegment: { type: "string", minLength: 1, maxLength: 160 },
+      competitionSegment: { type: "string", minLength: 1, maxLength: 160 },
+      groupKey: { type: "string", minLength: 1, maxLength: 256 },
+      expectedStandingsRows: { type: "integer", minimum: 2, maximum: 100 },
+      ourTeam: { type: "object", additionalProperties: false, required: ["namespace", "value", "confidence"], properties: {
+        namespace: { type: "string", enum: ["team-slug", "daily-composite", "crest-file"] },
+        value: { type: "string", minLength: 1, maxLength: 160 },
+        confidence: { type: "string", enum: ["observed", "derived"] },
+      } },
+      canonicalSourceUrl: { type: "string", minLength: 1, maxLength: 2048 },
+      enabled: { type: "boolean" },
+    },
+  };
+  const bindingParamsSchema = { type: "object", required: ["seasonId", "competitionId"], properties: {
+    seasonId: { type: "string", format: "uuid" }, competitionId: { type: "string", format: "uuid" },
+  } };
+  app.put<{ Params: { seasonId: string; competitionId: string }; Body: Omit<CsiSourceBindingInput, "seasonId" | "competitionId"> }>(
+    "/api/v1/admin/integrations/csi/bindings/:seasonId/:competitionId",
+    { onRequest: admin, schema: { params: bindingParamsSchema, body: bindingBodySchema } },
+    async (request) => saveCsiSourceBinding(pool, { ...request.body, ...request.params }, actors.get(request)!),
+  );
+  app.get<{ Params: { seasonId: string; competitionId: string } }>(
+    "/api/v1/admin/integrations/csi/bindings/:seasonId/:competitionId",
+    { onRequest: admin, schema: { params: bindingParamsSchema } },
+    async (request) => readAdminCsiSourceBinding(pool, request.params.seasonId, request.params.competitionId),
+  );
+  const discoveryClient = documentClient ?? defaultServerDocumentClient;
+  app.post<{ Body: Record<string, never> }>(
+    "/api/v1/admin/integrations/csi/discovery-contexts",
+    { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, properties: {} } } },
+    async () => discoverCsiContexts({}, discoveryClient),
+  );
+  app.post<{ Body: { seasonSegment: string; disciplineSlug: string; regionSlug: string; seedCommitteeSlug: string } }>(
+    "/api/v1/admin/integrations/csi/discover-committees",
+    { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonSegment", "disciplineSlug", "regionSlug", "seedCommitteeSlug"], properties: { seasonSegment: { type: "string", minLength: 2, maxLength: 4 }, disciplineSlug: { type: "string", minLength: 1, maxLength: 80 }, regionSlug: { type: "string", minLength: 1, maxLength: 80 }, seedCommitteeSlug: { type: "string", minLength: 1, maxLength: 80 } } } } },
+    async (request) => discoverCsiCommittees(request.body, discoveryClient),
+  );
+  app.post<{ Body: { seasonSegment: string; disciplineSlug: string; regionSlug: string; committeeSlug: string } }>(
+    "/api/v1/admin/integrations/csi/discover-groups",
+    { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonSegment", "disciplineSlug", "regionSlug", "committeeSlug"], properties: { seasonSegment: { type: "string", minLength: 2, maxLength: 4 }, disciplineSlug: { type: "string", minLength: 1, maxLength: 80 }, regionSlug: { type: "string", minLength: 1, maxLength: 80 }, committeeSlug: { type: "string", minLength: 1, maxLength: 80 } } } } },
+    async (request) => discoverCsiGroups(request.body, discoveryClient),
+  );
+  app.post<{ Body: { groupUrl: string } }>(
+    "/api/v1/admin/integrations/csi/discover-teams",
+    { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["groupUrl"], properties: { groupUrl: { type: "string", minLength: 1, maxLength: 2048 } } } } },
+    async (request) => discoverCsiTeams(request.body, discoveryClient),
+  );
+  app.post<{ Body: { seasonId: string; competitionId: string } }>(
+    "/api/v1/admin/integrations/csi/sync-preview",
+    { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonId", "competitionId"], properties: { seasonId: { type: "string", format: "uuid" }, competitionId: { type: "string", format: "uuid" } } } } },
+    async (request) => {
+      const binding = await readCsiSourceBinding(pool, request.body.seasonId, request.body.competitionId);
+      const season = await pool.query<{ label: string }>("SELECT label FROM seasons WHERE id=$1", [binding.seasonId]);
+      const seasonLabel = season.rows[0]?.label;
+      if (!seasonLabel) throw new DomainError(404, "season_not_found");
+      return createServerCsiPreview(pool, actors.get(request)!, binding, seasonLabel, documentClient ?? defaultServerDocumentClient);
+    },
+  );
+
   app.post("/api/v1/admin/integrations/csi/preview", { onRequest: admin, schema: { body: CsiPreviewRequestSchema } }, async (request) => {
     const snapshot = (request.body as { snapshot: CsiSnapshot }).snapshot;
     const standingRows = snapshot.standings?.rows ?? [];
@@ -106,10 +271,7 @@ export function registerCsiIngestionRoutes(app: FastifyInstance, pool: Pool, ver
       await client.query("COMMIT"); return { entityType: body.entityType, entityId: body.entityId, field: body.field, protected: true };
     } catch (error) { await client.query("ROLLBACK"); throw error; } finally { client.release(); }
   });
-  app.post("/api/v1/admin/integrations/csi/apply", { onRequest: admin, schema: { body: CsiApplyRequestSchema } }, async () => {
-    // Client-submitted claims (including sourceId, sourceReference, observedAt, external IDs
-    // and status labels) are not evidence of CSI provenance. No verified server-side adapter
-    // exists in this slice, so writes and identity binding remain disabled.
-    throw new DomainError(409, "csi_trusted_adapter_required");
+  app.post<{ Body: CsiApplyRequest }>("/api/v1/admin/integrations/csi/apply", { onRequest: admin, schema: { body: CsiApplyRequestSchema } }, async (request) => {
+    return reconcileTrustedCsiPreview(pool, request.body, actors.get(request)!);
   });
 }

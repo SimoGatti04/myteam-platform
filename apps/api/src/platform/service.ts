@@ -44,6 +44,8 @@ import type {
   AdminTeamDto,
 } from "@myteam/contracts";
 import { DomainError, isPostgresErrorCode } from "./errors.js";
+import { eligiblePollCandidateIds } from "./poll-eligibility.js";
+import { lockMatchIdentityCandidate } from "./match-identity-lock.js";
 import {
   MIN_CANDIDATES_TO_OPEN,
   adminCandidateDto,
@@ -79,8 +81,6 @@ interface TeamRow extends QueryResultRow {
   id: number;
   name: string | null;
   crest_url: string | null;
-  primary_color: string | null;
-  secondary_color: string | null;
   current_season_id: string | null;
   published_at: Date | string | null;
 }
@@ -147,7 +147,11 @@ interface MatchEventRow extends QueryResultRow {
 interface PublicMatchRow extends QueryResultRow {
   id: string;
   season_id: string;
+  opponent_id: string;
+  competition_id: string | null;
   opponent_name: string;
+  opponent_crest_url: string | null;
+  venue: string | null;
   competition_name: string | null;
   is_official: boolean;
   scheduled_at: Date | string | null;
@@ -305,8 +309,6 @@ function adminTeamDto(row: TeamRow): AdminTeamDto {
     id: 1,
     name: row.name,
     crestUrl: row.crest_url,
-    primaryColor: row.primary_color?.trim() ?? null,
-    secondaryColor: row.secondary_color?.trim() ?? null,
     currentSeasonId: row.current_season_id,
     publishedAt: toDateTime(row.published_at),
   };
@@ -327,7 +329,11 @@ function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
   return {
     id: row.id,
     seasonId: row.season_id,
+    opponentId: row.opponent_id,
+    competitionId: row.competition_id,
     opponentName: row.opponent_name,
+    ...(row.opponent_crest_url ? { crestUrl: row.opponent_crest_url } : {}),
+    ...(row.venue ? { venue: row.venue } : {}),
     competitionName: row.competition_name,
     isOfficial: row.is_official,
     scheduledAt: toDateTime(row.scheduled_at),
@@ -524,7 +530,7 @@ export class PlatformService {
 
   async getAdminTeam(): Promise<AdminTeamDto | null> {
     const result = await this.pool.query<TeamRow>(
-      `SELECT id, name, crest_url, primary_color, secondary_color, current_season_id, published_at
+      `SELECT id, name, crest_url, current_season_id, published_at
        FROM team_profile WHERE id = 1`,
     );
     const row = result.rows[0];
@@ -536,7 +542,7 @@ export class PlatformService {
       // Create the singleton row before locking it so concurrent first writes serialize too.
       await client.query("INSERT INTO team_profile (id) VALUES (1) ON CONFLICT (id) DO NOTHING");
       const currentRow = (await client.query<TeamRow>(
-        `SELECT id, name, crest_url, primary_color, secondary_color, current_season_id, published_at
+        `SELECT id, name, crest_url, current_season_id, published_at
          FROM team_profile WHERE id = 1 FOR UPDATE`,
       )).rows[0];
       const base = currentRow
@@ -545,16 +551,12 @@ export class PlatformService {
             id: 1 as const,
             name: null,
             crestUrl: null,
-            primaryColor: null,
-            secondaryColor: null,
             currentSeasonId: null,
             publishedAt: null,
           };
       const next = {
         name: Object.hasOwn(input, "name") ? textOrNull(input.name) : base.name,
         crestUrl: Object.hasOwn(input, "crestUrl") ? validateHttpsUrl(input.crestUrl) : base.crestUrl,
-        primaryColor: Object.hasOwn(input, "primaryColor") ? textOrNull(input.primaryColor)?.toUpperCase() ?? null : base.primaryColor,
-        secondaryColor: Object.hasOwn(input, "secondaryColor") ? textOrNull(input.secondaryColor)?.toUpperCase() ?? null : base.secondaryColor,
         currentSeasonId: Object.hasOwn(input, "currentSeasonId") ? input.currentSeasonId ?? null : base.currentSeasonId,
       };
 
@@ -569,17 +571,15 @@ export class PlatformService {
 
       const result = await client.query<TeamRow>(
         `INSERT INTO team_profile
-          (id, name, crest_url, primary_color, secondary_color, current_season_id)
-         VALUES (1, $1, $2, $3, $4, $5)
+          (id, name, crest_url, current_season_id)
+         VALUES (1, $1, $2, $3)
          ON CONFLICT (id) DO UPDATE SET
           name = EXCLUDED.name,
           crest_url = EXCLUDED.crest_url,
-          primary_color = EXCLUDED.primary_color,
-          secondary_color = EXCLUDED.secondary_color,
           current_season_id = EXCLUDED.current_season_id,
           updated_at = now()
-         RETURNING id, name, crest_url, primary_color, secondary_color, current_season_id, published_at`,
-        [next.name, next.crestUrl, next.primaryColor, next.secondaryColor, next.currentSeasonId],
+         RETURNING id, name, crest_url, current_season_id, published_at`,
+        [next.name, next.crestUrl, next.currentSeasonId],
       );
       const row = result.rows[0];
       if (!row) throw new Error("Team configuration upsert returned no row");
@@ -587,8 +587,6 @@ export class PlatformService {
         {
           name: base.name,
           crestUrl: base.crestUrl,
-          primaryColor: base.primaryColor,
-          secondaryColor: base.secondaryColor,
           currentSeasonId: base.currentSeasonId,
         },
         next,
@@ -601,7 +599,7 @@ export class PlatformService {
   async publishTeam(actor: AdminActor): Promise<AdminTeamDto> {
     return inTransaction(this.pool, async (client) => {
       const current = (await client.query<TeamRow>(
-        `SELECT id, name, crest_url, primary_color, secondary_color, current_season_id, published_at
+        `SELECT id, name, crest_url, current_season_id, published_at
          FROM team_profile WHERE id = 1 FOR UPDATE`,
       )).rows[0];
       if (!current) throw new DomainError(404, "team_not_configured");
@@ -614,7 +612,7 @@ export class PlatformService {
       const result = await client.query<TeamRow>(
         `UPDATE team_profile SET published_at = now(), updated_at = now()
          WHERE id = 1
-         RETURNING id, name, crest_url, primary_color, secondary_color, current_season_id, published_at`,
+         RETURNING id, name, crest_url, current_season_id, published_at`,
       );
       const row = result.rows[0];
       if (!row) throw new Error("Team publication returned no row");
@@ -816,6 +814,12 @@ export class PlatformService {
         const competition = await client.query("SELECT 1 FROM competitions WHERE id = $1", [input.competitionId]);
         if (competition.rowCount === 0) throw new DomainError(404, "competition_not_found");
       }
+      await lockMatchIdentityCandidate(client, {
+        seasonId: input.seasonId,
+        competitionId: input.competitionId ?? null,
+        opponentId: input.opponentId,
+        scheduledAt,
+      });
 
       const result = await client.query<MatchRow>(
         `INSERT INTO matches
@@ -1127,7 +1131,7 @@ export class PlatformService {
 
   async getPublicTeam(): Promise<PublicTeamDto> {
     const result = await this.pool.query<TeamRow & { season_label: string | null; season_starts_on: string | null; season_ends_on: string | null }>(
-      `SELECT t.id, t.name, t.crest_url, t.primary_color, t.secondary_color,
+      `SELECT t.id, t.name, t.crest_url,
               t.current_season_id, t.published_at,
               s.label AS season_label, s.starts_on::text AS season_starts_on, s.ends_on::text AS season_ends_on
        FROM team_profile t
@@ -1139,8 +1143,6 @@ export class PlatformService {
     return {
       name: row.name,
       crestUrl: row.crest_url,
-      primaryColor: row.primary_color?.trim() ?? null,
-      secondaryColor: row.secondary_color?.trim() ?? null,
       currentSeason: row.current_season_id && row.season_label && row.season_starts_on && row.season_ends_on
         ? { id: row.current_season_id, label: row.season_label, startsOn: row.season_starts_on, endsOn: row.season_ends_on }
         : null,
@@ -1183,7 +1185,7 @@ export class PlatformService {
     if (publishedTeam.rowCount === 0) throw new DomainError(404, "public_team_not_found");
 
     const result = await this.pool.query<PublicMatchRow>(
-      `SELECT m.id, m.season_id, o.name AS opponent_name, c.name AS competition_name,
+      `SELECT m.id, m.season_id, m.opponent_id, m.competition_id, o.name AS opponent_name, o.crest_url AS opponent_crest_url, m.venue, c.name AS competition_name,
               m.is_official, m.scheduled_at, m.status
        FROM matches m
        JOIN opponents o ON o.id = m.opponent_id
@@ -1234,7 +1236,7 @@ export class PlatformService {
     const publishedTeam = await this.pool.query("SELECT 1 FROM team_profile WHERE id = 1 AND published_at IS NOT NULL");
     if (publishedTeam.rowCount === 0) throw new DomainError(404, "public_team_not_found");
     const result = await this.pool.query<PublicMatchRow>(
-      `SELECT m.id, m.season_id, o.name AS opponent_name, c.name AS competition_name,
+      `SELECT m.id, m.season_id, m.opponent_id, m.competition_id, o.name AS opponent_name, o.crest_url AS opponent_crest_url, m.venue, c.name AS competition_name,
               m.is_official, m.scheduled_at, m.status
        FROM matches m
        JOIN opponents o ON o.id = m.opponent_id
@@ -1397,6 +1399,38 @@ export class PlatformService {
     return this.readAdminPoll(this.pool, pollId);
   }
 
+  async listEligiblePollCandidates(
+    pollId: string,
+  ): Promise<{ pollId: string; candidates: { playerId: string; displayName: string }[] }> {
+    return inTransaction(this.pool, async (client) => {
+      const poll = (
+        await client.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
+      ).rows[0];
+      if (!poll) throw new DomainError(404, "poll_not_found");
+
+      let candidates: { playerId: string; displayName: string }[];
+      if (poll.kind === "generic") {
+        const players = await client.query<{ id: string; display_name: string }>(
+          `SELECT id, display_name FROM players ORDER BY lower(display_name), display_name, id`,
+        );
+        candidates = players.rows.map((player) => ({ playerId: player.id, displayName: player.display_name }));
+      } else {
+        const eligibleIds = await eligiblePollCandidateIds(client, poll);
+        if (eligibleIds.size === 0) candidates = [];
+        else {
+          const players = await client.query<{ id: string; display_name: string }>(
+            `SELECT id, display_name FROM players
+             WHERE id = ANY($1::uuid[])
+             ORDER BY lower(display_name), display_name, id`,
+            [[...eligibleIds]],
+          );
+          candidates = players.rows.map((player) => ({ playerId: player.id, displayName: player.display_name }));
+        }
+      }
+      return { pollId, candidates };
+    });
+  }
+
   async replacePollCandidates(
     pollId: string,
     playerIds: readonly string[],
@@ -1406,16 +1440,17 @@ export class PlatformService {
     return inTransaction(this.pool, async (client) => {
       const poll = await this.lockPoll(client, pollId);
       if (poll.status !== "draft") throw new DomainError(409, "poll_candidates_frozen");
-      // POTM and Player of the Month candidates must come from match lineups.
-      // Lineups are not modelled yet, so eligibility fails closed here instead
-      // of accepting invented candidates.
-      if (poll.kind !== "generic") throw new DomainError(409, "poll_eligibility_unavailable");
-
       const found = await client.query<{ id: string }>(
         "SELECT id FROM players WHERE id = ANY($1::uuid[])",
         [ids],
       );
       if (found.rowCount !== ids.length) throw new DomainError(404, "poll_candidate_player_not_found");
+      if (poll.kind !== "generic") {
+        const eligible = await eligiblePollCandidateIds(client, poll);
+        if (ids.some((id) => !eligible.has(id))) {
+          throw new DomainError(409, "poll_candidate_not_eligible");
+        }
+      }
 
       await client.query("DELETE FROM poll_candidates WHERE poll_id = $1", [pollId]);
       for (let index = 0; index < ids.length; index += 1) {

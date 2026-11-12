@@ -106,6 +106,49 @@ export interface CsiTeamRef {
   identifiers?: readonly CsiTeamIdentifier[];
 }
 
+/** Team as published on a dedicated match-detail page. */
+export interface CsiDetailTeamRef {
+  /** CSI team code from the team link path (e.g. `S0366`), when published. */
+  csiTeamId: string | null;
+  name: string | null;
+  /** Crest URL exactly as published (absolute HTTPS), never a derived identity. */
+  logoUrl: string | null;
+}
+
+/**
+ * Typed facts from a dedicated match-detail page. Only fields the page really
+ * publishes are filled; anything absent stays null with a diagnostic. The status
+ * is never promoted to `official` here: CSI publishes no per-match homologation
+ * label, so a scored match is reported as `unmarked`.
+ */
+export interface CsiMatchDetail {
+  /** Canonical URL the facts were read from. */
+  sourceReference: string;
+  /** Match code exactly as printed on the page (without the URL `P` prefix). */
+  publishedMatchCode: string | null;
+  /** CSI match id, only when the page code and the URL segment agree. */
+  csiMatchId: string | null;
+  home: CsiDetailTeamRef;
+  away: CsiDetailTeamRef;
+  score: CsiScore | null;
+  kickoff: CsiKickoff | null;
+  /** Venue exactly as published next to the venue label. */
+  venue: string | null;
+  resultStatus: CsiResultStatus;
+  statusHints: string[];
+  diagnostics: Diagnostic[];
+}
+
+/** Typed identity facts from a dedicated team-detail page. */
+export interface CsiTeamDetail {
+  sourceReference: string;
+  csiTeamId: string | null;
+  name: string | null;
+  /** Cover image published by the page; not asserted to be a crest. */
+  coverImageUrl: string | null;
+  diagnostics: Diagnostic[];
+}
+
 export interface CsiKickoff {
   /** `YYYY-MM-DD` as published. */
   date: string;

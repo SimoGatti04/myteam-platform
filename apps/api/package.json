@@ -16,7 +16,8 @@
     "@myteam/stats": "workspace:*",
     "fastify": "^5.12.8",
     "jose": "^6.2.15",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "@myteam/integrations": "workspace:*"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"

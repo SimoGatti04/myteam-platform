@@ -19,6 +19,8 @@ const migrationNames = [
   "0004-match-lineups.sql",
   "0005-competition-standings.sql",
   "0006-csi-ingestion.sql",
+  "0007-csi-source-bindings.sql",
+  "0008-csi-preview-provenance.sql",
 ];
 const retainedTables = [
   "seasons", "team_profile", "players", "season_roster_memberships", "opponents",
@@ -40,7 +42,7 @@ async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
   return result;
 }
 
-test("migrations 0005-0006 upgrade a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
+test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
   const url = new URL(databaseUrl!);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname), "TEST_DATABASE_URL must use loopback");
   assert.ok(url.pathname.endsWith("_test"), "TEST_DATABASE_URL database name must end in _test");
@@ -150,8 +152,8 @@ test("migrations 0005-0006 upgrade a populated 0001-0004 schema without changing
       const rows = await pool.query(`SELECT count(*)::int AS count FROM ${table}`);
       assert.equal(rows.rows[0]?.count, 0, `${table} must start empty`);
     }
-    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, 6);
-    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migrations 0005 or 0006");
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, migrationNames.length);
+    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migrations 0005-0008");
   } finally {
     await pool.end();
     try {

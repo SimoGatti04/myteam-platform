@@ -344,6 +344,20 @@ function parseStandings(
     const name = teamCell === null ? "" : textContent(teamCell).trim();
     if (name.length === 0) return;
     const csiTeamId = teamCell === null ? null : readTeamId(teamCell, profile.standings.teamIdAttribute, profile.patterns.teamId);
+    const logoElement =
+      teamCell === null || profile.standings.logoSelector === null || profile.standings.logoSelector === undefined
+        ? null
+        : selectOne(teamCell, profile.standings.logoSelector);
+    const logoRaw = logoElement === null ? null : getAttribute(logoElement, profile.standings.logoAttribute ?? "src");
+    const logoUrl = resolveLogo(logoRaw, context.baseUrl);
+    if (logoRaw !== null && logoUrl === null) {
+      diagnostics.push(
+        diagnostic("team_logo_ignored", "info", "Standings crest URL is not an absolute HTTPS URL and was ignored", {
+          path: `standings[${index}].team.logo`,
+          value: logoRaw,
+        }),
+      );
+    }
     const cells = byLabel === null ? [] : selectAll(row, "td");
     const numeric = (key: keyof CsiColumnLabels, selector: string): number | null => {
       if (byLabel === null) return parseInteger(readText(row, selector));
@@ -357,7 +371,7 @@ function parseStandings(
       team: {
         csiTeamId,
         name,
-        logoUrl: null,
+        logoUrl,
         // The standings row is a different element from the roster row, so the
         // identifier read here is *derived*: usable for deduplication, still
         // subject to the same conservative matching rules.

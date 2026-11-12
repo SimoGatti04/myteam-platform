@@ -5,6 +5,7 @@ import {
   ReadyUnavailableResponseSchema,
 } from "@myteam/contracts";
 import type { Pool } from "pg";
+import type { DocumentClient } from "@myteam/integrations";
 import { checkDatabaseReadiness } from "./persistence/readiness.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
 import { DomainError } from "./platform/errors.js";
@@ -19,6 +20,8 @@ export interface AppOptions {
   pool?: Pool;
   readinessTimeoutMs?: number;
   csiIngestionEnabled?: boolean;
+  /** Server-side acquisition dependency; never supplied by an HTTP request. */
+  csiDocumentClient?: DocumentClient;
   verifyAdminToken?: AdminTokenVerifier;
   /**
    * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
@@ -99,7 +102,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
     registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
-    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false);
+    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient);
   }
 
   return app;

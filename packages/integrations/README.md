@@ -1,117 +1,42 @@
-# Integrations workspace
+# Provider integrations — stato del candidato S11
 
-Provider adapters for `myteam-platform`. Adapters submit source-attributed inputs through Core domain services; they never write public projections directly.
+**CURRENT (candidato `integration/csi-s11-integration-candidate`, 9 novembre 2026).** Questo pacchetto `@myteam/integrations` è **parte del workspace pnpm** e viene compilato con Web/API. Il vecchio README S9B che dichiarava il pacchetto non collegato è stato conservato integralmente come [documento storico](../../docs/history/INTEGRATIONS-S9B-PROTOTYPE-README.md); **non utilizzarlo come istruzione corrente**.
 
-## CSI prototype (research, not wired)
+## Responsabilità e confine di fiducia
 
-`src/` contains a self-contained, dependency-free prototype of the CSI
-acquisition pipeline:
+`src/index.ts` esporta i contratti e i componenti CSI provider, tra cui `runCsiSync()`, `mapCsiSnapshotToCore()`, `CSI_PROFILE_LIVE_V1`, `validateSourceUrl()`, `createDocumentClient()`, parser HTML, discovery e helper di binding. Il pacchetto **acquisisce/interpreta dati** e restituisce snapshot attribuiti alla fonte; **non scrive direttamente nel database né pubblica dati**.
 
-- `security/`, `acquire/` — URL allowlist, DNS/private-IP guard, timeouts, size
-  caps, redirect re-validation, retry/backoff, rate limiting, single-flight,
-  in-memory cache.
-- `html/` — tolerant tokenizer, tree builder and CSS-subset selector engine.
-- `csi/` — declarative extraction profiles, parser (table rows and calendar
-  cards), discovery, snapshot digest, diff, team matching, import plan,
-  pipeline orchestration, **source selection** (`selection.ts`), **degradation
-  states** (`degradation.ts`).
-- `contracts/admin-csi.ts` — proposed admin API shapes (documentation only).
-- `sql/proposed-csi-s2.sql` — proposed migration, **not applied**.
-- `scripts/csi-live-probe.ts` — one-shot, audited acquisition used as evidence.
+Il consumer attuale è in `apps/api/src/platform/`:
+- `csi-discovery.ts`: API di discovery gironi/squadre con verifica identità e collisioni;
+- `csi-source-bindings.ts`: binding persistente e convalida dell'URL canonico opaco `?j=`/chiave gruppo;
+- `csi-ingestion.ts`: acquisizione protetta lato server e preview `server_acquired`;
+- `csi-reconcile.ts`: applicazione su transazione e audit, con idempotenza, precedenza override admin, valori ufficiali/provvisori non inventati e nessuna autopubblicazione delle classifiche.
 
-It is intentionally **not** part of the pnpm workspace yet: `pnpm-workspace.yaml`
-is Core-owned. Run it directly:
+Le route admin/il binding e il percorso `/apply` esistono nel **candidato**: non sono più soltanto proposte. Ciò non certifica un flusso E2E su CSI Live MAPI. La preview client-submitted resta non applicabile; il percorso trusted richiede server acquisition e tutti i controlli del dominio.
+
+## Test e build
+
+Dalla root del candidato, con toolchain e dipendenze installate:
 
 ```sh
-node --import tsx --test packages/integrations/test/*.test.ts
-node_modules/.bin/tsc -p packages/integrations/tsconfig.test.json
+pnpm --filter @myteam/integrations build
+pnpm --filter @myteam/integrations typecheck
+pnpm --filter @myteam/integrations test
 ```
 
-## S9B output contract (schema v1)
+Test mirati su parser, discovery, mapping, policy e identità sono presenti in `test/`. Le prove d'integrazione con PostgreSQL isolato sono in `apps/api/test/integration/csi-ingestion.test.ts`. **Non sostituire un test effettivo del flusso completo con esiti statici o fixture**.
 
-`src/index.ts` is the supported source barrel. `runCsiSync()` returns
-`RunCsiSyncOutput`; the stable provider payload for S9B is
-`RunCsiSyncOutput.snapshot` (`CsiSnapshot`, `schemaVersion: 1`), with
-`CsiMatch`, `CsiStandingRow`, `CsiResultStatus` and
-`CsiStandingsStatus` exported from the same barrel. Do not couple S9B to the
-parser DOM or proposed admin routes.
+## Acquisizione CSI Live: evidenze e limiti
 
-- Source attribution: `snapshot.sourceId`, `snapshot.locator.url`, and
-  `snapshot.parserProfile` identify the source, selected page, and parser.
-- Observation time: `snapshot.fetchedAt` is the UTC acquisition timestamp;
-  map it to S9B `observedAt` when applying the snapshot. It is snapshot-level,
-  not an independently observed timestamp for each field.
-- Status: each match carries `resultStatus` and `statusHints`; the table carries
-  `standingsStatus`. `official` is only for an explicit source assertion;
-  `provisional`, `unmarked`, and `unknown` remain distinct and are not
-  publishable by themselves. Preserve these values and their source attribution
-  in the S9B domain call.
-- `runCsiSync()` produces a reviewable snapshot and import intents; it does
-  not persist data, call Core, or publish projections. S9B owns the mapping into
-  Core domain services and must retain its own audit/override rules.
+La decisione corrente dell'owner approva l'acquisizione ordinaria delle pagine HTML pubbliche CSI Live mantenendo policy HTTPS/host/redirect, timeout, dimensioni, rate limit e rispetto di blocchi espliciti. Il parametro `j` dei link del girone è opaco; un gruppo si riconosce dall'URL canonico completo, non dal solo segmento categoria.
 
-The root `pnpm-workspace.yaml` intentionally does not include Integrations, so
-the package name is not yet a resolvable workspace dependency. S9B should use
-this barrel only after the Core-owned workspace/API wiring is coordinated; do
-not import internal parser files.
+La prova Provider del 9 novembre 2026 ha ottenuto HTTP 200 con `impit` sull'**indice 2026/27** e HTTP 200 sia con `fetch` sia con `impit` su **un altro girone reale**, non identificato come MAPI. Un precedente URL del girone MAPI aveva dato 403; **non è documentata una prova successiva `impit`→200 sullo stesso URL completo MAPI**. Non dedurre che `impit` sia inutile per ogni URL né che risolva MAPI senza quella comparazione. `impit` non è una dipendenza installata nel prodotto a questo checkpoint.
 
-## Extraction profiles
+**NON IMPLEMENTATO/VALIDATO:** scheduler di sincronizzazione event-driven, pipeline live completa sul gruppo MAPI, collaudo E2E admin/PG16/Logto per la nuova integrazione. Il codice non va descritto come runtime produzione.
 
-| Profile | Calibrated on | Use |
-|---|---|---|
-| `CSI_PROFILE_V0` | synthetic fixtures (provisional contract) | legacy fixtures and their tests |
-| `CSI_PROFILE_LIVE_V1` | real public CSI Live group pages | real pages |
+## Fonti di riferimento
 
-`CSI_PROFILE_LIVE_V1` reads one self-describing group page: committee, season,
-competition tree, standings and the whole calendar, all server-rendered. It
-never fetches crests and never reads player data.
-
-Result status follows the source strictly:
-
-| Status | When |
-|---|---|
-| `scheduled` | no score, kickoff not in the past |
-| `provisional` | score marked with the source's provisional class (red) |
-| `unmarked` | score with **no** marker — not `official`, not `provisional` |
-| `official` | only when the source explicitly asserts homologation |
-| `postponed` / `cancelled` | explicit source wording |
-| `unknown` | no score and no future kickoff |
-
-Nothing is promoted to `official` implicitly. The operator's FAQ documents the
-convention "rosso se ufficioso, nero se omologato"; that reading is available as
-`trustColourConventionForUnmarked`, **off by default**, because it is a
-documented intent, not a per-match assertion. See
-`docs/spikes/csi-s3c-integration-preparation.md`.
-
-## Source selection and import
-
-- A group is identified by the opaque `?j=` token, not by the `C…` segment:
-  eleven groups share `/C203/`. `csiGroupKey()` hashes the canonical URL, so keys
-  and logs never carry the token.
-- Team identifiers live in separate namespaces (`team-slug`, `daily-composite`,
-  `crest-file`) and are never translated. `S0276` and `S276` are the same club
-  and are canonicalised; nothing else is.
-- Import is two-step by construction: `buildImportPlan()` describes,
-  `confirmImportPlan()` applies only with the matching `previewToken` and an
-  explicit `confirmed: true`. Provenance travels with the intents.
-- `assessParsedContent()` reports `ok` / `partial` / `html-drift`; a drifted page
-  is **not** importable, so an empty plan is never mistaken for "nothing changed".
-
-## Live acquisition
-
-Ordinary HTTP `GET` only, one request per configured competition, through the
-guarded client, on explicit action. No scheduler, no background polling, no
-browser automation, no challenge bypass.
-
-```sh
-node --import tsx packages/integrations/scripts/csi-live-probe.ts "<group-url>" --robots
-```
-
-`robots.txt` was readable on 2026-11-01 (`Allow: /` for `*`, with `/ajx` and
-`/pdf` excluded for a third-party crawler). That is **not** a licence to reuse
-CSI content: no authorisation and no data-licence have been obtained, so
-nothing scraped is published automatically.
-
-Reports: `docs/spikes/csi-s2-scraper.md`, `docs/spikes/csi-s3b-live-parser.md`,
-`docs/spikes/csi-s3d-api-discovery.md`, `docs/spikes/csi-s3d-b-browser-verification.md`,
-`docs/spikes/csi-s3c-integration-preparation.md`.
+- [Contratto e decisioni CSI correnti](../../docs/platform/CSI-INTEGRATION.md)
+- [Stato/checkpoint del progetto](../../docs/STATUS.md) — le voci storiche sono datate, non un insieme di gate correnti
+- [Specifiche sicurezza e rilascio](../../docs/SECURITY-AND-RELEASE-SCOPE.md)
+- [Vecchia specifica S9B e dettagli dei profili](../../docs/history/INTEGRATIONS-S9B-PROTOTYPE-README.md) — **solo storia/contratto originario**

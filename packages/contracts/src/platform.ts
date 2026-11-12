@@ -4,7 +4,6 @@ const UuidSchema = Type.String({ format: "uuid" });
 const DateSchema = Type.String({ format: "date" });
 const DateTimeSchema = Type.String({ format: "date-time" });
 const NullableString = Type.Union([Type.String(), Type.Null()]);
-const ColorSchema = Type.String({ pattern: "^#[0-9A-Fa-f]{6}$" });
 
 export const MatchStatusSchema = Type.Union([
   Type.Literal("scheduled"),
@@ -47,8 +46,6 @@ export const TeamConfigurationRequestSchema = Type.Object(
   {
     name: Type.Optional(Type.Union([Type.String({ maxLength: 120 }), Type.Null()])),
     crestUrl: Type.Optional(Type.Union([Type.String({ maxLength: 2048 }), Type.Null()])),
-    primaryColor: Type.Optional(Type.Union([ColorSchema, Type.Null()])),
-    secondaryColor: Type.Optional(Type.Union([ColorSchema, Type.Null()])),
     currentSeasonId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
   },
   { additionalProperties: false, minProperties: 1 },
@@ -59,8 +56,6 @@ export const AdminTeamSchema = Type.Object(
     id: Type.Literal(1),
     name: NullableString,
     crestUrl: NullableString,
-    primaryColor: NullableString,
-    secondaryColor: NullableString,
     currentSeasonId: Type.Union([UuidSchema, Type.Null()]),
     publishedAt: Type.Union([DateTimeSchema, Type.Null()]),
   },
@@ -71,8 +66,6 @@ export const PublicTeamSchema = Type.Object(
   {
     name: Type.String({ minLength: 1 }),
     crestUrl: Type.String({ minLength: 1 }),
-    primaryColor: NullableString,
-    secondaryColor: NullableString,
     currentSeason: Type.Union([SeasonSchema, Type.Null()]),
   },
   { additionalProperties: false },
@@ -224,7 +217,11 @@ export const PublicMatchSchema = Type.Object(
   {
     id: UuidSchema,
     seasonId: UuidSchema,
+    opponentId: UuidSchema,
+    competitionId: Type.Union([UuidSchema, Type.Null()]),
     opponentName: Type.String(),
+    crestUrl: Type.Optional(NullableString),
+    venue: Type.Optional(NullableString),
     competitionName: NullableString,
     isOfficial: Type.Boolean(),
     scheduledAt: Type.Union([DateTimeSchema, Type.Null()]),

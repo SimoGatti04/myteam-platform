@@ -38,6 +38,8 @@ test(
         "0004-match-lineups.sql",
       "0005-competition-standings.sql",
         "0006-csi-ingestion.sql",
+        "0007-csi-source-bindings.sql",
+        "0008-csi-preview-provenance.sql",
       ]);
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
@@ -95,8 +97,6 @@ test(
       const teamResponse = await call("PUT", "/api/v1/admin/team", {
         name: "MyTeam C2",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       assert.equal(teamResponse.statusCode, 200, teamResponse.payload);

@@ -100,6 +100,17 @@ test("follows same-host redirects only", async () => {
   await assert.rejects(client(loop, { limits: { maxRedirects: 1 } }).instance.acquire(BASE), rejectsWith("too_many_redirects"));
 });
 
+test("rejects localhost and private-IP redirect targets before issuing the next request", async () => {
+  for (const location of ["https://localhost/admin", "https://127.0.0.1/metadata"]) {
+    const fetchImpl = recordingFetch(() => fakeResponse({ status: 302, headers: { location } }));
+    await assert.rejects(client(fetchImpl).instance.acquire(BASE), (error: unknown) =>
+      isIntegrationError(error) && (error.code === "blocked_host" || error.code === "blocked_address"),
+    );
+    assert.equal(fetchImpl.calls.length, 1, location);
+    assert.equal(fetchImpl.calls[0], BASE);
+  }
+});
+
 test("retries transient failures with backoff and gives up eventually", async () => {
   const flaky = recordingFetch((_url, index) =>
     index < 2 ? fakeResponse({ status: 503, body: "busy" }) : fakeResponse({ body: "ok" }),
@@ -127,6 +138,18 @@ test("DNS guard blocks private resolutions", async () => {
   const fetchImpl = recordingFetch(() => fakeResponse({ body: "x" }));
   const { instance } = client(fetchImpl, { options: { resolveHost: async () => ["10.0.0.9"] } });
   await assert.rejects(instance.acquire(BASE), rejectsWith("blocked_address"));
+  assert.equal(fetchImpl.calls.length, 0);
+});
+
+test("DNS resolution failure is fail-closed before fetch", async () => {
+  const fetchImpl = recordingFetch(() => fakeResponse({ body: "must not be requested" }));
+  let resolutionCalls = 0;
+  const { instance } = client(fetchImpl, { options: { resolveHost: async () => {
+    resolutionCalls += 1;
+    throw new Error("offline DNS fixture");
+  } } });
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(resolutionCalls, 1);
   assert.equal(fetchImpl.calls.length, 0);
 });
 

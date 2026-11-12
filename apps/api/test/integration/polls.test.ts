@@ -38,6 +38,8 @@ test(
         "0004-match-lineups.sql",
       "0005-competition-standings.sql",
         "0006-csi-ingestion.sql",
+        "0007-csi-source-bindings.sql",
+        "0008-csi-preview-provenance.sql",
       ]);
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
@@ -98,8 +100,6 @@ test(
       await call("PUT", "/api/v1/admin/team", {
         name: "MyTeam Vote",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       // The public voting surface is gated by team publication.
@@ -152,7 +152,7 @@ test(
         playerIds: [playerA.id, playerB.id],
       });
       assert.equal(potmCandidates.statusCode, 409, potmCandidates.payload);
-      assert.equal(potmCandidates.json<{ error: string }>().error, "poll_eligibility_unavailable");
+      assert.equal(potmCandidates.json<{ error: string }>().error, "poll_potm_lineup_required");
 
       // ---- generic poll lifecycle ----
       const created = await call("POST", "/api/v1/admin/polls", {
@@ -526,8 +526,6 @@ test(
       const published = await admin("PUT", "/api/v1/admin/team", {
         name: "MyTeam Bozza",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       assert.equal(published.statusCode, 200, published.payload);
@@ -609,8 +607,6 @@ test(
       await admin("PUT", "/api/v1/admin/team", {
         name: "MyTeam Finestra",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       await admin("POST", "/api/v1/admin/team/publish");
@@ -769,8 +765,6 @@ test(
       await admin("PUT", "/api/v1/admin/team", {
         name: "MyTeam Annuncio",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       await admin("POST", "/api/v1/admin/team/publish");
@@ -962,8 +956,6 @@ test(
       await admin("PUT", "/api/v1/admin/team", {
         name: "MyTeam Scaduto",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       await admin("POST", "/api/v1/admin/team/publish");

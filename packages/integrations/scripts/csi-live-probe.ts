@@ -13,16 +13,14 @@
  * A 200 response is evidence that the page is publicly readable; it is NOT a
  * licence to reuse the content.
  */
-import { lookup } from "node:dns/promises";
-import { createDocumentClient } from "../src/acquire/client.js";
+import { createCsiDocumentClient } from "../src/acquire/impit-transport.js";
+import { isIntegrationError } from "../src/errors.js";
 import { runCsiSync } from "../src/csi/pipeline.js";
 import { parseCompetitionDiscovery } from "../src/csi/discovery.js";
 import { CSI_PROFILE_LIVE_V1 } from "../src/csi/profile.js";
 import { CSI_SOURCE_POLICY, validateSourceUrl } from "../src/security/url-policy.js";
 import { defaultCsiSourceConfig } from "../src/source-config.js";
 import type { CsiLocator } from "../src/types.js";
-
-const USER_AGENT = "myteam-platform-csi-probe/0.1 (research; +https://github.com/SimoGatti04/myteam-platform)";
 
 interface RobotsResult {
   url: string;
@@ -67,31 +65,21 @@ function robotsVerdict(path: string, rules: { disallow: string[]; allow: string[
 async function readRobots(target: URL): Promise<RobotsResult> {
   const url = new URL("/robots.txt", target).toString();
   const result: RobotsResult = { url, status: null, readable: false, disallow: [], allow: [], verdict: "none" };
+  const client = createCsiDocumentClient({
+    limits: { timeoutMs: 15_000, maxBytes: 64_000, maxRedirects: 0, requestsPerMinute: 4, cacheTtlMs: 0 },
+  });
   try {
-    const response = await fetch(url, {
-      method: "GET",
-      redirect: "manual",
-      headers: { "user-agent": USER_AGENT, accept: "text/plain" },
-      signal: AbortSignal.timeout(15_000),
-    });
+    const response = await client.acquire(url, { forceRefresh: true });
     result.status = response.status;
-    const text = response.status === 200 ? (await response.text()).slice(0, 64_000) : "";
-    result.fetchedBytes = text.length;
-    if (response.status === 200) {
-      const rules = parseRobots(text);
-      result.readable = true;
-      result.disallow = rules.disallow.slice(0, 40);
-      result.allow = rules.allow.slice(0, 40);
-      result.verdict = robotsVerdict(target.pathname, rules);
-    } else {
-      // RFC 9309: an unreadable robots.txt is not a blanket prohibition, but it
-      // must be disclosed. A challenge/403 means "unknown", not "permitted".
-      result.verdict = "not-readable";
-    }
+    result.fetchedBytes = response.bytes;
+    const rules = parseRobots(response.body);
+    result.readable = true;
+    result.disallow = rules.disallow.slice(0, 40);
+    result.allow = rules.allow.slice(0, 40);
+    result.verdict = robotsVerdict(target.pathname, rules);
   } catch (error) {
     result.verdict = "not-readable";
-    result.status = null;
-    void error;
+    if (isIntegrationError(error) && typeof error.details?.status === "number") result.status = error.details.status;
   }
   return result;
 }
@@ -127,14 +115,7 @@ async function main(): Promise<void> {
   const target = new URL(url);
   const robots = withRobots ? await readRobots(target) : null;
 
-  const client = createDocumentClient({
-    policy: CSI_SOURCE_POLICY,
-    limits: config.limits,
-    resolveHost: async (hostname: string) => {
-      const addresses = await lookup(hostname, { all: true });
-      return addresses.map((entry) => entry.address);
-    },
-  });
+  const client = createCsiDocumentClient({ limits: config.limits });
 
   const startedAt = new Date().toISOString();
   // Single fetch: the guarded client caches, so the sync below reuses this body.

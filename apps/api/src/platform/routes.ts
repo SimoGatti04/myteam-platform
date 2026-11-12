@@ -127,6 +127,16 @@ export function registerPlatformRoutes(
       admin.put<{ Body: TeamConfigurationRequest }>(
         "/team",
         {
+          preValidation: async (request) => {
+            const body = request.body;
+            if (
+              typeof body === "object" &&
+              body !== null &&
+              ("primaryColor" in body || "secondaryColor" in body)
+            ) {
+              throw new DomainError(400, "request_validation_failed");
+            }
+          },
           schema: {
             body: TeamConfigurationRequestSchema,
             response: { 200: AdminTeamSchema, ...errorResponses },
@@ -374,6 +384,39 @@ export function registerPlatformRoutes(
         "/polls/:id",
         { schema: { params: pollIdParams, response: { 200: AdminPollSchema, ...errorResponses } } },
         async (request) => service.getAdminPoll(request.params.id),
+      );
+
+      admin.get<{ Params: { id: string } }>(
+        "/polls/:id/eligible-candidates",
+        {
+          schema: {
+            params: pollIdParams,
+            response: {
+              200: {
+                type: "object",
+                required: ["pollId", "candidates"],
+                additionalProperties: false,
+                properties: {
+                  pollId: { type: "string", format: "uuid" },
+                  candidates: {
+                    type: "array",
+                    items: {
+                      type: "object",
+                      required: ["playerId", "displayName"],
+                      additionalProperties: false,
+                      properties: {
+                        playerId: { type: "string", format: "uuid" },
+                        displayName: { type: "string" },
+                      },
+                    },
+                  },
+                },
+              },
+              ...errorResponses,
+            },
+          },
+        },
+        async (request) => service.listEligiblePollCandidates(request.params.id),
       );
 
       admin.put<{ Params: { id: string }; Body: PollCandidatesReplaceRequest }>(

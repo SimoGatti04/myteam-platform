@@ -150,10 +150,19 @@ test("live profile: team identifiers come from the standings, including the gap 
   assert.match(missing[0]?.value ?? "", /Ospite Esterno/);
 });
 
-test("live profile: the team list is derived from the standings and no logo is retained", () => {
+test("live profile: the team list is derived from the standings and crests are kept as HTTPS assets only", () => {
   const parsed = parseCompetitionPage(html(), liveContext());
   assert.equal(parsed.teams.length, 4);
-  assert.equal(parsed.teams.filter((team) => team.logoUrl !== null).length, 0);
+  const withCrest = parsed.teams.filter((team) => team.logoUrl !== null);
+  assert.equal(withCrest.length, 4, "every standings row publishes a crest");
+  for (const team of withCrest) {
+    assert.equal(new URL(team.logoUrl as string).protocol, "https:", "crest must be an HTTPS asset");
+    // A crest URL is an asset, never the team identity.
+    if (team.csiTeamId !== null) assert.match(team.csiTeamId, /^S[0-9]+$/, "identity stays the CSI team code");
+    assert.ok((team.identifiers ?? []).every((identifier) => identifier.namespace !== "crest-file"));
+  }
+  // The row without a team link keeps a null identity: a crest alone invents nothing.
+  assert.ok(withCrest.some((team) => team.csiTeamId === null), "a crest must not create an identity");
 });
 
 test("live profile: a partial calendar is reported instead of being assumed complete", () => {

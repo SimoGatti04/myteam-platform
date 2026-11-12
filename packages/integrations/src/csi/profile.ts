@@ -132,6 +132,10 @@ export interface CsiExtractionProfile {
     positionSelector: string;
     teamSelector: string;
     teamIdAttribute: string | null;
+    /** Crest image inside the team cell, when the source publishes one. */
+    logoSelector?: string | null;
+    /** Attribute carrying the crest URL on `logoSelector` (defaults to `src`). */
+    logoAttribute?: string | null;
     columns: {
       points: string;
       played: string;
@@ -325,6 +329,8 @@ export const CSI_PROFILE_LIVE_V1: CsiExtractionProfile = {
     positionSelector: "td.pos-col",
     teamSelector: "td.team-col",
     teamIdAttribute: null,
+    logoSelector: "img[src]",
+    logoAttribute: "src",
     columns: {
       points: "td",
       played: "td",
@@ -355,4 +361,93 @@ export const CSI_PROFILE_LIVE_V1: CsiExtractionProfile = {
     valueAttribute: "href",
     labelAttribute: null,
   },
+};
+
+/**
+ * Match-detail page profile, calibrated on real public CSI Live pages captured
+ * on 2026-11-10 (Calcio a 5, seasons 2025/26 and 2026/27). Structural selectors
+ * only: no competition, season or club identifier is embedded.
+ *
+ * Observed layout inside `.hero-gara`:
+ * - two side columns (`div.col-md-4`) each holding `span[class*=logo-squadra] img`
+ *   plus the team link `a.link-s-to-p`;
+ * - a centre column (`div.col-md-3`) publishing the score as `HOME - AWAY`;
+ * - a meta row (`div.d-flex.w-100.align-items-center`) with `DD/MM/YYYY` and `HH:MM`;
+ * - a facts column (`div.d-flex.flex-column.w-100`) publishing `Codice gara:`,
+ *   `Campo:` and squad-overview figures.
+ */
+export interface CsiMatchDetailProfile {
+  id: string;
+  version: string;
+  verifiedAgainstLiveSource: boolean;
+  notes: string;
+  /** Container of the match header. */
+  rootSelector: string;
+  /** The two team columns, home first, away second. */
+  sideSelector: string;
+  /** Anchor pointing at the team page. */
+  nameSelector: string;
+  /** Crest image inside a side column. */
+  logoSelector: string;
+  logoAttribute: string;
+  /** Column publishing the `HOME - AWAY` score. */
+  scoreSelector: string;
+  /** Row publishing the date and kickoff time. */
+  metaSelector: string;
+  /** Column publishing label/value facts such as the match code and the venue. */
+  factsSelector: string;
+  matchCodeLabel: string;
+  venueLabel: string;
+  teamIdPattern: string;
+  matchIdPattern: string;
+}
+
+export const CSI_MATCH_DETAIL_LIVE_V1: CsiMatchDetailProfile = {
+  id: "csi-live-match-detail",
+  version: "v1-live",
+  verifiedAgainstLiveSource: true,
+  notes:
+    "Calibrated on real public match-detail pages captured 2026-11-10. Publishes teams, crests, score, date/time, match code and venue; no homologation marker, so status stays unmarked/unknown.",
+  rootSelector: "div.hero-gara",
+  sideSelector: "div.col-md-4",
+  nameSelector: "a.link-s-to-p",
+  logoSelector: "span[class*=logo-squadra] img[src]",
+  logoAttribute: "src",
+  scoreSelector: "div.col-md-3",
+  metaSelector: "div.d-flex.w-100.align-items-center",
+  factsSelector: "div.d-flex.flex-column.w-100",
+  matchCodeLabel: "Codice gara",
+  venueLabel: "Campo",
+  teamIdPattern: "S[0-9]+",
+  matchIdPattern: "P[A-Z0-9]+",
+};
+
+/**
+ * Team-detail page profile, calibrated on the same real captures. Only the
+ * identity block is modelled: CSI publishes no dedicated roster/staff section on
+ * the sampled pages, so nothing else is extracted.
+ */
+export interface CsiTeamDetailProfile {
+  id: string;
+  version: string;
+  verifiedAgainstLiveSource: boolean;
+  notes: string;
+  /** Heading carrying the club name on the team page. */
+  nameSelector: string;
+  /** Cover image of the club card, not necessarily a crest. */
+  coverSelector: string;
+  coverAttribute: string;
+  teamIdPattern: string;
+}
+
+export const CSI_TEAM_DETAIL_LIVE_V1: CsiTeamDetailProfile = {
+  id: "csi-live-team-detail",
+  version: "v1-live",
+  verifiedAgainstLiveSource: true,
+  notes:
+    "Calibrated on real public team pages captured 2026-11-10: club name in `h4`, cover image in `.card-cover`. Crest/roster blocks were not published on every sampled page, so absence is reported, never filled.",
+  nameSelector: "h4",
+  coverSelector: ".card-cover img[src]",
+  coverAttribute: "src",
+  teamIdPattern: "S[0-9]+",
 };

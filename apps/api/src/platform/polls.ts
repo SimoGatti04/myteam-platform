@@ -40,9 +40,8 @@ function trimmedOrNull(value: string | null | undefined): string | null {
 }
 
 /**
- * Validates the poll context that is knowable today. Candidate eligibility for
- * POTM / Player of the Month needs match lineups, which the data model does not
- * have yet; that check happens later and fails closed.
+ * Validates poll request shape. Candidate eligibility for POTM / Player of the
+ * Month is checked against persisted match lineups in the save transaction.
  */
 export function validatePollCreateRequest(input: PollCreateRequest): NormalizedPollCreate {
   const title = input.title.trim();
