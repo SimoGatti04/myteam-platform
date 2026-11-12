@@ -1,65 +1,62 @@
-# myteam-platform
+# myteam-platform — Backend
 
-Piattaforma Web/PWA e backend condiviso per MAPI GROUP. Il repository contiene l'API backend, i contratti condivisi e i servizi di dominio su PostgreSQL (`apps/api`, `packages/contracts`, `packages/stats`, `packages/integrations`); **non è l'MVP completo**. La cartella storica `apps/web` è ancora presente nel contenuto Git e non è un prerequisito per i comandi backend documentati qui. L'app iOS e la sua sincronizzazione vivono in un repository separato e non sono incluse qui.
+Repository pubblico autonomo dell'API MyTeam Platform per MAPI GROUP.
+Contiene l'API Fastify, i contratti TypeBox e i moduli di dominio/persistenza
+PostgreSQL 16. Non contiene il frontend Web/PWA né l'app iOS, sviluppati
+in repository indipendenti. Non rappresenta ancora l'MVP completo.
 
-Stato verificato, gate aperti e candidati non ancora integrati: [docs/STATUS.md](docs/STATUS.md).
+## Moduli
 
-## Avvio locale
+- `apps/api/`: API pubbliche e amministrative, migrazioni, servizi di dominio.
+- `packages/contracts/`: schemi e DTO condivisi; eventuali client esterni
+  mantengono contratti compatibili senza dipendere dal workspace backend.
+- `packages/stats/`: aggregazioni pure.
+- `packages/integrations/`: integrazioni e pipeline CSI, con fixture
+  sintetiche pubbliche e catture reali locali escluse da Git.
+- `db/`: schema e migrazioni PostgreSQL versionate.
+- `tests/`: test API, contratti, autenticazione e persistenza.
+- `deploy/docker/Dockerfile.api`: packaging della sola API.
 
-Prerequisiti: Node.js `26.5.0` (versione in `.node-version`), pnpm `10.32.1` e Docker Compose per il PostgreSQL 16 locale.
+I Dockerfile del Web e i suoi test risiedono nel relativo progetto autonomo.
+Manifest K3s, routing, storage, secret e gestione dei deploy sono responsabilità
+dell'infrastruttura operativa, fuori da questo repository pubblico.
+
+## Avvio e verifica locale
+
+Prerequisiti: Node.js `26.5.0`, pnpm `10.32.1` e, per il database,
+PostgreSQL 16 tramite Docker Compose locale o un'istanza di sviluppo autorizzata.
 
 ```sh
 pnpm install --frozen-lockfile
-cp .env.example .env
+cp -n .env.example .env
 pnpm db:up
 pnpm db:migrate
 pnpm dev
 ```
 
-L'API ascolta su `127.0.0.1:3000`. `GET /health` è un controllo di liveness del processo e non tocca il database; `GET /ready` è la readiness e risponde `200` solo con una connessione PostgreSQL funzionante, altrimenti `503`. Le migrazioni non vengono mai applicate automaticamente dall'API: si eseguono con `pnpm db:migrate`.
-
-Le scritture admin richiedono un access token OIDC (Logto) valido. Se Logto non è configurato, le rotte admin rispondono `503 admin_auth_not_configured` senza consentire scritture; le letture pubbliche restano disponibili.
-
-In un secondo terminale:
+L'API è disponibile normalmente su `127.0.0.1:3000`.
+`GET /health` è una probe di liveness, `GET /ready` verifica PostgreSQL.
+Le migrazioni sono esplicite e non partono automaticamente con l'API.
+Senza configurazione OIDC valida, le scritture admin restano bloccate.
 
 ```sh
-curl --fail http://127.0.0.1:3000/health
-curl --fail http://127.0.0.1:3000/ready
 pnpm check
-pnpm test:integration
+TEST_DATABASE_URL=postgresql://.../myteam_platform_test pnpm test:integration
 ```
 
-`pnpm test:integration` usa esclusivamente `TEST_DATABASE_URL`, che deve puntare a un database locale il cui nome termina con `_test` (il Compose crea `myteam_platform_test`). Lo script imposta `REQUIRE_POSTGRES_INTEGRATION=1`, quindi **senza `TEST_DATABASE_URL` la suite fallisce** invece di saltare; i test eseguiti direttamente con `node --test` vengono invece saltati. `pnpm db:down` ferma il container e conserva il volume.
+I test di integrazione richiedono un database locale separato il cui nome
+termina in `_test`; non usare database di produzione. Le catture CSI private
+mancanti sono riportate come prove non eseguite, mai come prove passate.
 
-## Web e PWA
+## Documentazione corrente
 
-Il frontend è un'app TypeScript/Vite che parla con l'API tramite le rotte `/api/v1/*`.
+- [Stato verificato e gate aperti](docs/STATUS.md)
+- [Architettura](docs/ARCHITECTURE.md)
+- [API](docs/API.md)
+- [Test](docs/TESTING.md)
+- [Operatività](docs/OPERATIONS.md)
+- [Specifiche di prodotto](docs/platform/README.md)
+- [Regole per agenti](AGENTS.md)
 
-```sh
-pnpm --filter @myteam/web dev        # http://127.0.0.1:5173, con proxy /api -> 127.0.0.1:3000
-pnpm --filter @myteam/web test       # unit test (Vitest)
-pnpm --filter @myteam/web build
-pnpm --filter @myteam/web preview    # http://127.0.0.1:4173 sulla build
-```
-
-Senza configurazione OIDC (`VITE_LOGTO_ENDPOINT`, `VITE_LOGTO_APP_ID`, `VITE_LOGTO_API_RESOURCE`) l'area amministrativa non effettua login reale; le proiezioni pubbliche restano consultabili. Dettagli del modulo in [apps/web/README.md](apps/web/README.md).
-
-## Architettura e responsabilità
-
-- `apps/api/`: API backend, responsabilità Core.
-- `packages/contracts/`: schemi e tipi condivisi, responsabilità Core.
-- `apps/web/`: frontend Web/PWA, con stack TypeScript/Vite.
-- `tests/`: suite trasversale posseduta da QA.
-- `packages/integrations/`: confine riservato a Integrations; nessun provider è stato selezionato.
-- `deploy/`: manifest e script di packaging per gli ambienti dell'owner.
-- `docs/platform/`: specifiche di prodotto approvate; leggere indice e stato di approvazione.
-
-Il primo percorso persistente copre configurazione squadra/stagione, giocatori e appartenenze stagionali, avversarie/competizioni, partite, pubblicazione e letture pubbliche. Le API e i DTO sono preliminari: il modello evolverà seguendo le specifiche approvate, senza persistenza temporanea. Consulta [docs/API.md](docs/API.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [ADR C0](docs/decisions/ADR-0001-c0-stack.md) e [ADR PostgreSQL](docs/decisions/ADR-0002-postgresql-persistence.md).
-
-## Riferimenti
-
-- Regole operative: [AGENTS.md](AGENTS.md)
-- Stato e prossimi gate: [docs/STATUS.md](docs/STATUS.md)
-- Verifica: [docs/TESTING.md](docs/TESTING.md)
-- Operatività: [docs/OPERATIONS.md](docs/OPERATIONS.md)
-- Specifiche di prodotto: [docs/platform/README.md](docs/platform/README.md)
+Le specifiche di prodotto e gli ADR iOS conservati qui sono riferimenti
+di contratto e dominio, non copie dell'implementazione degli altri client.

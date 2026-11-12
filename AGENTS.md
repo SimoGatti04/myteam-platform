@@ -19,10 +19,9 @@ Se un'informazione operativa non è pubblicabile, documentare il **requisito** e
 ## Ownership dei moduli
 
 - **Core:** `apps/api/`, `packages/contracts/`, configurazione condivisa, radice del repository e documentazione di progetto.
-- **Web:** `apps/web/`.
 - **QA:** `tests/`.
 - **Integrations:** `packages/integrations/`.
-- **Infra/Release:** `deploy/`, `.github/workflows/`, `scripts/` di packaging e documenti di release.
+- **Packaging API:** `deploy/docker/Dockerfile.api`; il deployment K3s e il rilascio degli ambienti appartengono al repository infrastrutturale. Il Web/PWA e iOS sono repository autonomi.
 
 Non modificare file di un altro modulo senza coordinamento. Le modifiche ai contratti condivisi richiedono aggiornamento coordinato di API, consumer e test. Un `AGENTS.md` locale precisa i confini del modulo.
 
@@ -44,7 +43,7 @@ Non modificare file di un altro modulo senza coordinamento. Le modifiche ai cont
 
 - `pnpm install` — dipendenze workspace (Node.js `26.5.0`, pnpm `10.32.1`).
 - `pnpm db:up` / `pnpm db:migrate` — PostgreSQL 16 locale e migrazioni (mai applicate automaticamente dall'API).
-- `pnpm dev` — API su `127.0.0.1:3000`; `pnpm --filter @myteam/web dev` — Web/PWA su `127.0.0.1:5173`.
+- `pnpm dev` — avvia soltanto l’API su `127.0.0.1:3000`; nessun comando Web è disponibile da questo checkout.
 - `GET /health` — liveness del processo, indipendente dal database; `GET /ready` — readiness, verifica la dipendenza PostgreSQL.
 - `pnpm check` — build, typecheck e test; `pnpm test:integration` — suite PostgreSQL reale su database locale `*_test`.
 

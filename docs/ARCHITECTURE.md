@@ -1,21 +1,21 @@
 # Architettura
 
-**Aggiornato:** 4 novembre 2026. **Stato:** Web/PWA, API e primo flusso persistente sono integrati su `main`; lo staging è stato rilasciato; **non esiste ancora un rilascio di produzione** e il prodotto non è l'MVP completo.
+**Aggiornato:** 12 novembre 2026. **Stato:** backend autonomo su `main`, con workspace API/contratti/statistiche/integrazioni; Web/PWA e iOS sono repository separati. La nuova pipeline di release a sorgenti indipendenti è in preparazione e non autorizza alcun deploy. Il prodotto non è l'MVP completo.
 
 ## Stato attuale verificato
 
-- `main` contiene il monorepo: frontend Web/PWA (`apps/web`), API Fastify (`apps/api`), contratti condivisi (`packages/contracts`) e la prima persistenza PostgreSQL con migrazioni versionate.
-- Il packaging immagini (GHCR) e i manifest di staging fanno parte del repository; lo staging è stato distribuito da un candidato integrato. La produzione è preparata come tooling ma **non rilasciata**.
-- I candidati funzionali in corso (risultati/eventi gara lato Core, relativa UI amministrativa Web) sono **draft non integrati**: non descrivono comportamento presente su `main`.
+- `main` contiene il backend Fastify (`apps/api`), contratti TypeBox (`packages/contracts`), statistiche (`packages/stats`), integrazioni (`packages/integrations`) e persistenza PostgreSQL con migrazioni versionate. Non contiene `apps/web`.
+- Il repository contiene soltanto `deploy/docker/Dockerfile.api`; manifest staging/production e gestione del routing/secret sono nel repository infrastrutturale. Le vecchie release combinate sono storiche e non certificano un rilascio del nuovo layout separato.
+- Le funzionalità implementate devono essere verificate su questo checkout e sul relativo commit; vecchi checkpoint e draft non determinano lo stato tecnico corrente.
 - L'app iOS e la sua sincronizzazione sono un progetto separato, non incluso in questo repository.
 
 Le sezioni seguenti descrivono l'architettura corrente; i checkpoint datati in [`STATUS.md`](STATUS.md) restano snapshot storici.
 
 ## Forma del sistema
 
-Repository separata organizzata come monorepo pnpm. Backend TypeScript su Node.js come monolite modulare Fastify (`apps/api`); schemi e tipi condivisi in `packages/contracts`; frontend Web/PWA TypeScript/Vite (`apps/web`). Non introdurre microservizi finché non esiste un requisito operativo per deploy, scalabilità, sicurezza o failure isolation indipendenti.
+Repository backend autonomo con workspace pnpm per i suoi moduli. Backend TypeScript su Node.js come monolite modulare Fastify (`apps/api`); schemi e tipi in `packages/contracts`; statistiche e integrazioni in `packages/`. Il Web/PWA TypeScript/Vite consuma le API da un repository indipendente e non accede direttamente al database. Non introdurre microservizi senza una necessità concreta.
 
-Ownership: Core (`apps/api`, `packages/contracts`, configurazione condivisa e architettura), Web (`apps/web`), QA (`tests`), Integrations (`packages/integrations`). Core non modifica i file degli altri moduli senza coordinamento. Il frontend consuma l'API e non accede direttamente al database.
+Ownership: Core (`apps/api`, `packages/contracts`, configurazione e architettura), QA backend (`tests`), Integrations (`packages/integrations`); Web, iOS e Infra hanno progetti autonomi e richiedono coordinamento esplicito sui contratti e sulle release.
 
 ## Persistenza e dominio
 
@@ -42,4 +42,4 @@ Il primo slice copre squadra/stagione, giocatori/appartenenze stagionali, avvers
 
 ## Non implementato / rinviato
 
-Rilascio di produzione, sincronizzazione iOS, SSE/LIVE completo, provider dati esterni (CSI), risultati/eventi e statistiche estese, votazioni, contenuti editoriali e classifiche non fanno parte dello stato attuale di `main`. I candidati draft in corso non cambiano questo elenco finché non sono integrati.
+La sincronizzazione iOS e il rilascio di produzione della nuova piattaforma non sono attestati in questo checkout. Per il dettaglio delle singole capacità backend (CSI, votazioni, risultati, statistiche, LIVE), distinguere gli endpoint e i test effettivamente presenti dai requisiti ancora aperti: consultare `docs/STATUS.md`, i contratti e la suite corrente. Nessun vecchio report QA equivale a certificazione della release separata.

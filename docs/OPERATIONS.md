@@ -6,7 +6,7 @@
 2. `pnpm db:up` avvia `postgres:16-alpine`, solo su `127.0.0.1:54329`; il volume persiste anche dopo `pnpm db:down`.
 3. `pnpm db:migrate` applica le migrazioni. L'API non le applica automaticamente.
 4. `pnpm dev` parte con `DATABASE_URL`; `HOST` e `PORT` sono configurabili. `/health` controlla solo la liveness del processo; `/ready` verifica la disponibilità di PostgreSQL (query `SELECT 1` con timeout limitato) e risponde `503` in caso di errore, timeout, pool assente o non inizializzato.
-5. `pnpm --filter @myteam/web dev` avvia il frontend su `127.0.0.1:5173` con proxy `/api` verso `127.0.0.1:3000`.
+5. I client Web e iOS sono repository autonomi. Per prove con la PWA avviare il suo progetto separato contro questa API locale, usando soltanto configurazioni di sviluppo autorizzate.
 
 Il database di test è separato (`myteam_platform_test`). Non usare `docker compose down --volumes` se si vuole conservare i dati di sviluppo. Le credenziali d'esempio sono solo locali e non devono essere riutilizzate in produzione.
 
@@ -26,7 +26,7 @@ Dopo un reverse proxy (gateway/ingress) la connessione arriva sempre dallo stess
 
 ## Ambienti distribuiti
 
-Staging è distribuito tramite immagini GHCR e manifest versionati in `deploy/`; la produzione è preparata come tooling gated e **non è stata rilasciata**. Esecuzione, credenziali, rete, TLS, backup/restore, migrazioni di deploy, readiness/HA e procedure di ripristino dipendono dall'infrastruttura dell'owner e dai relativi runbook operativi, che non fanno parte di questo repository pubblico: qui restano documentati solo i requisiti e il contratto delle probe.
+I manifest K3s e le procedure di deployment sono gestiti nel repository infrastrutturale, non in questo repository pubblico. Il backend produce soltanto il proprio artefatto API, con SHA e digest indipendenti dal Web; la nuova catena di attestazione/rilascio è ancora da verificare. La produzione della nuova piattaforma **non è stata rilasciata**. Esecuzione, credenziali, rete, TLS, backup/restore, migrazioni di deploy, readiness/HA e procedure di ripristino dipendono dall'infrastruttura dell'owner e dai relativi runbook operativi, che non fanno parte di questo repository pubblico: qui restano documentati solo i requisiti e il contratto delle probe.
 
 Regole portabili da rispettare in qualsiasi ambiente:
 

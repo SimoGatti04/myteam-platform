@@ -1,6 +1,6 @@
 # myteam-platform — Documentazione di prodotto e handoff
 
-**Aggiornato nella fonte:** 27 ottobre 2026. **Stato:** specifiche di prodotto approvate; lo stato di implementazione Web/API è riportato in [`../STATUS.md`](../STATUS.md).
+**Aggiornato nella fonte:** 27 ottobre 2026. **Stato:** specifiche di prodotto approvate; lo stato di implementazione del backend autonomo è riportato in [`../STATUS.md`](../STATUS.md). La Web/PWA e iOS sono implementazioni esterne a questo repository.
 
 Questo dossier raccoglie le specifiche di prodotto approvate, trasferite in questa repository il 28 ottobre 2026; le fonti originali restano nel repository separato del progetto app. Non confondere il progetto con altri servizi eventualmente ospitati sulla stessa infrastruttura.
 
@@ -16,7 +16,7 @@ Questo dossier raccoglie le specifiche di prodotto approvate, trasferite in ques
 
 ## Fonti autorevoli e precedenza
 
-- **Perimetro di questo branch Web+API:** `apps/ios/` e i documenti di importazione/migrazione iOS non sono inclusi. Le specifiche iOS e gli ADR condivisi restano requisiti/documentazione di riferimento; l’implementazione iOS non è parte di questo candidato.
+- **Perimetro di questo repository backend:** include API, contratti, dominio e persistenza; non include le implementazioni Web/PWA e iOS. Le specifiche di entrambi i client e gli ADR condivisi restano requisiti/documentazione di riferimento, non codice incluso.
 - **Gerarchia delle fonti e sincronizzazione:** [ADR-0008, snapshot di riferimento](../decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md). Gli ADR iOS pertinenti sono conservati in `../decisions/ios/`; sono copie, non l'autorità per implementazioni iOS.
 - **Procedure di deployment reali:** runbook operativi dell'infrastruttura dell'owner, non pubblicati in questo repository. Questo dossier documenta requisiti, non sostituisce runbook o configurazione applicata.
 - **Convenzioni di sviluppo:** standard di ingegneria del workspace dell'owner, non incluso in questo repository; per il codice qui valgono `AGENTS.md` e i documenti di progetto.
