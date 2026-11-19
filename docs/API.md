@@ -11,8 +11,10 @@
 | `GET /api/v1/public/matches` | Partite pubblicate, separate tra programmate e senza data |
 | `GET /api/v1/public/matches/{id}` | Dettaglio limitato alla proiezione `PublicMatchDto` già usata nell'elenco |
 | `GET /api/v1/public/matches/{id}/scoreboard` | Risultato e eventi registrati, solo per partita pubblicata, completata e con risultato |
+| `GET /api/v1/public/players/{id}/photo` | Foto corrente del giocatore, solo se rosa pubblicata e attiva; byte immagine con `ETag` |
+| `GET /api/v1/public/polls/{pollId}/candidates/{candidateId}/photo` | Foto corrente del candidato, solo per poll `open`/`closed`/`announced` con squadra pubblicata |
 
-Queste rotte non richiedono token. Una squadra non ancora pubblicata produce `404 public_team_not_found`. Il dettaglio partita produce `404 public_match_not_found` per una partita inesistente o non pubblicata. La proiezione disponibile contiene ID, stagione, avversaria, competizione, ufficialità, data/stato; non contiene risultato o eventi gara.
+Queste rotte non richiedono token. Una squadra non ancora pubblicata produce `404 public_team_not_found`. Le foto pubbliche restituiscono `404 media_photo_not_found` se la risorsa non è pubblica o non ha una foto corrente. Il dettaglio partita produce `404 public_match_not_found` per una partita inesistente o non pubblicata. La proiezione disponibile contiene ID, stagione, avversaria, competizione, ufficialità, data/stato; non contiene risultato o eventi gara.
 
 ## Letture amministrative
 
@@ -58,6 +60,8 @@ Le query sconosciute o gli UUID non validi sono rifiutati con `400 request_valid
 | `POST /api/v1/admin/team/publish` | Pubblica il branding (nome e stemma obbligatori) |
 | `POST /api/v1/admin/seasons` | Crea una stagione |
 | `POST /api/v1/admin/players` | Crea un giocatore |
+| `PUT /api/v1/admin/players/{id}/photo` | `{ contentType: "image/jpeg" \| "image/png" \| "image/webp", contentBase64 }` → `MediaPhotoMetadata`; sostituisce l’unica foto corrente |
+| `DELETE /api/v1/admin/players/{id}/photo` | Rimuove la foto corrente; `204`, oppure `404 media_photo_not_found` |
 | `POST /api/v1/admin/roster-memberships` | Aggiunge un periodo di appartenenza stagionale |
 | `POST /api/v1/admin/roster-memberships/{id}/end` | Registra la fine di un'appartenenza |
 | `POST /api/v1/admin/opponents` | Crea un'avversaria |
@@ -110,6 +114,8 @@ Contratto in `packages/contracts/src/platform.ts`; specifica, limiti e coordinam
 | `POST /api/v1/admin/polls/{id}/announce` | `{ winnerCandidateIds: string[] }` | `AdminPollDto` in `announced` |
 | `POST /api/v1/admin/polls/{id}/cancel` | `{ reason?: string \| null }` | `AdminPollDto` in `cancelled` |
 | `GET /api/v1/admin/polls/{id}/votes` | — | Array di `AdminPollVoteDto`, incluso `voterName` |
+| `PUT /api/v1/admin/polls/{pollId}/candidates/{candidateId}/photo` | Stesso upload foto del giocatore; il candidato deve appartenere al poll |
+| `DELETE /api/v1/admin/polls/{pollId}/candidates/{candidateId}/photo` | Rimuove la foto corrente del candidato |
 
 `PollCreateRequest` = `{ kind: 'potm'|'player_of_month'|'generic', title, description?, voteMode?: 'anonymous'|'named' (default `anonymous`), matchId?, periodStart?, periodEnd?, coverImageUrl? }`.
 
@@ -242,3 +248,7 @@ Both reads require the configured admin token verifier and return only rows alre
 `recordedResult` è esclusivamente la riga corrente di `match_results`; **non** è calcolato dagli eventi goal. La timeline non aggiorna né il punteggio. `clock` è esplicitamente `null`: finché non esiste uno stato cronometro server persistito, il server non stima né ricostruisce il tempo da orologi client, eventi o timestamp di avvio. Lo snapshot è read-only e non contiene possession proof né hash; può essere ricaricato dopo refresh/crash per recuperare sessione, dati partita persistiti ed eventi. Le letture sono raccolte in una transazione `REPEATABLE READ READ ONLY`.
 
 Questa slice non aggiunge scritture di punteggio/cronometro, apertura di LIVE o ACK per comandi diversi da `match.event`. Restano da integrare e verificare client-side: distinta e sostituzioni, handoff, gestione autoritativa del cronometro/punteggio secondo le regole sportive approvate e percorso di ripresa con nuova sessione sulla stessa gara non conclusa.
+
+## Foto correnti (media slice 19/11/2026)
+
+Le rotte foto conservano in PostgreSQL **una sola riga corrente** per risorsa (`player` o `poll_candidate`), senza cronologia o copie di revisione. L'upload è JSON base64, accetta solo JPEG/PNG/WebP riconosciuti dai byte, massimo 3 MiB decodificati; SVG/XML/HTML ed eseguibili sono rifiutati con `415`. Il replace è atomico e l'audit registra solo tipo, dimensione e SHA-256, mai i byte precedenti. `LIVE_ACQUIRE_ENABLED` e le decisioni di prodotto restano invariati. La suite PostgreSQL dedicata va eseguita opt-in su database `*_test`; in assenza di DB il risultato è **NOT RUN**.
