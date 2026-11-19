@@ -40,7 +40,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
   const app = Fastify({
     logger: options.logger === false ? false : {
       redact: {
-        paths: ["req.headers"],
+        paths: ["req.headers", "req.body"],
         censor: "[Redacted]",
       },
     },

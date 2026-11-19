@@ -228,6 +228,95 @@ test("an insufficient-scope admin is refused by the verifier, not by local flags
   assert.deepEqual(response.json(), { error: "insufficient_permissions" });
 });
 
+test("resume returns the canonical active LIVE only to its exact owner tuple, without proof material", async (t) => {
+  const port = new FakePort();
+  const app = buildApp({ liveSessionOwnership: port });
+  t.after(() => app.close());
+  const acquired = (await acquire(app)).json();
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/resume", headers: admin,
+    payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), {
+    sessionId: acquired.sessionId, matchId: MATCH, clientId: "web-client-1", startedAt: acquired.startedAt,
+  });
+  assert.equal(response.body.includes(acquired.possessionProof), false);
+  assert.equal(response.body.includes(port.active!.possessionProofHash), false);
+  assert.equal(response.body.includes("possessionProof"), false);
+  assert.equal(response.body.includes("ownerSubject"), false);
+  // Validation is read-only: the persisted session is untouched.
+  assert.equal(port.active?.sessionId, acquired.sessionId);
+  assert.equal(port.active?.startedAt, acquired.startedAt);
+});
+
+test("resume rejects the same admin or the same client alone, a stale proof and any field mismatch", async (t) => {
+  const port = new FakePort();
+  const app = buildApp({ liveSessionOwnership: port });
+  t.after(() => app.close());
+  const acquired = (await acquire(app)).json();
+  const createdAt = port.active!.startedAt;
+
+  const attempts: Array<{ headers: { authorization: string }; payload: Record<string, string> }> = [
+    { headers: { authorization: "Bearer admin-b" }, payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof } },
+    { headers: admin, payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-2", possessionProof: acquired.possessionProof } },
+    { headers: admin, payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof.replace(/^./, acquired.possessionProof[0] === "A" ? "B" : "A") } },
+    { headers: admin, payload: { matchId: OTHER_MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof } },
+  ];
+  const expected = [403, 403, 403, 409];
+  for (const [index, attempt] of attempts.entries()) {
+    const response = await app.inject({ method: "POST", url: "/api/v1/admin/live/resume", ...attempt });
+    assert.equal(response.statusCode, expected[index], `attempt ${index}`);
+    assert.equal(response.body.includes(acquired.possessionProof), false);
+    assert.equal(response.body.includes(port.active!.possessionProofHash), false);
+  }
+  assert.equal(port.active?.sessionId, acquired.sessionId);
+  assert.equal(port.active?.startedAt, createdAt);
+});
+
+test("resume after termination fails closed and never reacquires or resets the session", async (t) => {
+  const port = new FakePort();
+  const app = buildApp({ liveSessionOwnership: port });
+  t.after(() => app.close());
+  const acquired = (await acquire(app)).json();
+  const closed = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/close", headers: admin,
+    payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof },
+  });
+  assert.equal(closed.statusCode, 200);
+
+  const resume = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/resume", headers: admin,
+    payload: { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof },
+  });
+  assert.equal(resume.statusCode, 409);
+  assert.deepEqual(resume.json(), { error: "no_active_live" });
+  assert.equal(port.active, null);
+  assert.equal(port.terminated.length, 1);
+});
+
+test("resume validates strictly and refuses unauthenticated or unconfigured callers", async (t) => {
+  const port = new FakePort();
+  const app = buildApp({ liveSessionOwnership: port });
+  t.after(() => app.close());
+  const acquired = (await acquire(app)).json();
+  const valid = { matchId: MATCH, sessionId: acquired.sessionId, clientId: "web-client-1", possessionProof: acquired.possessionProof };
+
+  const extra = await app.inject({ method: "POST", url: "/api/v1/admin/live/resume", headers: admin, payload: { ...valid, ownerSubject: "admin-a" } });
+  assert.equal(extra.statusCode, 400);
+  const malformed = await app.inject({ method: "POST", url: "/api/v1/admin/live/resume", headers: admin, payload: { ...valid, sessionId: "not-a-uuid" } });
+  assert.equal(malformed.statusCode, 400);
+  const anonymous = await app.inject({ method: "POST", url: "/api/v1/admin/live/resume", payload: valid });
+  assert.equal(anonymous.statusCode, 401);
+
+  const unconfigured = createApp({ logger: false, pool: {} as Pool, liveSessionOwnership: port });
+  const noVerifier = await unconfigured.inject({ method: "POST", url: "/api/v1/admin/live/resume", payload: valid });
+  assert.equal(noVerifier.statusCode, 503);
+  assert.deepEqual(noVerifier.json(), { error: "admin_auth_not_configured" });
+  await unconfigured.close();
+});
+
 function sha256(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }

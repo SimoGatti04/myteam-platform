@@ -26,6 +26,16 @@ export const LiveSessionCloseRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const LiveSessionResumeRequestSchema = Type.Object(
+  {
+    matchId: Uuid,
+    sessionId: Uuid,
+    clientId: Type.String({ minLength: 1, maxLength: 200 }),
+    possessionProof: Type.String({ minLength: 16, maxLength: 200 }),
+  },
+  { additionalProperties: false },
+);
+
 export const LiveSessionEmergencyTerminateRequestSchema = Type.Object(
   {
     reason: Type.String({ minLength: 1, maxLength: 500 }),
@@ -71,6 +81,7 @@ export const TerminatedLiveSessionSchema = Type.Object(
 
 export type LiveSessionAcquireRequest = Static<typeof LiveSessionAcquireRequestSchema>;
 export type LiveSessionCloseRequest = Static<typeof LiveSessionCloseRequestSchema>;
+export type LiveSessionResumeRequest = Static<typeof LiveSessionResumeRequestSchema>;
 export type LiveSessionEmergencyTerminateRequest = Static<typeof LiveSessionEmergencyTerminateRequestSchema>;
 export type LiveSession = Static<typeof LiveSessionSchema>;
 export type LiveSessionAcquired = Static<typeof LiveSessionAcquiredSchema>;

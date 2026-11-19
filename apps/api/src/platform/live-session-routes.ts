@@ -6,14 +6,20 @@ import {
   LiveSessionAcquiredSchema,
   LiveSessionCloseRequestSchema,
   LiveSessionEmergencyTerminateRequestSchema,
+  LiveSessionResumeRequestSchema,
   LiveSessionSchema,
   TerminatedLiveSessionSchema,
   type LiveSessionAcquireRequest,
   type LiveSessionCloseRequest,
   type LiveSessionEmergencyTerminateRequest,
+  type LiveSessionResumeRequest,
 } from "@myteam/contracts";
 import { LiveSessionOwnershipService, type LiveSessionOwnershipPort } from "../application/live-session-ownership-service.js";
-import type { ActiveLiveSession, LiveSessionOwnership } from "../domain/live-session-ownership.js";
+import {
+  authorizeLiveMutation,
+  type ActiveLiveSession,
+  type LiveSessionOwnership,
+} from "../domain/live-session-ownership.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
 
@@ -38,6 +44,7 @@ const errorResponses = {
 
 const acquireBodyKeys = new Set(["matchId", "clientId"]);
 const closeBodyKeys = new Set(["matchId", "sessionId", "clientId", "possessionProof"]);
+const resumeBodyKeys = new Set(["matchId", "sessionId", "clientId", "possessionProof"]);
 const emergencyBodyKeys = new Set(["reason"]);
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
@@ -151,6 +158,34 @@ export function registerLiveSessionRoutes(app: FastifyInstance, deps: LiveSessio
     },
   );
 
+  app.post<{ Body: LiveSessionResumeRequest }>(
+    "/api/v1/admin/live/resume",
+    {
+      preValidation: async (request) => rejectUnknownBody(request.body, resumeBodyKeys),
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveSessionResumeRequestSchema,
+        response: { 200: LiveSessionSchema, ...errorResponses },
+      },
+    },
+    async (request) => {
+      const actor = actors.get(request)!;
+      // Entitlement check only: never acquires, releases, transfers or resets
+      // the session, and returns canonical status without the proof or its hash.
+      const proof: LiveSessionOwnership = {
+        sessionId: request.body.sessionId,
+        matchId: request.body.matchId,
+        ownerSubject: actor.subject,
+        clientId: request.body.clientId,
+        possessionProofHash: hashPossessionProof(request.body.possessionProof),
+      };
+      const active = await deps.ownership.readActive();
+      const decision = authorizeLiveMutation(active, request.body.matchId, proof);
+      if (!decision.allowed) throw new DomainError(resumeFailureStatus(decision.reason), decision.reason);
+      return projectStatus(active)!;
+    },
+  );
+
   app.post<{ Body: LiveSessionEmergencyTerminateRequest }>(
     "/api/v1/admin/live/emergency-terminate",
     {
@@ -211,6 +246,11 @@ function projectTermination(session: {
 
 function acquireFailureStatus(reason: string): number {
   if (reason === "match_not_found") return 404;
+  return 409;
+}
+
+function resumeFailureStatus(reason: string): number {
+  if (reason === "session_owner_mismatch") return 403;
   return 409;
 }
 

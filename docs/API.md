@@ -155,6 +155,7 @@ Stato: **implementato il ciclo di vita LIVE e il fence transazionale con percors
 | `GET /api/v1/admin/live` | Stato del LIVE attivo: `{ session: { sessionId, matchId, clientId, startedAt } \| null }` |
 | `POST /api/v1/admin/live/acquire` | Body `{ matchId, clientId }`; `201` con `{ sessionId, matchId, clientId, startedAt, possessionProof }`; `503 live_acquire_disabled` salvo `LIVE_ACQUIRE_ENABLED=true` |
 | `POST /api/v1/admin/live/close` | Body `{ matchId, sessionId, clientId, possessionProof }`; chiusura proprietaria |
+| `POST /api/v1/admin/live/resume` | Body `{ matchId, sessionId, clientId, possessionProof }`; verifica di diritto alla ripresa e restituisce lo stato canonico senza prova né hash |
 | `POST /api/v1/admin/live/emergency-terminate` | Body `{ reason }`; terminazione forzata da admin D2 con motivo obbligatorio |
 
 Vincoli implementati:
@@ -163,6 +164,7 @@ Vincoli implementati:
 - `ownerSubject` e l'attore audit derivano esclusivamente dal token verificato; sono rifiutati con `400 request_validation_failed` campi aggiuntivi nel body (es. `ownerSubject`, `authorizedAdmin`, `possessionProofHash`).
 - Un solo LIVE globale: secondo acquisto → `409 live_already_active`; partita inesistente → `404 match_not_found`; partita sportivamente conclusa → `409 match_sportingly_concluded`.
 - La chiusura proprietaria richiede sessione, partita, client, admin e prova tutti corrispondenti: altrimenti `403 session_owner_mismatch`. Nessun LIVE attivo o stato già cambiato → `409 no_active_live` / `409 live_session_changed`.
+- `resume` è una verifica di **diritto**, non un'acquisizione: confronta admin verificato, partita, sessione, client e SHA-256 della prova con il LIVE attivo e risponde `{ sessionId, matchId, clientId, startedAt }`. Non crea sessioni, non rilascia né trasferisce il controllo, non riavvia il cronometro e non applica comandi pendenti. Live assente o già terminato → `409 no_active_live`; partita diversa → `409 wrong_match`; client, sessione o prova non corrispondenti → `403 session_owner_mismatch`. La prova grezza viaggia solo nel body della richiesta, non è mai restituita né registrata nei log (headers e body redatti); il client iOS/PWA deve conservarla nel Keychain/storage sicuro e riprovare dopo un riavvio senza creare un secondo LIVE.
 - La terminazione d'emergenza richiede un motivo non vuoto (`400 emergency_reason_required`), registra `endedBy` e il motivo in `live_sessions` e in `audit_events` nella stessa transazione della chiusura. Nessun dato sportivo (risultato, eventi, distinta, storico) viene modificato o cancellato.
 - Timestamp di inizio/fine generati dal server.
 
@@ -188,6 +190,6 @@ Non coperto / non modificato (esplicitamente fuori dal fence, perché non muta d
 
 Gap residui (nessuna dichiarazione di conformità D4/W9 completa):
 
-- Restore automatico della stessa sessione, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione non sono implementati; `/acquire` resta disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`) fino a verifica end-to-end dei flussi client e dei gate PG16.
+- `resume` copre solo la verifica di titolarità: ricarica di tempo/dati autorevoli, riconciliazione idempotente dei comandi offline, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione restano da implementare sui client e nel Core. `/acquire` resta disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`) fino a verifica end-to-end dei flussi client e dei gate PG16.
 - Nessuna esposizione pubblica del LIVE e nessun aggiornamento live delle viste pubbliche.
 - Test PostgreSQL 16 del fence e dell'ownership presenti come test d'integrazione ma **non eseguiti** nel sandbox dell'agente (socket loopback negato): restano gate owner.
