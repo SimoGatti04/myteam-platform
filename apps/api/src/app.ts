@@ -8,6 +8,7 @@ import type { OfflineCommandCustodyPort } from "./persistence/offline-command-po
 import { PostgresOfflineCommandCustodyPort } from "./persistence/offline-command-postgres.js";
 import { PostgresLiveSessionOwnershipPort } from "./persistence/live-session-ownership-postgres.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
+import { registerLiveCommandRoutes } from "./platform/live-command-routes.js";
 import { registerLiveSessionRoutes } from "./platform/live-session-routes.js";
 import { registerOfflineCommandRoutes } from "./platform/offline-command-routes.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
@@ -63,6 +64,10 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLiveSessionRoutes(app, {
       ownership: options.liveSessionOwnership ?? new PostgresLiveSessionOwnershipPort(options.pool),
       acquireEnabled: options.liveAcquireEnabled === true,
+      ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
+    });
+    registerLiveCommandRoutes(app, {
+      pool: options.pool,
       ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
     });
     registerOfflineCommandRoutes(app, {

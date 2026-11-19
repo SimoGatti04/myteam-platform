@@ -1,0 +1,330 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import type { Pool, PoolClient, QueryResult, QueryResultRow } from "pg";
+import { createApp } from "../../src/app.js";
+import { DomainError } from "../../src/platform/errors.js";
+
+const MATCH = "22222222-2222-4222-8222-222222222222";
+const OTHER_MATCH = "33333333-3333-4333-8333-333333333333";
+const SESSION = "11111111-1111-4111-8111-111111111111";
+const COMMAND = "44444444-4444-4444-8444-444444444444";
+const CLIENT_ID = "ios-device-a";
+const RAW_PROOF = "A".repeat(43);
+const HASH = createHash("sha256").update(RAW_PROOF).digest("hex");
+const CREATED_AT = new Date("2026-11-19T12:34:56.789Z");
+
+interface StoredEvent {
+  id: string;
+  match_id: string;
+  kind: string;
+  team_side: string;
+  period: number;
+  minute: number;
+  player_id: string | null;
+  player_name: string | null;
+  assist_player_id: string | null;
+  assist_player_name: string | null;
+  client_event_id: string | null;
+  created_at: Date;
+}
+
+interface LiveRow {
+  id: string;
+  match_id: string;
+  owner_subject: string;
+  client_id: string;
+  possession_proof_hash: string;
+}
+
+function rows<T extends QueryResultRow>(value: T[]): QueryResult<T> {
+  return { rows: value, rowCount: value.length, command: "SELECT", oid: 0, fields: [] };
+}
+
+/** Minimal in-memory stand-in for the pg Client used by the real service. */
+class ScriptedClient {
+  calls: { sql: string; params: unknown[] }[] = [];
+  events: StoredEvent[] = [];
+  audits: { entityId: string; actor: string }[] = [];
+  active: LiveRow | null = {
+    id: SESSION, match_id: MATCH, owner_subject: "admin-a", client_id: CLIENT_ID, possession_proof_hash: HASH,
+  };
+  /** Simulates a concurrent winning insert: hide the row, fail INSERT once, then reveal it. */
+  race: { hideExisting: boolean; failInsert: boolean } | null = null;
+
+  async query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []): Promise<QueryResult<T>> {
+    const normalized = sql.trim();
+    this.calls.push({ sql: normalized, params });
+
+    if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") return rows<T>([]);
+    if (normalized.includes("pg_advisory_xact_lock")) return rows<T>([]);
+    if (normalized.includes("FROM live_sessions WHERE state = 'active'")) {
+      return rows(this.active ? [this.active] as unknown as T[] : []);
+    }
+    if (normalized.includes("FROM matches WHERE id = $1 FOR UPDATE")) {
+      const match = { id: String(params[0]) === MATCH ? MATCH : OTHER_MATCH, status: "scheduled" };
+      return rows([match] as unknown as T[]);
+    }
+    if (normalized.includes("WHERE e.match_id = $1 AND e.client_event_id = $2")) {
+      if (this.race?.hideExisting) return rows<T>([]);
+      const existing = this.events.find((event) =>
+        event.match_id === params[0] && event.client_event_id === params[1]);
+      return rows(existing ? [existing] as unknown as T[] : []);
+    }
+    if (normalized.startsWith("SELECT 1 FROM players")) return { ...rows<T>([]), rowCount: 0 };
+    if (normalized.startsWith("INSERT INTO match_events")) {
+      if (this.race?.failInsert) {
+        this.race = { ...this.race, hideExisting: false, failInsert: false };
+        throw Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" });
+      }
+      const created: StoredEvent = {
+        id: String(params[0]),
+        match_id: String(params[1]),
+        kind: String(params[2]),
+        team_side: String(params[3]),
+        period: Number(params[4]),
+        minute: Number(params[5]),
+        player_id: params[6] === null ? null : String(params[6]),
+        player_name: null,
+        assist_player_id: params[7] === null ? null : String(params[7]),
+        assist_player_name: null,
+        client_event_id: params[8] === null ? null : String(params[8]),
+        created_at: CREATED_AT,
+      };
+      this.events.push(created);
+      return rows([{ id: created.id }] as unknown as T[]);
+    }
+    if (normalized.includes("WHERE e.id = $1")) {
+      const hydrated = this.events.find((event) => event.id === params[0]);
+      return rows(hydrated ? [hydrated] as unknown as T[] : []);
+    }
+    if (normalized.startsWith("INSERT INTO audit_events")) {
+      this.audits.push({ entityId: String(params[2]), actor: String(params[4]) });
+      return rows<T>([]);
+    }
+    throw new Error(`Unexpected SQL in fake client: ${normalized}`);
+  }
+
+  release(): void {}
+}
+
+function poolOf(client: ScriptedClient): Pool {
+  return {
+    connect: async () => client as unknown as PoolClient,
+    query: (sql: string, params: unknown[]) => client.query(sql, params),
+  } as unknown as Pool;
+}
+
+function buildApp(client: ScriptedClient, verifyAdminToken?: (header: string | undefined) => Promise<{ subject: string }>) {
+  return createApp({
+    logger: false,
+    pool: poolOf(client),
+    verifyAdminToken: verifyAdminToken ?? (async (header) => {
+      if (header === "Bearer admin-a") return { subject: "admin-a" };
+      if (header === "Bearer admin-b") return { subject: "admin-b" };
+      throw new DomainError(401, "authentication_required");
+    }),
+  });
+}
+
+const validHeaders = {
+  authorization: "Bearer admin-a",
+  "x-live-session-id": SESSION,
+  "x-live-client-id": CLIENT_ID,
+  "x-live-possession-proof": RAW_PROOF,
+};
+
+function commandPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    commandId: COMMAND,
+    matchId: MATCH,
+    kind: "match.event",
+    payload: { kind: "yellow_card", side: "opponent", period: 1, minute: 15 },
+    ...overrides,
+  };
+}
+
+test("LIVE command route fails closed without a verifier and rejects unauthenticated callers", async (t) => {
+  const unconfiguredClient = new ScriptedClient();
+  const bare = createApp({ logger: false, pool: poolOf(unconfiguredClient) });
+  t.after(() => bare.close());
+  const missingVerifier = await bare.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  assert.equal(missingVerifier.statusCode, 503);
+  assert.deepEqual(missingVerifier.json(), { error: "admin_auth_not_configured" });
+
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+  const anonymous = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", payload: commandPayload(),
+  });
+  assert.equal(anonymous.statusCode, 401);
+  assert.deepEqual(anonymous.json(), { error: "authentication_required" });
+  assert.equal(client.calls.some(({ sql }) => sql.startsWith("INSERT")), false);
+});
+
+test("missing, partial and unknown proof fields fail closed without writes", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const noProof = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: { authorization: "Bearer admin-a", "x-admin-subject": "admin-a" },
+    payload: commandPayload(),
+  });
+  assert.equal(noProof.statusCode, 409);
+  assert.deepEqual(noProof.json(), { error: "live_session_owner_required" });
+
+  const partialProof = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: { authorization: "Bearer admin-a", "x-live-session-id": SESSION },
+    payload: commandPayload(),
+  });
+  assert.equal(partialProof.statusCode, 400);
+  assert.deepEqual(partialProof.json(), { error: "live_session_proof_invalid" });
+  assert.equal(client.calls.some(({ sql }) => /^(INSERT|UPDATE|DELETE)/.test(sql)), false);
+});
+
+test("unknown top-level or payload keys are rejected instead of silently stripped", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  for (const payload of [
+    commandPayload({ ownerSubject: "attacker" }),
+    commandPayload({ payload: { kind: "yellow_card", side: "opponent", period: 1, minute: 15, possessionProofHash: HASH } }),
+  ]) {
+    const response = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload,
+    });
+    assert.equal(response.statusCode, 400);
+    assert.deepEqual(response.json(), { error: "request_validation_failed" });
+  }
+  assert.equal(client.calls.length, 0);
+});
+
+test("a fully matching proof commits one event and returns the durable applied ACK", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: { ...validHeaders, "x-admin-subject": "forged-admin", "x-live-owner-subject": "forged-owner" },
+    payload: commandPayload(),
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  const ack = response.json<Record<string, unknown>>();
+  assert.deepEqual(Object.keys(ack).sort(), [
+    "clientId", "commandId", "kind", "matchId", "receiptId", "receivedAt", "sessionId", "status",
+  ]);
+  assert.equal(ack.commandId, COMMAND);
+  assert.equal(ack.sessionId, SESSION);
+  assert.equal(ack.matchId, MATCH);
+  assert.equal(ack.clientId, CLIENT_ID);
+  assert.equal(ack.kind, "match.event");
+  assert.equal(ack.status, "applied");
+  assert.equal(ack.receivedAt, CREATED_AT.toISOString());
+  assert.equal(client.events.length, 1);
+  assert.equal(client.events[0]?.id, ack.receiptId);
+  assert.equal(client.events[0]?.client_event_id, COMMAND);
+  assert.deepEqual(client.audits, [{ entityId: String(ack.receiptId), actor: "admin-a" }]);
+  assert.equal(response.body.includes(RAW_PROOF), false);
+  assert.equal(response.body.includes(HASH), false);
+});
+
+test("an identical retry returns 200 with the same receipt and timestamp", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+  const first = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  const retry = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  assert.equal(first.statusCode, 201);
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+  assert.equal(client.events.length, 1);
+  assert.equal(client.audits.length, 1);
+});
+
+test("an altered payload for the same commandId conflicts without a second event", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+  await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  const conflict = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: validHeaders,
+    payload: commandPayload({ payload: { kind: "yellow_card", side: "opponent", period: 2, minute: 80 } }),
+  });
+  assert.equal(conflict.statusCode, 409);
+  assert.deepEqual(conflict.json(), { error: "idempotency_key_conflict" });
+  assert.equal(client.events.length, 1);
+  assert.equal(client.audits.length, 1);
+});
+
+test("wrong admin, wrong match or terminated session are denied with no event or audit", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const wrongAdmin = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: { ...validHeaders, authorization: "Bearer admin-b" }, payload: commandPayload(),
+  });
+  assert.equal(wrongAdmin.statusCode, 409);
+  assert.deepEqual(wrongAdmin.json(), { error: "live_session_owner_required" });
+
+  const wrongMatch = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events",
+    headers: validHeaders, payload: commandPayload({ matchId: OTHER_MATCH }),
+  });
+  assert.equal(wrongMatch.statusCode, 409);
+
+  client.active = null;
+  const terminated = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  assert.equal(terminated.statusCode, 409);
+
+  assert.equal(client.events.length, 0);
+  assert.equal(client.audits.length, 0);
+});
+
+test("a concurrent unique-index loser re-reads the committed event instead of failing", async (t) => {
+  const client = new ScriptedClient();
+  client.race = { hideExisting: true, failInsert: true };
+  client.events.push({
+    id: "55555555-5555-4555-8555-555555555555",
+    match_id: MATCH,
+    kind: "yellow_card",
+    team_side: "opponent",
+    period: 1,
+    minute: 15,
+    player_id: null,
+    player_name: null,
+    assist_player_id: null,
+    assist_player_name: null,
+    client_event_id: COMMAND,
+    created_at: CREATED_AT,
+  });
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-events", headers: validHeaders, payload: commandPayload(),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json<{ receiptId: string }>().receiptId, "55555555-5555-4555-8555-555555555555");
+  assert.equal(response.json<{ receivedAt: string }>().receivedAt, CREATED_AT.toISOString());
+  assert.equal(client.events.length, 1);
+  assert.equal(client.audits.length, 0);
+});

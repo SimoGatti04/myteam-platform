@@ -150,6 +150,7 @@ interface MatchEventRow extends QueryResultRow {
   assist_player_id: string | null;
   assist_player_name: string | null;
   client_event_id: string | null;
+  created_at: Date | string;
 }
 
 interface PublicMatchRow extends QueryResultRow {
@@ -348,6 +349,20 @@ function matchResultDto(row: MatchResultRow): MatchResultDto {
   };
 }
 
+function sameMatchEventPayload(
+  existing: MatchEventRow,
+  input: MatchEventCreateRequest,
+  playerId: string | null,
+  assistPlayerId: string | null,
+): boolean {
+  return existing.kind === input.kind
+    && existing.team_side === input.side
+    && existing.period === input.period
+    && existing.minute === input.minute
+    && existing.player_id === playerId
+    && existing.assist_player_id === assistPlayerId;
+}
+
 function matchEventDto(row: MatchEventRow): MatchEventDto {
   return {
     id: row.id,
@@ -368,7 +383,7 @@ function matchEventDto(row: MatchEventRow): MatchEventDto {
 const MATCH_EVENT_COLUMNS = `e.id, e.match_id, e.kind, e.team_side, e.period, e.minute,
   e.player_id, p.display_name AS player_name,
   e.assist_player_id, a.display_name AS assist_player_name,
-  e.client_event_id`;
+  e.client_event_id, e.created_at`;
 const MATCH_EVENT_JOINS = `FROM match_events e
   LEFT JOIN players p ON p.id = e.player_id
   LEFT JOIN players a ON a.id = e.assist_player_id`;
@@ -1031,92 +1046,116 @@ export class PlatformService {
     input: MatchEventCreateRequest,
     actor: AdminActor,
     liveProof: LiveSessionOwnership | null = null,
-  ): Promise<{ event: MatchEventDto; created: boolean }> {
+  ): Promise<{ event: MatchEventDto; created: boolean; createdAt: string }> {
     const { playerId, assistPlayerId } = validateMatchEventCreateInput(input);
     const clientEventId = textOrNull(input.clientEventId);
 
-    return inTransaction(this.pool, async (client) => {
-      await assertLiveSportWriteAllowed(client, matchId, liveProof);
-      const match = (await client.query<MatchRow>(
-        `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
-         FROM matches WHERE id = $1 FOR UPDATE`,
-        [matchId],
-      )).rows[0];
-      if (!match) throw new DomainError(404, "match_not_found");
-      if (match.status === "cancelled") {
-        throw new DomainError(409, "cancelled_match_event_not_allowed");
-      }
+    try {
+      return await inTransaction(this.pool, async (client) => {
+        await assertLiveSportWriteAllowed(client, matchId, liveProof);
+        const match = (await client.query<MatchRow>(
+          `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
+           FROM matches WHERE id = $1 FOR UPDATE`,
+          [matchId],
+        )).rows[0];
+        if (!match) throw new DomainError(404, "match_not_found");
+        if (match.status === "cancelled") {
+          throw new DomainError(409, "cancelled_match_event_not_allowed");
+        }
 
-      if (clientEventId !== null) {
-        const existing = (await client.query<MatchEventRow>(
+        if (clientEventId !== null) {
+          const existing = (await client.query<MatchEventRow>(
+            `SELECT ${MATCH_EVENT_COLUMNS}
+             ${MATCH_EVENT_JOINS}
+             WHERE e.match_id = $1 AND e.client_event_id = $2`,
+            [matchId, clientEventId],
+          )).rows[0];
+          if (existing) {
+            if (!sameMatchEventPayload(existing, input, playerId, assistPlayerId)) {
+              throw new DomainError(409, "idempotency_key_conflict");
+            }
+            return {
+              event: matchEventDto(existing),
+              created: false,
+              createdAt: toDateTime(existing.created_at)!,
+            };
+          }
+        }
+
+        if (playerId !== null) {
+          const player = await client.query("SELECT 1 FROM players WHERE id = $1", [playerId]);
+          if (player.rowCount === 0) throw new DomainError(404, "match_event_player_not_found");
+        }
+        if (assistPlayerId !== null) {
+          const assist = await client.query("SELECT 1 FROM players WHERE id = $1", [assistPlayerId]);
+          if (assist.rowCount === 0) throw new DomainError(404, "match_event_assist_player_not_found");
+        }
+
+        const eventId = randomUUID();
+        const inserted = await client.query<{ id: string }>(
+          `INSERT INTO match_events
+            (id, match_id, kind, team_side, period, minute, player_id, assist_player_id,
+             client_event_id, source_kind, recorded_by)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'admin_entry', $10)
+           RETURNING id`,
+          [
+            eventId,
+            matchId,
+            input.kind,
+            input.side,
+            input.period,
+            input.minute,
+            playerId,
+            assistPlayerId,
+            clientEventId,
+            actor.subject,
+          ],
+        );
+        if (inserted.rowCount === 0) throw new Error("Match event insert returned no row");
+
+        const hydrated = (await client.query<MatchEventRow>(
           `SELECT ${MATCH_EVENT_COLUMNS}
            ${MATCH_EVENT_JOINS}
-           WHERE e.match_id = $1 AND e.client_event_id = $2`,
-          [matchId, clientEventId],
+           WHERE e.id = $1`,
+          [eventId],
         )).rows[0];
-        if (existing) {
-          const samePayload = existing.kind === input.kind
-            && existing.team_side === input.side
-            && existing.period === input.period
-            && existing.minute === input.minute
-            && existing.player_id === playerId
-            && existing.assist_player_id === assistPlayerId;
-          if (!samePayload) throw new DomainError(409, "idempotency_key_conflict");
-          return { event: matchEventDto(existing), created: false };
-        }
-      }
+        if (!hydrated) throw new Error("Match event hydration returned no row");
 
-      if (playerId !== null) {
-        const player = await client.query("SELECT 1 FROM players WHERE id = $1", [playerId]);
-        if (player.rowCount === 0) throw new DomainError(404, "match_event_player_not_found");
-      }
-      if (assistPlayerId !== null) {
-        const assist = await client.query("SELECT 1 FROM players WHERE id = $1", [assistPlayerId]);
-        if (assist.rowCount === 0) throw new DomainError(404, "match_event_assist_player_not_found");
-      }
-
-      const eventId = randomUUID();
-      const inserted = await client.query<{ id: string }>(
-        `INSERT INTO match_events
-          (id, match_id, kind, team_side, period, minute, player_id, assist_player_id,
-           client_event_id, source_kind, recorded_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'admin_entry', $10)
-         RETURNING id`,
-        [
-          eventId,
-          matchId,
-          input.kind,
-          input.side,
-          input.period,
-          input.minute,
-          playerId,
-          assistPlayerId,
-          clientEventId,
-          actor.subject,
-        ],
-      );
-      if (inserted.rowCount === 0) throw new Error("Match event insert returned no row");
-
-      const hydrated = (await client.query<MatchEventRow>(
+        await appendAudit(client, actor, "match_event", eventId, "create", {
+          matchId: { before: null, after: matchId },
+          kind: { before: null, after: hydrated.kind },
+          side: { before: null, after: hydrated.team_side },
+          period: { before: null, after: hydrated.period },
+          minute: { before: null, after: hydrated.minute },
+          playerId: { before: null, after: hydrated.player_id },
+          assistPlayerId: { before: null, after: hydrated.assist_player_id },
+          clientEventId: { before: null, after: hydrated.client_event_id },
+        });
+        return {
+          event: matchEventDto(hydrated),
+          created: true,
+          createdAt: toDateTime(hydrated.created_at)!,
+        };
+      });
+    } catch (error) {
+      // A concurrent retry of the same command can pass the read-then-insert
+      // check in two transactions and lose the unique (match_id,
+      // client_event_id) race. That transaction rolled back without writes;
+      // re-read the committed row and apply the same idempotency rule instead
+      // of surfacing a bare unique violation.
+      if (clientEventId === null || !isPostgresErrorCode(error, "23505")) throw error;
+      const existing = (await this.pool.query<MatchEventRow>(
         `SELECT ${MATCH_EVENT_COLUMNS}
          ${MATCH_EVENT_JOINS}
-         WHERE e.id = $1`,
-        [eventId],
+         WHERE e.match_id = $1 AND e.client_event_id = $2`,
+        [matchId, clientEventId],
       )).rows[0];
-      if (!hydrated) throw new Error("Match event hydration returned no row");
-
-      await appendAudit(client, actor, "match_event", eventId, "create", {
-        matchId: { before: null, after: matchId },
-        kind: { before: null, after: hydrated.kind },
-        side: { before: null, after: hydrated.team_side },
-        period: { before: null, after: hydrated.period },
-        minute: { before: null, after: hydrated.minute },
-        playerId: { before: null, after: hydrated.player_id },
-        assistPlayerId: { before: null, after: hydrated.assist_player_id },
-        clientEventId: { before: null, after: hydrated.client_event_id },
-      });
-      return { event: matchEventDto(hydrated), created: true };
-    });
+      if (!existing) throw error;
+      if (!sameMatchEventPayload(existing, input, playerId, assistPlayerId)) {
+        throw new DomainError(409, "idempotency_key_conflict");
+      }
+      return { event: matchEventDto(existing), created: false, createdAt: toDateTime(existing.created_at)! };
+    }
   }
 
   async getPublicTeam(): Promise<PublicTeamDto> {

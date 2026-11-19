@@ -2,6 +2,8 @@
 
 ## Checkpoint corrente — 19 novembre 2026
 
+- D4/W9 primo ACK applicativo (solo eventi partita): nuova rotta `POST /api/v1/admin/live/commands/match-events`. Il `commandId` stabile è persistito come `match_events.client_event_id`; scrittura e audit avvengono nella stessa transazione del fence con lock globale, e la ricevuta `status: "applied"` è restituita solo dopo il commit con `receiptId`/`receivedAt` ancorati alla riga (`created_at`). Primo invio `201`, retry identico `200` con ricevuta stabile, payload alterato `409 idempotency_key_conflict`, tuple/stato LIVE non valido `409 live_session_owner_required`. Nessuna modifica a punteggio, cronometro, distinta o coda di riconciliazione; `/acquire` resta disabilitato di default. Contracts build e typecheck API src+test PASS; 8/8 nuovi unit mirati e suite mirate PASS. Test integrazione PG16 end-to-end HTTP aggiunto: **NOT RUN** in sandbox, in attesa di esecuzione owner. Dispatcher iOS e trasporto client ancora da collegare.
+
 - Inbox amministrativa D2 read-only per le righe di `live_offline_commands`: lista filtrabile per gara con paginazione limitata e dettaglio payload on-demand; nessuna seconda coda, nessuna risoluzione/applicazione e nessun ACK oltre `acceptedForReconciliation`. Typecheck contracts e API standard (sorgenti+test, dopo rebuild di `packages/contracts/dist`) PASS; 16/16 test unit mirati inbox/custody PASS. L'owner ha confermato 2/2 test PostgreSQL 16 della custodia/inbox PASS su database dedicato. Aggiunto un test opt-in HTTP→PostgreSQL della schedule route LIVE; **NOT RUN** in sandbox e in attesa di esecuzione owner.
 
 - Locali su `main`: B1 Core G2 (`c1e4eb3`), B3 fixture CSI API (`32202be`), B4 archivio storico (`989b8f4`) e B2 parser/mapping (`a0996ed`) sono committati.

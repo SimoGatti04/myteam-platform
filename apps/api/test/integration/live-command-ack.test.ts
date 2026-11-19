@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { Pool } from "pg";
+import { createApp } from "../../src/app.js";
+import type { ActiveLiveSession } from "../../src/domain/live-session-ownership.js";
+import { PostgresLiveSessionOwnershipPort } from "../../src/persistence/live-session-ownership-postgres.js";
+import { applyMigrations } from "../../src/persistence/migrate.js";
+import { DomainError } from "../../src/platform/errors.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
+import { assertSafeIntegrationDatabaseUrl } from "../helpers/integration-database-safety.js";
+
+const optedIn = process.env.REQUIRE_POSTGRES_INTEGRATION === "1";
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+if (optedIn) assertSafeIntegrationDatabaseUrl(testDatabaseUrl);
+
+test("the authenticated LIVE command route acks an applied event only after the PostgreSQL commit", {
+  skip: !optedIn ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
+}, async () => {
+  const connectionString = testDatabaseUrl!;
+  const adminPool = new Pool({ connectionString });
+  const schema = `test_${randomUUID().replaceAll("-", "")}`;
+  let pool: Pool | undefined;
+  let app: ReturnType<typeof createApp> | undefined;
+  try {
+    const version = await adminPool.query<{ server_version_num: string }>("SHOW server_version_num");
+    const versionNumber = Number(version.rows[0]?.server_version_num);
+    assert.ok(versionNumber >= 160000 && versionNumber < 170000, "LIVE command ACK integration requires PostgreSQL 16");
+    await adminPool.query(`CREATE SCHEMA "${schema}"`);
+    pool = new Pool({ connectionString, options: `-c search_path=${schema}` });
+    assert.deepEqual(await applyMigrations(pool), expectedMigrationNames());
+
+    const seasonId = randomUUID();
+    const opponentId = randomUUID();
+    const playerId = randomUUID();
+    const liveMatchId = randomUUID();
+    const otherMatchId = randomUUID();
+    await pool.query("INSERT INTO seasons (id, label, starts_on, ends_on) VALUES ($1, $2, $3, $4)", [
+      seasonId, `command-${seasonId}`, "2026-07-01", "2027-06-30",
+    ]);
+    await pool.query("INSERT INTO opponents (id, name) VALUES ($1, $2)", [opponentId, "LIVE command test"]);
+    await pool.query("INSERT INTO players (id, display_name) VALUES ($1, $2)", [playerId, "Command Tester"]);
+    for (const matchId of [liveMatchId, otherMatchId]) {
+      await pool.query(
+        "INSERT INTO matches (id, season_id, opponent_id, is_official, scheduled_at, status) VALUES ($1, $2, $3, false, now(), 'scheduled')",
+        [matchId, seasonId, opponentId],
+      );
+    }
+
+    const rawProof = randomBytes(32).toString("base64url");
+    const session: ActiveLiveSession = {
+      sessionId: randomUUID(),
+      matchId: liveMatchId,
+      ownerSubject: "verified-admin-a",
+      clientId: "ios-device-a",
+      possessionProofHash: createHash("sha256").update(rawProof, "utf8").digest("hex"),
+      state: "active",
+      startedAt: new Date().toISOString(),
+    };
+    const ownership = new PostgresLiveSessionOwnershipPort(pool);
+    assert.equal((await ownership.acquireIfEmpty(session)).acquired, true);
+
+    app = createApp({
+      logger: false,
+      pool,
+      liveAcquireEnabled: false,
+      verifyAdminToken: async (authorization) => {
+        if (authorization === "Bearer integration-admin-a") return { subject: "verified-admin-a" };
+        if (authorization === "Bearer integration-admin-b") return { subject: "verified-admin-b" };
+        throw new DomainError(401, "invalid_access_token");
+      },
+    });
+    await app.ready();
+
+    const proofHeaders = {
+      "x-live-session-id": session.sessionId,
+      "x-live-client-id": session.clientId,
+      "x-live-possession-proof": rawProof,
+    };
+    const postCommand = (payload: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      app!.inject({
+        method: "POST",
+        url: "/api/v1/admin/live/commands/match-events",
+        headers: { authorization: "Bearer integration-admin-a", ...headers },
+        payload,
+      });
+    const eventCommand = (commandId: string, minute = 15) => ({
+      commandId,
+      matchId: liveMatchId,
+      kind: "match.event",
+      payload: { kind: "goal", side: "team", period: 1, minute, playerId },
+    });
+    const eventRows = async () => (await pool!.query<{ id: string; client_event_id: string; created_at: Date }>(
+      "SELECT id, client_event_id, created_at FROM match_events WHERE match_id = $1 ORDER BY created_at, id",
+      [liveMatchId],
+    )).rows;
+    const auditRows = async () => (await pool!.query<{ entity_id: string; actor_subject: string; operation: string }>(
+      "SELECT entity_id, actor_subject, operation FROM audit_events WHERE entity_type = 'match_event' ORDER BY recorded_at, id",
+    )).rows;
+
+    // The acquisition gate stays closed: this slice must not create new LIVE sessions.
+    const acquire = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/acquire",
+      headers: { authorization: "Bearer integration-admin-a" },
+      payload: { matchId: liveMatchId, clientId: session.clientId },
+    });
+    assert.equal(acquire.statusCode, 503);
+    assert.deepEqual(acquire.json(), { error: "live_acquire_disabled" });
+
+    // No proof, even with a forged actor header, must not mutate anything.
+    const noProof = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/match-events",
+      headers: { authorization: "Bearer integration-admin-a", "x-admin-subject": "verified-admin-a" },
+      payload: eventCommand(randomUUID()),
+    });
+    assert.equal(noProof.statusCode, 409, noProof.body);
+    assert.deepEqual(noProof.json(), { error: "live_session_owner_required" });
+    assert.equal((await eventRows()).length, 0);
+    assert.equal((await auditRows()).length, 0);
+
+    // Same OIDC admin from a different subject context is not the LIVE owner.
+    const wrongAdmin = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/match-events",
+      headers: { authorization: "Bearer integration-admin-b", ...proofHeaders },
+      payload: eventCommand(randomUUID()),
+    });
+    assert.equal(wrongAdmin.statusCode, 409, wrongAdmin.body);
+    assert.equal((await eventRows()).length, 0);
+
+    // Correct tuple: event, audit and ACK all describe the same committed row.
+    const commandId = randomUUID();
+    const applied = await postCommand(eventCommand(commandId), {
+      ...proofHeaders,
+      "x-admin-subject": "forged-admin",
+      "x-live-owner-subject": "forged-owner",
+    });
+    assert.equal(applied.statusCode, 201, applied.body);
+    const ack = applied.json<Record<string, unknown>>();
+    assert.equal(ack.commandId, commandId);
+    assert.equal(ack.sessionId, session.sessionId);
+    assert.equal(ack.matchId, liveMatchId);
+    assert.equal(ack.clientId, session.clientId);
+    assert.equal(ack.kind, "match.event");
+    assert.equal(ack.status, "applied");
+    assert.equal(applied.body.includes(rawProof), false);
+    assert.equal(applied.body.includes(session.possessionProofHash), false);
+    const [committed] = await eventRows();
+    assert.equal(committed?.id, ack.receiptId);
+    assert.equal(committed?.client_event_id, commandId);
+    assert.equal(committed?.created_at.toISOString(), ack.receivedAt);
+    assert.deepEqual(await auditRows(), [
+      { entity_id: String(ack.receiptId), actor_subject: "verified-admin-a", operation: "create" },
+    ]);
+    assert.equal((await pool.query("SELECT 1 FROM match_results WHERE match_id = $1", [liveMatchId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM live_offline_commands")).rowCount, 0);
+
+    // Identical retry is stable: same receipt, same persisted timestamp, no duplicate audit.
+    const retry = await postCommand(eventCommand(commandId), proofHeaders);
+    assert.equal(retry.statusCode, 200, retry.body);
+    assert.deepEqual(retry.json(), applied.json());
+    assert.equal((await eventRows()).length, 1);
+    assert.equal((await auditRows()).length, 1);
+
+    // Altered payload under the same commandId is a conflict, not a new event.
+    const conflict = await postCommand({
+      ...eventCommand(commandId),
+      payload: { kind: "goal", side: "team", period: 1, minute: 16, playerId },
+    }, proofHeaders);
+    assert.equal(conflict.statusCode, 409, conflict.body);
+    assert.deepEqual(conflict.json(), { error: "idempotency_key_conflict" });
+    assert.equal((await eventRows()).length, 1);
+
+    // A different command is a different event.
+    const second = await postCommand(eventCommand(randomUUID(), 22), proofHeaders);
+    assert.equal(second.statusCode, 201, second.body);
+    assert.equal((await eventRows()).length, 2);
+
+    // Altered session, client or proof never reaches the event write.
+    for (const headers of [
+      { ...proofHeaders, "x-live-session-id": randomUUID() },
+      { ...proofHeaders, "x-live-client-id": "another-device" },
+      { ...proofHeaders, "x-live-possession-proof": randomBytes(32).toString("base64url") },
+    ]) {
+      const denied = await postCommand(eventCommand(randomUUID()), headers);
+      assert.equal(denied.statusCode, 409, denied.body);
+      assert.deepEqual(denied.json(), { error: "live_session_owner_required" });
+    }
+    const otherMatch = await postCommand(
+      { ...eventCommand(randomUUID()), matchId: otherMatchId },
+      proofHeaders,
+    );
+    assert.equal(otherMatch.statusCode, 409, otherMatch.body);
+    assert.equal((await eventRows()).length, 2);
+    assert.deepEqual(await auditRows(), [
+      { entity_id: String(ack.receiptId), actor_subject: "verified-admin-a", operation: "create" },
+      { entity_id: String(second.json<{ receiptId: string }>().receiptId), actor_subject: "verified-admin-a", operation: "create" },
+    ]);
+
+    // Emergency termination revokes the proof; the generic legacy route becomes usable again.
+    const terminated = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/emergency-terminate",
+      headers: { authorization: "Bearer integration-admin-a" },
+      payload: { reason: "integration command ACK emergency stop" },
+    });
+    assert.equal(terminated.statusCode, 200, terminated.body);
+    const stale = await postCommand(eventCommand(randomUUID()), proofHeaders);
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal((await eventRows()).length, 2);
+
+    const legacy = await app.inject({
+      method: "POST", url: `/api/v1/admin/matches/${liveMatchId}/events`,
+      headers: { authorization: "Bearer integration-admin-a" },
+      payload: { kind: "yellow_card", side: "opponent", period: 2, minute: 70, clientEventId: randomUUID() },
+    });
+    assert.equal(legacy.statusCode, 201, legacy.body);
+    assert.equal((await eventRows()).length, 3);
+    assert.deepEqual((await auditRows()).map((row) => row.actor_subject), [
+      "verified-admin-a", "verified-admin-a", "verified-admin-a",
+    ]);
+    assert.equal(await ownership.readActive(), null);
+    assert.equal((await pool.query("SELECT 1 FROM matches WHERE id = $1 AND status = 'scheduled'", [liveMatchId])).rowCount, 1);
+  } finally {
+    await app?.close();
+    await pool?.end();
+    await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await adminPool.end();
+  }
+});
