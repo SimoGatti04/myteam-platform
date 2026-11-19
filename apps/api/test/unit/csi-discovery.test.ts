@@ -31,6 +31,11 @@ function documentClient(body: string, onAcquire: (url: string) => void = () => {
       onAcquire(url);
       return { url, status, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
+    stopReason() {
+      return status < 200 || status >= 300
+        ? { reason: "http_status", detail: `HTTP ${status}`, at }
+        : null;
+    },
     clearCache() {},
   };
 }
@@ -52,6 +57,7 @@ test("committee discovery expands the captured CSI menu without losing Bergamo, 
       const body = url === "https://live.centrosportivoitaliano.it/" ? publishedSeed : realFootballIndexHtml!;
       return { url, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
+    stopReason() { return null; },
     clearCache() {},
   };
   const result = await discoverCsiCommittees({ seasonSegment: "26", disciplineSlug: "Calcio-a-5", regionSlug: "Lombardia", seedCommitteeSlug: "Bergamo" }, client);
@@ -84,6 +90,7 @@ test("committee navigation rejects foreign, wrong-season, wrong-region and unkey
       const body = url === "https://live.centrosportivoitaliano.it/" ? root : html;
       return { url, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
+    stopReason() { return null; },
     clearCache() {},
   };
   const result = await discoverCsiCommittees({ seasonSegment: "26", disciplineSlug: "Calcio-a-5", regionSlug: "Lombardia", seedCommitteeSlug: "Bergamo" }, client);
@@ -105,6 +112,7 @@ test("committee discovery route is authenticated and returns only provider navig
       const body = url === "https://live.centrosportivoitaliano.it/" ? root : realFootballIndexHtml!;
       return { url, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: at, fromCache: false, etag: null };
     },
+    stopReason() { return null; },
     clearCache() {},
   };
   registerCsiIngestionRoutes(app, {} as Pool, async (header) => {

@@ -44,6 +44,7 @@ test("CSI trusted preview applies atomically, idempotently, and never promotes o
       const body = html;
       return { url: requestedUrl, status: 200, body, bytes: Buffer.byteLength(body), fetchedAt: new Date().toISOString(), fromCache: false, etag: null };
     },
+    stopReason() { return null; },
     clearCache() {},
   };
   const app = createApp({

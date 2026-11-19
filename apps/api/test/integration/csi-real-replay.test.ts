@@ -58,6 +58,7 @@ function replayAcquisition(capture: StubCapture, observedAt: string): DocumentCl
       const document = await capture.client.acquire(url);
       return { ...document, fetchedAt: observedAt };
     },
+    stopReason() { return capture.client.stopReason(); },
     clearCache() {},
   };
 }

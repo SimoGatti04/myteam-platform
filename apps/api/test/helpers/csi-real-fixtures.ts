@@ -128,6 +128,7 @@ export function stubDocumentClient(entries: readonly RealFixtureEntry[]): StubCa
         etag: null,
       };
     },
+    stopReason() { return null; },
     clearCache() {},
   };
   return { client, requested };
