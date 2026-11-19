@@ -29,17 +29,17 @@ class FakeOwnershipPort implements LiveSessionOwnershipPort {
     return this.active;
   }
 
-  async acquireIfEmpty(session: ActiveLiveSession): Promise<boolean> {
-    if (this.acquisitionRaced || this.active) return false;
+  async acquireIfEmpty(session: ActiveLiveSession) {
+    if (this.acquisitionRaced || this.active) return { acquired: false as const, reason: "live_already_active" as const };
     this.active = session;
-    return true;
+    return { acquired: true as const, session };
   }
 
-  async terminateIfCurrent(sessionId: string, session: TerminatedLiveSession): Promise<boolean> {
-    if (this.terminationRaced || this.active?.sessionId !== sessionId) return false;
+  async terminateIfCurrent(sessionId: string, session: TerminatedLiveSession) {
+    if (this.terminationRaced || this.active?.sessionId !== sessionId) return { terminated: false as const };
     this.active = null;
     this.terminated.push(session);
-    return true;
+    return { terminated: true as const, session };
   }
 }
 

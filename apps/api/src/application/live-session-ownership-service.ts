@@ -7,16 +7,24 @@ import {
   type TerminatedLiveSession,
 } from "../domain/live-session-ownership.js";
 
+export type AcquireLiveSessionPortResult =
+  | { acquired: true; session: ActiveLiveSession }
+  | { acquired: false; reason: "live_already_active" | "match_sportingly_concluded" | "match_not_found" };
+
+export type TerminateLiveSessionPortResult =
+  | { terminated: true; session: TerminatedLiveSession }
+  | { terminated: false };
+
 /**
  * Persistence contract for the global LIVE ownership slot.
- * `acquireIfEmpty` must be atomic across the installation; `terminateIfCurrent`
- * must compare-and-set the active session ID and persist termination/audit in
- * one transaction. Both return false only for a concurrent state change.
+ * `acquireIfEmpty` must atomically validate the match and global slot;
+ * `terminateIfCurrent` must compare-and-set the session and persist termination
+ * plus audit in one transaction. False termination means concurrent change.
  */
 export interface LiveSessionOwnershipPort {
   readActive(): Promise<ActiveLiveSession | null>;
-  acquireIfEmpty(session: ActiveLiveSession): Promise<boolean>;
-  terminateIfCurrent(sessionId: string, session: TerminatedLiveSession): Promise<boolean>;
+  acquireIfEmpty(session: ActiveLiveSession): Promise<AcquireLiveSessionPortResult>;
+  terminateIfCurrent(sessionId: string, session: TerminatedLiveSession): Promise<TerminateLiveSessionPortResult>;
 }
 
 export type LiveSessionApplicationResult<T> =
@@ -35,12 +43,12 @@ export class LiveSessionOwnershipService {
     const decision = acquireGlobalLiveSession(active, requested, matchSportinglyConcluded);
     if (!decision.accepted) return decision;
 
-    // The read above provides the domain reason; this CAS closes the race where
-    // another API worker acquires the global slot between read and write.
-    const acquired = await this.ownership.acquireIfEmpty(decision.session);
-    return acquired
-      ? { accepted: true, value: decision.session }
-      : { accepted: false, reason: "live_already_active" };
+    // The read provides the domain rejection; the adapter repeats the checks
+    // atomically against PostgreSQL to close cross-process acquisition races.
+    const result = await this.ownership.acquireIfEmpty(decision.session);
+    return result.acquired
+      ? { accepted: true, value: result.session }
+      : { accepted: false, reason: result.reason };
   }
 
   async authorizeMutation(
@@ -59,9 +67,9 @@ export class LiveSessionOwnershipService {
     const decision = terminateLiveSession(active, command);
     if (!decision.accepted) return decision;
 
-    const terminated = await this.ownership.terminateIfCurrent(active!.sessionId, decision.session);
-    return terminated
-      ? { accepted: true, value: decision.session }
+    const result = await this.ownership.terminateIfCurrent(active!.sessionId, decision.session);
+    return result.terminated
+      ? { accepted: true, value: result.session }
       : { accepted: false, reason: "live_session_changed" };
   }
 }
