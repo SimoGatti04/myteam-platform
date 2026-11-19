@@ -236,3 +236,18 @@ test("GET /health remains independent of PostgreSQL", async (t) => {
   assert.equal(response.statusCode, 200);
   assert.equal(connectCount, 0);
 });
+
+
+test("GET /ready returns a safe 503 when no pool is configured", async (t) => {
+  const app = createApp({ logger: false });
+  t.after(async () => app.close());
+
+  const response = await app.inject({ method: "GET", url: "/ready" });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(response.json(), {
+    status: "not_ready",
+    service: "myteam-platform-api",
+    apiVersion: "v1",
+    error: "service_unavailable",
+  });
+});

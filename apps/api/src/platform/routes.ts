@@ -74,11 +74,8 @@ import type {
 import { DomainError } from "./errors.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { PlatformService } from "./service.js";
-import {
-  VOTER_COOKIE_MAX_AGE_SECONDS,
-  VOTER_COOKIE_NAME,
-  hashVoterKey,
-} from "./polls.js";
+import { hashVoterKey } from "./polls.js";
+import { parseVoterCookieHeader, serializeVoterCookie } from "./voter-cookie.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -573,7 +570,7 @@ export function registerPlatformRoutes(
       },
     },
     async (request, reply) => {
-      const knownKey = readVoterCookie(request);
+      const knownKey = parseVoterCookieHeader(request.headers.cookie);
       const voterKey = knownKey ?? randomUUID();
       const outcome = await service.castVote(
         request.params.id,
@@ -589,39 +586,6 @@ export function registerPlatformRoutes(
       return outcome;
     },
   );
-}
-
-/** Reads the opaque per-browser voting key; it never carries user identity. */
-function readVoterCookie(request: FastifyRequest): string | null {
-  const header = request.headers.cookie;
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const separator = part.indexOf("=");
-    if (separator < 0) continue;
-    if (part.slice(0, separator).trim() !== VOTER_COOKIE_NAME) continue;
-    let value: string;
-    try {
-      value = decodeURIComponent(part.slice(separator + 1).trim());
-    } catch {
-      return null;
-    }
-    return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
-      ? value
-      : null;
-  }
-  return null;
-}
-
-function serializeVoterCookie(value: string, secure: boolean): string {
-  const parts = [
-    `${VOTER_COOKIE_NAME}=${value}`,
-    "Path=/",
-    `Max-Age=${VOTER_COOKIE_MAX_AGE_SECONDS}`,
-    "HttpOnly",
-    "SameSite=Lax",
-  ];
-  if (secure) parts.push("Secure");
-  return parts.join("; ");
 }
 
 function requireActor(request: FastifyRequest): AdminActor {

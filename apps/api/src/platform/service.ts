@@ -44,6 +44,12 @@ import type {
   AdminTeamDto,
 } from "@myteam/contracts";
 import { DomainError, isPostgresErrorCode } from "./errors.js";
+import { validateMatchEventIdentity } from "../domain/match-event-identity.js";
+import {
+  isRosterMembershipPeriodOrdered,
+  isRosterMembershipWithinSeason,
+  isValidCalendarDate,
+} from "../domain/roster-membership-validation.js";
 import { eligiblePollCandidateIds } from "./poll-eligibility.js";
 import { lockMatchIdentityCandidate } from "./match-identity-lock.js";
 import {
@@ -225,32 +231,9 @@ export interface ValidatedMatchEventInput {
  * Opponent events intentionally carry no our-player identity.
  */
 export function validateMatchEventCreateInput(input: MatchEventCreateRequest): ValidatedMatchEventInput {
-  const playerId = input.playerId ?? null;
-  const assistPlayerId = input.assistPlayerId ?? null;
-  if (input.side === "team" && playerId === null) {
-    throw new DomainError(400, "match_event_player_required");
-  }
-  if (input.side === "opponent" && playerId !== null) {
-    throw new DomainError(400, "match_event_player_not_allowed");
-  }
-  if (assistPlayerId !== null) {
-    if (input.kind !== "goal") throw new DomainError(400, "match_event_assist_requires_goal");
-    if (input.side !== "team") throw new DomainError(400, "match_event_assist_requires_team_goal");
-    if (playerId !== null && assistPlayerId === playerId) {
-      throw new DomainError(400, "match_event_assist_must_differ");
-    }
-  }
-  return { playerId, assistPlayerId };
-}
-
-function isValidDate(value: string): boolean {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+  const result = validateMatchEventIdentity(input);
+  if (!result.valid) throw new DomainError(400, result.code);
+  return { playerId: result.playerId, assistPlayerId: result.assistPlayerId };
 }
 
 function validateMembershipWithinSeason(
@@ -259,11 +242,7 @@ function validateMembershipWithinSeason(
   seasonStartsOn: string,
   seasonEndsOn: string,
 ): void {
-  if (
-    activeFrom < seasonStartsOn ||
-    activeFrom > seasonEndsOn ||
-    (activeUntil !== null && activeUntil > seasonEndsOn)
-  ) {
+  if (!isRosterMembershipWithinSeason(activeFrom, activeUntil, seasonStartsOn, seasonEndsOn)) {
     throw new DomainError(400, "roster_membership_outside_season");
   }
 }
@@ -500,7 +479,7 @@ export class PlatformService {
   }
 
   async createSeason(input: SeasonCreateRequest, actor: AdminActor): Promise<SeasonDto> {
-    if (!isValidDate(input.startsOn) || !isValidDate(input.endsOn)) {
+    if (!isValidCalendarDate(input.startsOn) || !isValidCalendarDate(input.endsOn)) {
       throw new DomainError(400, "invalid_season_date");
     }
     if (input.endsOn < input.startsOn) throw new DomainError(400, "season_end_before_start");
@@ -647,12 +626,12 @@ export class PlatformService {
     actor: AdminActor,
   ): Promise<RosterMembershipDto> {
     if (
-      !isValidDate(input.activeFrom) ||
-      (input.activeUntil !== undefined && input.activeUntil !== null && !isValidDate(input.activeUntil))
+      !isValidCalendarDate(input.activeFrom) ||
+      (input.activeUntil !== undefined && input.activeUntil !== null && !isValidCalendarDate(input.activeUntil))
     ) {
       throw new DomainError(400, "invalid_membership_date");
     }
-    if (input.activeUntil && input.activeUntil < input.activeFrom) {
+    if (!isRosterMembershipPeriodOrdered(input.activeFrom, input.activeUntil ?? null)) {
       throw new DomainError(400, "membership_end_before_start");
     }
     const id = randomUUID();
@@ -710,7 +689,7 @@ export class PlatformService {
     input: RosterMembershipEndRequest,
     actor: AdminActor,
   ): Promise<RosterMembershipDto> {
-    if (!isValidDate(input.activeUntil)) throw new DomainError(400, "invalid_membership_date");
+    if (!isValidCalendarDate(input.activeUntil)) throw new DomainError(400, "invalid_membership_date");
     return inTransaction(this.pool, async (client) => {
       const current = (await client.query<MembershipRow>(
         `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text
@@ -718,7 +697,9 @@ export class PlatformService {
         [id],
       )).rows[0];
       if (!current) throw new DomainError(404, "roster_membership_not_found");
-      if (input.activeUntil < current.active_from) throw new DomainError(400, "membership_end_before_start");
+      if (!isRosterMembershipPeriodOrdered(current.active_from, input.activeUntil)) {
+        throw new DomainError(400, "membership_end_before_start");
+      }
       const seasonBounds = (
         await client.query<{ starts_on: string; ends_on: string }>(
           "SELECT starts_on::text, ends_on::text FROM seasons WHERE id = $1",

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DomainError } from "../../src/platform/errors.js";
+import { validateMatchEventIdentity } from "../../src/domain/match-event-identity.js";
 import { validateMatchEventCreateInput } from "../../src/platform/service.js";
 
 const scorer = "11111111-1111-4111-8111-111111111111";
@@ -57,5 +58,21 @@ test("valid team goal and opponent card inputs are normalized", () => {
   assert.deepEqual(
     validateMatchEventCreateInput({ kind: "red_card", side: "opponent", period: 2, minute: 19 }),
     { playerId: null, assistPlayerId: null },
+  );
+});
+
+
+test("pure match-event identity validation returns normalized identities and error codes", () => {
+  assert.deepEqual(
+    validateMatchEventIdentity({ kind: "goal", side: "team", playerId: scorer, assistPlayerId: assist }),
+    { valid: true, playerId: scorer, assistPlayerId: assist },
+  );
+  assert.deepEqual(
+    validateMatchEventIdentity({ kind: "yellow_card", side: "team", assistPlayerId: assist }),
+    { valid: false, code: "match_event_player_required" },
+  );
+  assert.deepEqual(
+    validateMatchEventIdentity({ kind: "yellow_card", side: "opponent", playerId: scorer }),
+    { valid: false, code: "match_event_player_not_allowed" },
   );
 });
