@@ -34,3 +34,18 @@ Regole portabili da rispettare in qualsiasi ambiente:
 - Le migrazioni non vengono applicate automaticamente: sono un passo di rilascio esplicito prima del rollout.
 - Le credenziali arrivano solo da secret gestiti dall'ambiente; nessun segreto nel repository o nelle immagini.
 - Non committare `.env` o segreti.
+
+## Runbook preview — demo partita LIVE
+
+Questa procedura vale **solo per un ambiente preview isolato**. Non abilitare l'acquisizione LIVE in produzione finché tutti i gate client e PG16 non sono chiusi.
+
+1. Configurare l'API preview con `DATABASE_URL` del database preview e con i valori effettivi del provider OIDC/OAuth2: `LOGTO_ISSUER` (issuer), `LOGTO_AUDIENCE` (audience/API resource) e, quando usato, `LOGTO_JWKS_URL`; `LOGTO_ADMIN_SCOPE` deve corrispondere al permesso realmente assegnato al ruolo amministrativo. Non usare token o claim forzati. Se la configurazione manca, le rotte admin devono fallire chiuse.
+2. Abilitare `LIVE_ACQUIRE_ENABLED=true` **solo nel preview** e riavviare il processo API. In produzione il valore resta `false`.
+3. Ottenere un access token dal provider configurato per un utente con il ruolo/permesso amministrativo e usarlo come `Authorization: Bearer <access_token>`.
+4. Selezionare la partita: `GET /api/v1/admin/matches?seasonId=<season_uuid>` e prendere l'`id` UUID esatto della partita `scheduled`. Gli stessi UUID `seasonId`, `matchId` e, per gli eventi, `playerId`/`assistPlayerId` sono i Core match/player ID da usare in iOS; non introdurre mapping alternativi lato client.
+5. Acquisire il LIVE: `POST /api/v1/admin/live/acquire` con `{ "matchId": "...", "clientId": "ios-demo-device" }`. Conservare `sessionId`, `clientId` e `possessionProof` restituiti **solo in questa risposta**: la prova non è recuperabile in seguito.
+6. Per le scritture sportive del match usare sempre gli header `X-Live-Session-Id`, `X-Live-Client-Id`, `X-Live-Possession-Proof` e lo stesso access token verificato. Endpoint demo: `POST /api/v1/admin/live/commands/match-events`, `POST /api/v1/admin/live/commands/match-score`, `POST /api/v1/admin/live/commands/match-clock` con `running:false` (checkpoint in pausa). Il tempo resta quello misurato dal client; il server non ticka.
+7. Verificare il read-after-write con `GET /api/v1/admin/live/state`: sessione, partita, `score`, `recordedResult`, eventi e ultimo checkpoint `clock` devono provenire dal database.
+8. Concludere la partita con `PUT /api/v1/admin/matches/{matchId}/result` e gli stessi header LIVE: registra il risultato finale e porta la partita a `completed` senza riaprirla.
+9. Chiudere il LIVE con `POST /api/v1/admin/live/close` usando `matchId`, `sessionId`, `clientId` e `possessionProof`. Un'altra richiesta di acquisizione sulla stessa partita conclusa deve restare rifiutata.
+10. Arresto manuale: non lasciare sessioni attive tra demo diverse. In caso di problema usare `POST /api/v1/admin/live/emergency-terminate` con motivo non vuoto e utente D2 autorizzato; la prova precedente diventa inutilizzabile. Non esistono scadenza automatica o sblocco per disconnessione in questa slice.
