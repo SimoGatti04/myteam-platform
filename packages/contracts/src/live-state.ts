@@ -26,15 +26,63 @@ export const LiveMatchStateEventSchema = Type.Object({
   createdAt: DateTime,
 }, { additionalProperties: false });
 
+const Score = Type.Integer({ minimum: 0, maximum: 99 });
+
+/**
+ * Explicit LIVE score command: an administrative score set performed by the
+ * owning LIVE session. It writes the match score datum without concluding the
+ * match; `commandId` is the durable idempotency key.
+ */
+export const LiveMatchScoreCommandSchema = Type.Object({
+  commandId: Uuid,
+  matchId: Uuid,
+  teamScore: Score,
+  opponentScore: Score,
+}, { additionalProperties: false });
+
+export const LiveMatchScoreAckSchema = Type.Object({
+  receiptId: Uuid,
+  commandId: Uuid,
+  sessionId: Uuid,
+  matchId: Uuid,
+  clientId: Type.String(),
+  kind: Type.Literal("match.score"),
+  status: Type.Literal("applied"),
+  receivedAt: DateTime,
+  teamScore: Score,
+  opponentScore: Score,
+}, { additionalProperties: false });
+
+/**
+ * Current persisted score of the snapshot match, with provenance and finality.
+ * It is the same `match_results` row exposed as `recordedResult`, never a second
+ * score store and never derived from the event timeline.
+ */
+export const LiveMatchScoreSchema = Type.Object({
+  teamScore: Score,
+  opponentScore: Score,
+  updatedAt: DateTime,
+  isFinal: Type.Boolean(),
+  provenance: Type.Union([
+    Type.Literal("live_command"),
+    Type.Literal("admin_entry"),
+    Type.Literal("external_official"),
+    Type.Literal("external_unofficial"),
+  ]),
+  commandId: Type.Union([Uuid, Type.Null()]),
+}, { additionalProperties: false });
+
 /**
  * Consistent administrative recovery snapshot. `recordedResult` is only the
  * currently persisted match_results row; it is never inferred from events.
- * `clock` is null until a server-authoritative clock segment is persisted.
+ * `score` projects the same row with provenance/finality. `clock` is null until
+ * a server-authoritative clock segment is persisted.
  */
 export const LiveMatchStateSchema = Type.Object({
   session: Type.Union([LiveMatchStateSessionSchema, Type.Null()]),
   match: Type.Union([MatchSchema, Type.Null()]),
   recordedResult: Type.Union([MatchResultSchema, Type.Null()]),
+  score: Type.Union([LiveMatchScoreSchema, Type.Null()]),
   events: Type.Array(LiveMatchStateEventSchema),
   clock: Type.Null(),
 }, { additionalProperties: false });
@@ -42,3 +90,6 @@ export const LiveMatchStateSchema = Type.Object({
 export type LiveMatchStateSession = Static<typeof LiveMatchStateSessionSchema>;
 export type LiveMatchStateEvent = Static<typeof LiveMatchStateEventSchema>;
 export type LiveMatchState = Static<typeof LiveMatchStateSchema>;
+export type LiveMatchScore = Static<typeof LiveMatchScoreSchema>;
+export type LiveMatchScoreCommand = Static<typeof LiveMatchScoreCommandSchema>;
+export type LiveMatchScoreAck = Static<typeof LiveMatchScoreAckSchema>;

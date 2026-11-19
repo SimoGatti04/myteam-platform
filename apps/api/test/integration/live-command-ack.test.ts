@@ -97,6 +97,19 @@ test("the authenticated LIVE command route acks an applied event only after the 
     const auditRows = async () => (await pool!.query<{ entity_id: string; actor_subject: string; operation: string }>(
       "SELECT entity_id, actor_subject, operation FROM audit_events WHERE entity_type = 'match_event' ORDER BY recorded_at, id",
     )).rows;
+    const scoreAuditRows = async () => (await pool!.query<{ entity_id: string; actor_subject: string; operation: string }>(
+      "SELECT entity_id, actor_subject, operation FROM audit_events WHERE entity_type = 'match_result' ORDER BY recorded_at, id",
+    )).rows;
+    const scoreRows = async () => (await pool!.query<{
+      team_score: number; opponent_score: number; source_kind: string; live_command_id: string | null;
+    }>("SELECT team_score, opponent_score, source_kind, live_command_id FROM match_results WHERE match_id = $1", [liveMatchId])).rows;
+    const postScore = (payload: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      app!.inject({
+        method: "POST",
+        url: "/api/v1/admin/live/commands/match-score",
+        headers: { authorization: "Bearer integration-admin-a", ...headers },
+        payload,
+      });
 
     // The acquisition gate stays closed: this slice must not create new LIVE sessions.
     const acquire = await app.inject({
@@ -225,6 +238,73 @@ test("the authenticated LIVE command route acks an applied event only after the 
       { entity_id: String(second.json<{ receiptId: string }>().receiptId), actor_subject: "verified-admin-a", operation: "create" },
     ]);
 
+    // Explicit owner score command: writes the single match score datum without
+    // concluding the match, and the snapshot exposes it with provenance.
+    const scoreCommandId = randomUUID();
+    const scoreApply = await postScore(
+      { commandId: scoreCommandId, matchId: liveMatchId, teamScore: 2, opponentScore: 1 },
+      proofHeaders,
+    );
+    assert.equal(scoreApply.statusCode, 201, scoreApply.body);
+    const scoreAck = scoreApply.json<Record<string, unknown>>();
+    assert.equal(scoreAck.commandId, scoreCommandId);
+    assert.equal(scoreAck.kind, "match.score");
+    assert.equal(scoreAck.status, "applied");
+    assert.equal(scoreAck.teamScore, 2);
+    assert.equal(scoreAck.opponentScore, 1);
+    assert.equal(scoreAck.sessionId, session.sessionId);
+    assert.equal(scoreApply.body.includes(rawProof), false);
+    assert.equal(scoreApply.body.includes(session.possessionProofHash), false);
+    assert.deepEqual(await scoreRows(), [{
+      team_score: 2, opponent_score: 1, source_kind: "admin_entry", live_command_id: scoreCommandId,
+    }]);
+    assert.deepEqual(await scoreAuditRows(), [
+      { entity_id: liveMatchId, actor_subject: "verified-admin-a", operation: "create" },
+    ]);
+    assert.equal(
+      (await pool.query("SELECT 1 FROM matches WHERE id = $1 AND status = 'scheduled'", [liveMatchId])).rowCount,
+      1,
+      "a LIVE score command must not conclude the match",
+    );
+
+    const scoreState = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    assert.equal(scoreState.statusCode, 200, scoreState.body);
+    const scoreSnapshot = scoreState.json<{
+      recordedResult: { teamScore: number; opponentScore: number };
+      score: { teamScore: number; opponentScore: number; isFinal: boolean; provenance: string; commandId: string | null };
+    }>();
+    assert.equal(scoreSnapshot.recordedResult.teamScore, 2);
+    assert.equal(scoreSnapshot.recordedResult.opponentScore, 1);
+    assert.equal(scoreSnapshot.score.teamScore, 2);
+    assert.equal(scoreSnapshot.score.opponentScore, 1);
+    assert.equal(scoreSnapshot.score.isFinal, false);
+    assert.equal(scoreSnapshot.score.provenance, "live_command");
+    assert.equal(scoreSnapshot.score.commandId, scoreCommandId);
+
+    const scoreRetry = await postScore(
+      { commandId: scoreCommandId, matchId: liveMatchId, teamScore: 2, opponentScore: 1 },
+      proofHeaders,
+    );
+    assert.equal(scoreRetry.statusCode, 200, scoreRetry.body);
+    assert.deepEqual(scoreRetry.json(), scoreAck);
+
+    const scoreConflict = await postScore(
+      { commandId: scoreCommandId, matchId: liveMatchId, teamScore: 3, opponentScore: 1 },
+      proofHeaders,
+    );
+    assert.equal(scoreConflict.statusCode, 409, scoreConflict.body);
+    assert.deepEqual(scoreConflict.json(), { error: "idempotency_key_conflict" });
+    assert.equal((await scoreRows())[0]?.team_score, 2);
+
+    const foreignScore = await postScore(
+      { commandId: randomUUID(), matchId: otherMatchId, teamScore: 1, opponentScore: 0 },
+      proofHeaders,
+    );
+    assert.equal(foreignScore.statusCode, 409, foreignScore.body);
+    assert.equal((await scoreRows()).length, 1);
+
     // Emergency termination revokes the proof; the generic legacy route becomes usable again.
     const terminated = await app.inject({
       method: "POST", url: "/api/v1/admin/live/emergency-terminate",
@@ -243,6 +323,18 @@ test("the authenticated LIVE command route acks an applied event only after the 
     const stale = await postCommand(eventCommand(randomUUID()), proofHeaders);
     assert.equal(stale.statusCode, 409, stale.body);
     assert.equal((await eventRows()).length, 2);
+    const staleScore = await postScore(
+      { commandId: randomUUID(), matchId: liveMatchId, teamScore: 5, opponentScore: 0 },
+      proofHeaders,
+    );
+    assert.equal(staleScore.statusCode, 409, staleScore.body);
+    const stoppedScore = stateAfterStop.json<{
+      score: { teamScore: number; opponentScore: number; isFinal: boolean; provenance: string };
+    }>();
+    assert.equal(stoppedScore.score.teamScore, 2);
+    assert.equal(stoppedScore.score.opponentScore, 1);
+    assert.equal(stoppedScore.score.isFinal, false);
+    assert.equal(stoppedScore.score.provenance, "live_command");
 
     const legacy = await app.inject({
       method: "POST", url: `/api/v1/admin/matches/${liveMatchId}/events`,
@@ -262,6 +354,28 @@ test("the authenticated LIVE command route acks an applied event only after the 
     ]);
     assert.equal(await ownership.readActive(), null);
     assert.equal((await pool.query("SELECT 1 FROM matches WHERE id = $1 AND status = 'scheduled'", [liveMatchId])).rowCount, 1);
+
+    // The legacy result route keeps its documented meaning: it records the final
+    // score and concludes the match, superseding LIVE-command provenance.
+    const finalized = await app.inject({
+      method: "PUT", url: `/api/v1/admin/matches/${liveMatchId}/result`,
+      headers: { authorization: "Bearer integration-admin-a" },
+      payload: { teamScore: 3, opponentScore: 1, reason: "final result after live session" },
+    });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    assert.equal((await pool.query("SELECT 1 FROM matches WHERE id = $1 AND status = 'completed'", [liveMatchId])).rowCount, 1);
+    assert.deepEqual(await scoreRows(), [{
+      team_score: 3, opponent_score: 1, source_kind: "admin_entry", live_command_id: null,
+    }]);
+    const finalState = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    const finalScore = finalState.json<{ score: { teamScore: number; opponentScore: number; isFinal: boolean; provenance: string; commandId: string | null } }>();
+    assert.equal(finalScore.score.teamScore, 3);
+    assert.equal(finalScore.score.opponentScore, 1);
+    assert.equal(finalScore.score.isFinal, true);
+    assert.equal(finalScore.score.provenance, "admin_entry");
+    assert.equal(finalScore.score.commandId, null);
   } finally {
     await app?.close();
     await pool?.end();

@@ -10,6 +10,9 @@ import type {
   MatchEventCreateRequest,
   MatchEventDto,
   LiveMatchState,
+  LiveMatchScore,
+  LiveMatchScoreAck,
+  LiveMatchScoreCommand,
   MatchEventKind,
   MatchEventSide,
   MatchResultDto,
@@ -138,6 +141,26 @@ interface LiveSessionSnapshotRow extends QueryResultRow {
   state: "active" | "terminated";
   started_at: Date | string;
   ended_at: Date | string | null;
+}
+
+interface LiveScoreRow extends QueryResultRow {
+  team_score: number;
+  opponent_score: number;
+  updated_at: Date | string;
+  source_kind: string;
+  live_command_id: string | null;
+}
+
+interface LiveScoreCommandRow extends QueryResultRow {
+  command_id: string;
+  receipt_id: string;
+  match_id: string;
+  session_id: string;
+  client_id: string;
+  owner_subject: string;
+  team_score: number;
+  opponent_score: number;
+  applied_at: Date | string;
 }
 
 interface MatchResultRow extends QueryResultRow {
@@ -371,6 +394,51 @@ function matchResultDto(row: MatchResultRow): MatchResultDto {
     opponentScore: row.opponent_score,
     recordedAt,
     updatedAt,
+  };
+}
+
+function liveMatchScore(row: LiveScoreRow, matchStatus: MatchStatus): LiveMatchScore {
+  const provenance = row.source_kind === "admin_entry"
+    ? (row.live_command_id ? "live_command" : "admin_entry")
+    : row.source_kind === "external_official" ? "external_official" : "external_unofficial";
+  return {
+    teamScore: row.team_score,
+    opponentScore: row.opponent_score,
+    updatedAt: toDateTime(row.updated_at)!,
+    isFinal: matchStatus === "completed",
+    provenance,
+    commandId: row.live_command_id,
+  };
+}
+
+function sameScoreCommand(
+  row: LiveScoreCommandRow,
+  matchId: string,
+  input: LiveMatchScoreCommand,
+  actor: AdminActor,
+  proof: LiveSessionOwnership,
+): boolean {
+  return row.match_id === matchId
+    && row.command_id === input.commandId
+    && row.team_score === input.teamScore
+    && row.opponent_score === input.opponentScore
+    && row.owner_subject === actor.subject
+    && row.session_id === proof.sessionId
+    && row.client_id === proof.clientId;
+}
+
+function scoreCommandAck(row: LiveScoreCommandRow): LiveMatchScoreAck {
+  return {
+    receiptId: row.receipt_id,
+    commandId: row.command_id,
+    sessionId: row.session_id,
+    matchId: row.match_id,
+    clientId: row.client_id,
+    kind: "match.score",
+    status: "applied",
+    receivedAt: toDateTime(row.applied_at)!,
+    teamScore: row.team_score,
+    opponentScore: row.opponent_score,
   };
 }
 
@@ -995,6 +1063,7 @@ export class PlatformService {
          ON CONFLICT (match_id) DO UPDATE
            SET team_score = EXCLUDED.team_score,
                opponent_score = EXCLUDED.opponent_score,
+               live_command_id = NULL,
                updated_at = now()
          RETURNING match_id, team_score, opponent_score, recorded_at, updated_at`,
         [matchId, input.teamScore, input.opponentScore, actor.subject],
@@ -1040,6 +1109,118 @@ export class PlatformService {
     });
   }
 
+  /**
+   * D4/W9 explicit LIVE score command.
+   *
+   * Writes the single persisted match score (`match_results`) without touching
+   * `matches.status`: an in-progress LIVE keeps a truthful scoreboard and is
+   * never declared concluded. The command ledger makes retries return the same
+   * receipt and rejects a reused `commandId` carrying a different payload.
+   * Goal auto-increment is intentionally not implemented: the approved decision
+   * allows an explicit administrative score set independent of goal events.
+   */
+  async applyLiveMatchScoreCommand(
+    matchId: string,
+    input: LiveMatchScoreCommand,
+    actor: AdminActor,
+    liveProof: LiveSessionOwnership,
+  ): Promise<{ ack: LiveMatchScoreAck; created: boolean }> {
+    try {
+      return await inTransaction(this.pool, async (client) => {
+        await assertLiveSportWriteAllowed(client, matchId, liveProof);
+        const match = (await client.query<MatchRow>(
+          `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
+           FROM matches WHERE id = $1 FOR UPDATE`,
+          [matchId],
+        )).rows[0];
+        if (!match) throw new DomainError(404, "match_not_found");
+        if (match.status === "cancelled") {
+          throw new DomainError(409, "cancelled_match_score_not_allowed");
+        }
+
+        const existing = (await client.query<LiveScoreCommandRow>(
+          `SELECT command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                  team_score, opponent_score, applied_at
+           FROM live_match_score_commands WHERE command_id = $1`,
+          [input.commandId],
+        )).rows[0];
+        if (existing) {
+          if (!sameScoreCommand(existing, matchId, input, actor, liveProof)) {
+            throw new DomainError(409, "idempotency_key_conflict");
+          }
+          return { ack: scoreCommandAck(existing), created: false };
+        }
+
+        const applied = (await client.query<LiveScoreCommandRow>(
+          `INSERT INTO live_match_score_commands
+             (command_id, receipt_id, match_id, session_id, client_id, owner_subject, team_score, opponent_score)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           RETURNING command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                     team_score, opponent_score, applied_at`,
+          [input.commandId, randomUUID(), matchId, liveProof.sessionId, liveProof.clientId,
+            actor.subject, input.teamScore, input.opponentScore],
+        )).rows[0]!;
+
+        const current = (await client.query<MatchResultRow>(
+          `SELECT match_id, team_score, opponent_score, recorded_at, updated_at
+           FROM match_results WHERE match_id = $1 FOR UPDATE`,
+          [matchId],
+        )).rows[0];
+
+        const row = (await client.query<MatchResultRow>(
+          `INSERT INTO match_results (match_id, team_score, opponent_score, source_kind, recorded_by, live_command_id)
+           VALUES ($1, $2, $3, 'admin_entry', $4, $5)
+           ON CONFLICT (match_id) DO UPDATE
+             SET team_score = EXCLUDED.team_score,
+                 opponent_score = EXCLUDED.opponent_score,
+                 source_kind = EXCLUDED.source_kind,
+                 recorded_by = EXCLUDED.recorded_by,
+                 live_command_id = EXCLUDED.live_command_id,
+                 source_reference = NULL,
+                 observed_at = NULL,
+                 updated_at = now()
+           RETURNING match_id, team_score, opponent_score, recorded_at, updated_at`,
+          [matchId, input.teamScore, input.opponentScore, actor.subject, input.commandId],
+        )).rows[0]!;
+
+        const changes = current
+          ? changesBetween(
+              { teamScore: current.team_score, opponentScore: current.opponent_score },
+              { teamScore: row.team_score, opponentScore: row.opponent_score },
+            )
+          : {
+              teamScore: { before: null, after: row.team_score },
+              opponentScore: { before: null, after: row.opponent_score },
+            };
+        await appendAudit(
+          client,
+          actor,
+          "match_result",
+          matchId,
+          current ? "update" : "create",
+          changes,
+          `live_score_command:${input.commandId}`,
+        );
+        return { ack: scoreCommandAck(applied), created: true };
+      });
+    } catch (error) {
+      if (!isPostgresErrorCode(error, "23505")) throw error;
+      // A concurrent request with the same command won the unique insert; replay
+      // the committed receipt instead of failing or writing twice.
+      const existing = (await this.pool.query<LiveScoreCommandRow>(
+        `SELECT command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                team_score, opponent_score, applied_at
+         FROM live_match_score_commands WHERE command_id = $1`,
+        [input.commandId],
+      )).rows[0];
+      if (!existing) throw error;
+      if (!sameScoreCommand(existing, matchId, input, actor, liveProof)) {
+        throw new DomainError(409, "idempotency_key_conflict");
+      }
+      return { ack: scoreCommandAck(existing), created: false };
+    }
+  }
+
   async getAdminLiveMatchState(): Promise<LiveMatchState> {
     return inReadOnlySnapshot(this.pool, async (client) => {
       const latestSession = (await client.query<LiveSessionSnapshotRow>(
@@ -1048,7 +1229,7 @@ export class PlatformService {
          ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, started_at DESC, id DESC
          LIMIT 1`,
       )).rows[0];
-      if (!latestSession) return { session: null, match: null, recordedResult: null, events: [], clock: null };
+      if (!latestSession) return { session: null, match: null, recordedResult: null, score: null, events: [], clock: null };
 
       const match = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
@@ -1059,6 +1240,11 @@ export class PlatformService {
 
       const result = (await client.query<MatchResultRow>(
         `SELECT match_id, team_score, opponent_score, recorded_at, updated_at
+         FROM match_results WHERE match_id = $1`,
+        [match.id],
+      )).rows[0];
+      const scoreRow = (await client.query<LiveScoreRow>(
+        `SELECT team_score, opponent_score, updated_at, source_kind, live_command_id
          FROM match_results WHERE match_id = $1`,
         [match.id],
       )).rows[0];
@@ -1081,6 +1267,7 @@ export class PlatformService {
         },
         match: matchDto(match),
         recordedResult: result ? matchResultDto(result) : null,
+        score: scoreRow ? liveMatchScore(scoreRow, match.status) : null,
         events: eventRows.map((event) => ({
           receiptId: event.id,
           commandId: event.client_event_id,

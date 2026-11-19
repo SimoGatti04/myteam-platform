@@ -13,6 +13,9 @@ const CLIENT_ID = "ios-device-a";
 const RAW_PROOF = "A".repeat(43);
 const HASH = createHash("sha256").update(RAW_PROOF).digest("hex");
 const CREATED_AT = new Date("2026-11-19T12:34:56.789Z");
+const SCORE_COMMAND = "88888888-8888-4888-8888-888888888888";
+const SCORE_RECEIPT = "99999999-9999-4999-8999-999999999999";
+const SCORE_APPLIED_AT = new Date("2026-11-19T12:40:00.000Z");
 
 interface StoredEvent {
   id: string;
@@ -27,6 +30,28 @@ interface StoredEvent {
   assist_player_name: string | null;
   client_event_id: string | null;
   created_at: Date;
+}
+
+interface StoredScore {
+  match_id: string;
+  team_score: number;
+  opponent_score: number;
+  recorded_at: Date;
+  updated_at: Date;
+  source_kind: string;
+  live_command_id: string | null;
+}
+
+interface StoredScoreCommand {
+  command_id: string;
+  receipt_id: string;
+  match_id: string;
+  session_id: string;
+  client_id: string;
+  owner_subject: string;
+  team_score: number;
+  opponent_score: number;
+  applied_at: Date;
 }
 
 interface LiveRow {
@@ -53,6 +78,8 @@ class ScriptedClient {
     id: SESSION, match_id: MATCH, owner_subject: "admin-a", client_id: CLIENT_ID, possession_proof_hash: HASH,
     state: "active", started_at: new Date("2026-11-19T12:00:00.000Z"), ended_at: null,
   };
+  scores = new Map<string, StoredScore>();
+  scoreCommands = new Map<string, StoredScoreCommand>();
   /** Simulates a concurrent winning insert: hide the row, fail INSERT once, then reveal it. */
   race: { hideExisting: boolean; failInsert: boolean } | null = null;
 
@@ -85,7 +112,51 @@ class ScriptedClient {
       };
       return rows([match] as unknown as T[]);
     }
-    if (normalized.includes("FROM match_results WHERE match_id = $1")) return rows<T>([]);
+    if (normalized.includes("SELECT team_score, opponent_score, updated_at, source_kind, live_command_id")) {
+      const score = this.scores.get(String(params[0]));
+      return rows(score ? [score] as unknown as T[] : []);
+    }
+    if (normalized.includes("FROM match_results WHERE match_id = $1")) {
+      const score = this.scores.get(String(params[0]));
+      return rows(score ? [score] as unknown as T[] : []);
+    }
+    if (normalized.includes("FROM live_match_score_commands WHERE command_id = $1")) {
+      const command = this.scoreCommands.get(String(params[0]));
+      return rows(command ? [command] as unknown as T[] : []);
+    }
+    if (normalized.startsWith("INSERT INTO live_match_score_commands")) {
+      const command: StoredScoreCommand = {
+        command_id: String(params[0]),
+        receipt_id: String(params[1]),
+        match_id: String(params[2]),
+        session_id: String(params[3]),
+        client_id: String(params[4]),
+        owner_subject: String(params[5]),
+        team_score: Number(params[6]),
+        opponent_score: Number(params[7]),
+        applied_at: SCORE_APPLIED_AT,
+      };
+      if (this.scoreCommands.has(command.command_id)) {
+        throw Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" });
+      }
+      this.scoreCommands.set(command.command_id, command);
+      return rows([command] as unknown as T[]);
+    }
+    if (normalized.startsWith("INSERT INTO match_results")) {
+      const matchId = String(params[0]);
+      const previous = this.scores.get(matchId);
+      const score: StoredScore = {
+        match_id: matchId,
+        team_score: Number(params[1]),
+        opponent_score: Number(params[2]),
+        recorded_at: previous?.recorded_at ?? SCORE_APPLIED_AT,
+        updated_at: SCORE_APPLIED_AT,
+        source_kind: "admin_entry",
+        live_command_id: String(params[4]),
+      };
+      this.scores.set(matchId, score);
+      return rows([score] as unknown as T[]);
+    }
     if (normalized.includes("WHERE e.match_id = $1 ORDER BY e.period")) {
       const timeline = this.events.filter((event) => event.match_id === params[0]);
       return rows(timeline as unknown as T[]);
@@ -222,6 +293,7 @@ test("admin LIVE state reload projects persisted session, match and event timeli
       isOfficial: false, scheduledAt: null, status: "scheduled", publishedAt: null,
     },
     recordedResult: null,
+    score: null,
     events: [{
       receiptId: "55555555-5555-4555-8555-555555555555", commandId: COMMAND, matchId: MATCH,
       kind: "goal", side: "team", period: 1, minute: 15, player: null, assist: null,
@@ -398,4 +470,192 @@ test("a concurrent unique-index loser re-reads the committed event instead of fa
   assert.equal(response.json<{ receivedAt: string }>().receivedAt, CREATED_AT.toISOString());
   assert.equal(client.events.length, 1);
   assert.equal(client.audits.length, 0);
+});
+
+function scorePayload(overrides: Record<string, unknown> = {}) {
+  return {
+    commandId: SCORE_COMMAND,
+    matchId: MATCH,
+    teamScore: 2,
+    opponentScore: 1,
+    ...overrides,
+  };
+}
+
+test("an explicit LIVE score command persists one non-final score and reloads it in the snapshot", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: { ...validHeaders, "x-admin-subject": "forged-admin" },
+    payload: scorePayload(),
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  const ack = response.json<Record<string, unknown>>();
+  assert.deepEqual(Object.keys(ack).sort(), [
+    "clientId", "commandId", "kind", "matchId", "opponentScore", "receiptId",
+    "receivedAt", "sessionId", "status", "teamScore",
+  ]);
+  assert.equal(ack.commandId, SCORE_COMMAND);
+  assert.equal(ack.sessionId, SESSION);
+  assert.equal(ack.matchId, MATCH);
+  assert.equal(ack.clientId, CLIENT_ID);
+  assert.equal(ack.kind, "match.score");
+  assert.equal(ack.status, "applied");
+  assert.equal(ack.teamScore, 2);
+  assert.equal(ack.opponentScore, 1);
+  assert.equal(ack.receivedAt, SCORE_APPLIED_AT.toISOString());
+  assert.equal(response.body.includes(RAW_PROOF), false);
+  assert.equal(response.body.includes(HASH), false);
+  // The actor always comes from the token verifier, never from the request.
+  assert.equal(client.scoreCommands.get(SCORE_COMMAND)?.owner_subject, "admin-a");
+  assert.deepEqual(client.audits, [{ entityId: MATCH, actor: "admin-a" }]);
+
+  const state = await app.inject({
+    method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(state.statusCode, 200, state.body);
+  const snapshot = state.json<{
+    match: { status: string };
+    recordedResult: { teamScore: number; opponentScore: number };
+    score: Record<string, unknown>;
+  }>();
+  assert.equal(snapshot.match.status, "scheduled");
+  assert.equal(snapshot.recordedResult.teamScore, 2);
+  assert.equal(snapshot.recordedResult.opponentScore, 1);
+  assert.deepEqual(snapshot.score, {
+    teamScore: 2,
+    opponentScore: 1,
+    updatedAt: SCORE_APPLIED_AT.toISOString(),
+    isFinal: false,
+    provenance: "live_command",
+    commandId: SCORE_COMMAND,
+  });
+});
+
+test("a retried LIVE score command returns the same receipt without writing twice", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const first = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score", headers: validHeaders, payload: scorePayload(),
+  });
+  assert.equal(first.statusCode, 201, first.body);
+  const writes = client.calls.filter(({ sql }) => sql.startsWith("INSERT INTO match_results")).length;
+
+  const retry = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score", headers: validHeaders, payload: scorePayload(),
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+  assert.equal(client.calls.filter(({ sql }) => sql.startsWith("INSERT INTO match_results")).length, writes);
+  assert.equal(client.scoreCommands.size, 1);
+});
+
+test("an altered payload for the same score commandId conflicts without touching the score", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const first = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score", headers: validHeaders, payload: scorePayload(),
+  });
+  assert.equal(first.statusCode, 201, first.body);
+
+  const conflict = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: validHeaders, payload: scorePayload({ teamScore: 3 }),
+  });
+  assert.equal(conflict.statusCode, 409);
+  assert.deepEqual(conflict.json(), { error: "idempotency_key_conflict" });
+  assert.equal(client.scores.get(MATCH)?.team_score, 2);
+  assert.equal(client.audits.length, 1);
+});
+
+test("an unknown score command field is rejected before any write", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: validHeaders, payload: { ...scorePayload(), possessionProofHash: HASH },
+  });
+  assert.equal(response.statusCode, 400);
+  assert.deepEqual(response.json(), { error: "request_validation_failed" });
+  assert.equal(client.calls.length, 0);
+});
+
+test("score commands deny foreign admin, foreign match and terminated sessions without partial writes", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const wrongAdmin = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: { ...validHeaders, authorization: "Bearer admin-b" }, payload: scorePayload(),
+  });
+  assert.equal(wrongAdmin.statusCode, 409);
+  assert.deepEqual(wrongAdmin.json(), { error: "live_session_owner_required" });
+
+  const wrongMatch = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: validHeaders, payload: scorePayload({ matchId: OTHER_MATCH }),
+  });
+  assert.equal(wrongMatch.statusCode, 409);
+
+  const staleProof = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: { ...validHeaders, "x-live-possession-proof": "B".repeat(43) }, payload: scorePayload(),
+  });
+  assert.equal(staleProof.statusCode, 409);
+
+  client.active = null;
+  const terminated = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score",
+    headers: validHeaders, payload: scorePayload(),
+  });
+  assert.equal(terminated.statusCode, 409);
+
+  assert.equal(client.scores.size, 0);
+  assert.equal(client.scoreCommands.size, 0);
+  assert.equal(client.audits.length, 0);
+});
+
+test("a concurrent score-command loser replays the committed receipt", async (t) => {
+  const client = new ScriptedClient();
+  client.scoreCommands.set(SCORE_COMMAND, {
+    command_id: SCORE_COMMAND,
+    receipt_id: SCORE_RECEIPT,
+    match_id: MATCH,
+    session_id: SESSION,
+    client_id: CLIENT_ID,
+    owner_subject: "admin-a",
+    team_score: 2,
+    opponent_score: 1,
+    applied_at: SCORE_APPLIED_AT,
+  });
+  // Hide the row from the in-transaction check so the INSERT hits the unique
+  // key; the post-conflict re-read outside that transaction must see it again.
+  const originalQuery = client.query.bind(client);
+  let hideOnce = true;
+  client.query = async function patched<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []) {
+    if (hideOnce && sql.includes("FROM live_match_score_commands WHERE command_id = $1")) {
+      hideOnce = false;
+      return { ...(await originalQuery<T>(sql, params)), rows: [] };
+    }
+    return originalQuery<T>(sql, params);
+  } as typeof client.query;
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-score", headers: validHeaders, payload: scorePayload(),
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.json<{ receiptId: string }>().receiptId, SCORE_RECEIPT);
+  assert.equal(response.json<{ receivedAt: string }>().receivedAt, SCORE_APPLIED_AT.toISOString());
 });

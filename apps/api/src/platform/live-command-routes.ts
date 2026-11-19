@@ -4,8 +4,11 @@ import {
   ApiErrorSchema,
   LiveCommandAckSchema,
   LiveMatchEventCommandSchema,
+  LiveMatchScoreAckSchema,
+  LiveMatchScoreCommandSchema,
   LiveMatchStateSchema,
   type LiveMatchEventCommand,
+  type LiveMatchScoreCommand,
 } from "@myteam/contracts";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
@@ -34,6 +37,7 @@ const errorResponses = {
 
 const commandKeys = new Set(["commandId", "matchId", "kind", "payload"]);
 const payloadKeys = new Set(["kind", "side", "period", "minute", "playerId", "assistPlayerId"]);
+const scoreCommandKeys = new Set(["commandId", "matchId", "teamScore", "opponentScore"]);
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 
@@ -105,6 +109,31 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
       });
     },
   );
+
+  app.post<{ Body: LiveMatchScoreCommand }>(
+    "/api/v1/admin/live/commands/match-score",
+    {
+      preValidation: async (request) => rejectUnknownScoreCommandKeys(request.body),
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveMatchScoreCommandSchema,
+        response: { 200: LiveMatchScoreAckSchema, 201: LiveMatchScoreAckSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const proof = readLiveWriteProof(request.headers, actor.subject, request.body.matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+
+      const outcome = await service.applyLiveMatchScoreCommand(
+        request.body.matchId,
+        request.body,
+        actor,
+        proof,
+      );
+      return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
+    },
+  );
 }
 
 /** Strict pre-Ajv guard: Fastify would otherwise strip unknown keys silently. */
@@ -116,6 +145,14 @@ function rejectUnknownCommandKeys(body: unknown): void {
   const payload = (body as { payload?: unknown }).payload;
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return;
   if (Object.keys(payload).some((key) => !payloadKeys.has(key))) {
+    throw new DomainError(400, "request_validation_failed");
+  }
+}
+
+/** Strict pre-Ajv guard for the flat score command body. */
+function rejectUnknownScoreCommandKeys(body: unknown): void {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+  if (Object.keys(body).some((key) => !scoreCommandKeys.has(key))) {
     throw new DomainError(400, "request_validation_failed");
   }
 }

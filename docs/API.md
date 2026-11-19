@@ -159,6 +159,8 @@ Stato: **implementato il ciclo di vita LIVE e il fence transazionale con percors
 | `POST /api/v1/admin/live/close` | Body `{ matchId, sessionId, clientId, possessionProof }`; chiusura proprietaria |
 | `POST /api/v1/admin/live/resume` | Body `{ matchId, sessionId, clientId, possessionProof }`; verifica di diritto alla ripresa e restituisce lo stato canonico senza prova né hash |
 | `POST /api/v1/admin/live/offline-commands` | Body `{ sessionId, matchId, clientId, possessionProof, commandId, kind, payload, enqueuedAt? }`; custodia durevole per riconciliazione, ricevuta `201` con `status: "acceptedForReconciliation"` |
+| `POST /api/v1/admin/live/commands/match-score` | Body `{ commandId, matchId, teamScore, opponentScore }`; imposta il punteggio persistito della partita **senza concluderla**; `201`/`200` con ricevuta stabile |
+| `GET /api/v1/admin/live/state` | Snapshot coerente: sessione attiva o ultima terminata, partita, risultato persistito, `score` con provenienza/finalità e timeline eventi; `clock` sempre `null` in assenza di cronometro server |
 | `POST /api/v1/admin/live/emergency-terminate` | Body `{ reason }`; terminazione forzata da admin D2 con motivo obbligatorio |
 
 Vincoli implementati:
@@ -170,6 +172,18 @@ Vincoli implementati:
 - `resume` è una verifica di **diritto**, non un'acquisizione: confronta admin verificato, partita, sessione, client e SHA-256 della prova con il LIVE attivo e risponde `{ sessionId, matchId, clientId, startedAt }`. Non crea sessioni, non rilascia né trasferisce il controllo, non riavvia il cronometro e non applica comandi pendenti. Live assente o già terminato → `409 no_active_live`; partita diversa → `409 wrong_match`; client, sessione o prova non corrispondenti → `403 session_owner_mismatch`. La prova grezza viaggia solo nel body della richiesta, non è mai restituita né registrata nei log (headers e body redatti); il client iOS/PWA deve conservarla nel Keychain/storage sicuro e riprovare dopo un riavvio senza creare un secondo LIVE.
 - La terminazione d'emergenza richiede un motivo non vuoto (`400 emergency_reason_required`), registra `endedBy` e il motivo in `live_sessions` e in `audit_events` nella stessa transazione della chiusura. Nessun dato sportivo (risultato, eventi, distinta, storico) viene modificato o cancellato.
 - Timestamp di inizio/fine generati dal server.
+
+### Punteggio LIVE autorevole (migrazione `0013`)
+
+Il punteggio della partita resta **un unico dato persistito** (`match_results`): non esiste una seconda tabella o un motore separato per il LIVE. La rotta `POST /api/v1/admin/live/commands/match-score` è una **impostazione esplicita di punteggio** eseguita dalla sessione LIVE proprietaria, coerente con la decisione approvata «il punteggio resta un dato di partita autonomo, inseribile e correggibile senza richiedere la completezza degli eventi gol».
+
+- Richiede lo stesso bearer admin D2 e la stessa tupla di prova delle altre scritture (`X-Live-Session-Id`, `X-Live-Client-Id`, `X-Live-Possession-Proof`), verificata dal `PlatformService` **dentro la stessa transazione** della scrittura, sotto l'advisory lock globale: admin diverso, altra sessione, altro client, prova scaduta o partita diversa → `409 live_session_owner_required` senza alcuna scrittura parziale.
+- `teamScore`/`opponentScore` sono interi `0..99`. La rotta **non modifica `matches.status`**: la partita resta in corso finché un'azione separata non la dichiara conclusa; nessun evento o comando LIVE può concluderla implicitamente.
+- `commandId` è la chiave di idempotenza durevole (`live_match_score_commands`). Primo invio `201`; identico retry `200` con la stessa `receiptId`/`receivedAt`; stesso `commandId` con punteggio diverso → `409 idempotency_key_conflict` senza toccare il punteggio. Due richieste concorrenti con lo stesso `commandId` producono una sola ricevuta: la perdente rilegge quella committata.
+- Audit `match_result` (`create`/`update`) con prima/dopo, nella stessa transazione. Le ricevute non contengono mai prova o hash.
+- `GET /api/v1/admin/live/state` espone `score: { teamScore, opponentScore, updatedAt, isFinal, provenance, commandId }`. `provenance` vale `live_command` se l'ultima scrittura è un comando LIVE, `admin_entry` per una correzione amministrativa esplicita, `external_official`/`external_unofficial` per un'importazione provider. `isFinal` è `true` solo quando `matches.status = 'completed'`.
+- La rotta legacy `PUT /api/v1/admin/matches/{id}/result` conserva il comportamento documentato: registra il punteggio finale **e** conclude la partita, e azzera la provenienza `live_command` (la correzione esplicita ha precedenza sulle variazioni derivate dal LIVE).
+- Non implementato: incremento automatico del punteggio a partire dagli eventi gol (la decisione lo consente ma non lo impone; il percorso esplicito è quello supportato), cronometro server (`clock` resta `null`), tabellino/sostituzioni, handoff fra sessioni. Il punteggio LIVE non viene ancora esposto da una rotta pubblica dedicata: `GET /api/v1/public/matches/{id}/scoreboard` continua a richiedere una partita `completed`.
 
 ### Custodia dei comandi offline per riconciliazione (migrazione `0012`)
 
