@@ -7,11 +7,14 @@ import {
   parseMobileFilterLists,
   parseMobileMatchdays,
   parseMobileMatchDetail,
+  mobileScopeEchoMismatch,
   parseMobileParticipantRows,
+  parseMobileScopeEcho,
   type MobileCsiClient,
   type MobileDiscoveryScope,
   type MobileField,
   type MobileMatchFacts,
+  type MobileResultDocument,
 } from "@myteam/integrations";
 import type { AdminActor } from "./auth.js";
 import { DomainError } from "./errors.js";
@@ -90,6 +93,18 @@ function matchFacts(match: MobileMatchFacts) {
 }
 
 /**
+ * The provider echo must name the scope that was asked for. Anything else is a
+ * provider-side redirect to another group and can never be bound to the
+ * selected one, so it is a fail-closed scope mismatch.
+ */
+function requireScopeEcho(document: MobileResultDocument, scope: MobileDiscoveryScope): void {
+  const echo = parseMobileScopeEcho(document.json);
+  if (echo.data === null || mobileScopeEchoMismatch(echo.data, scope) !== null) {
+    throw new DomainError(502, "csi_mobile_scope_mismatch");
+  }
+}
+
+/**
  * Mobile-only discovery endpoints. Every provider call is one guarded GET:
  * network flag, durable serial lease, global gap and durable stop apply. No
  * browser ever talks to CSI and nothing is fetched on page load.
@@ -147,26 +162,29 @@ export function registerCsiMobileDiscoveryRoutes(
     async (request) => {
       const scope = discoveryScope(request.body);
       requireNetwork();
-      const document = await call(actorOf(request), `discovery:${scopeKey(scope)}`, (client) =>
-        client.getDiscovery("filtri_list", scope, { appVersion: runtime.appVersion }),
-      );
-      const parsed = parseMobileFilterLists(document.json);
-      if (parsed.data === null) {
-        throw new DomainError(502, "csi_mobile_filters_not_parsable");
-      }
-      return {
-        asOf: csiMobileCommitteeBootstrapView().asOf,
-        source: "mobile-api" as const,
-        stage: stageOf(scope),
-        committee: { code: scope.comitato, label: committeeLabel(scope.comitato) },
-        scope: { ...scope },
-        sports: parsed.data.sports,
-        competitions: parsed.data.competitions,
-        groups: parsed.data.groups,
-        competitionHeader: parsed.data.competitionHeader,
-        observedAt: document.fetchedAt,
-        diagnostics: safeDiagnostics(parsed.diagnostics),
-      };
+      // Parsing and validation live inside the lease: a syntactically valid
+      // HTTP 200 with unusable lists must still trip the durable stop.
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+        const document = await client.getDiscovery("filtri_list", scope, { appVersion: runtime.appVersion });
+        const parsed = parseMobileFilterLists(document.json);
+        if (parsed.data === null) {
+          throw new DomainError(502, "csi_mobile_filters_not_parsable");
+        }
+        requireScopeEcho(document, scope);
+        return {
+          asOf: csiMobileCommitteeBootstrapView().asOf,
+          source: "mobile-api" as const,
+          stage: stageOf(scope),
+          committee: { code: scope.comitato, label: committeeLabel(scope.comitato) },
+          scope: { ...scope },
+          sports: parsed.data.sports,
+          competitions: parsed.data.competitions,
+          groups: parsed.data.groups,
+          competitionHeader: parsed.data.competitionHeader,
+          observedAt: document.fetchedAt,
+          diagnostics: safeDiagnostics(parsed.diagnostics),
+        };
+      });
     },
   );
 
@@ -176,21 +194,22 @@ export function registerCsiMobileDiscoveryRoutes(
     async (request) => {
       const scope = discoveryScope(request.body);
       requireNetwork();
-      const document = await call(actorOf(request), `discovery:${scopeKey(scope)}`, (client) =>
-        client.getDiscovery("classifica", scope, { appVersion: runtime.appVersion }),
-      );
-      const parsed = parseMobileParticipantRows(document.json);
-      if (parsed.data === null) {
-        throw new DomainError(502, "csi_mobile_participants_not_parsable");
-      }
-      return {
-        source: "mobile-api" as const,
-        scope: { ...scope },
-        teams: parsed.data.teams.map((team) => ({ namespace: "mobile-team-code" as const, id: team.code, label: team.name, club: team.club })),
-        observedCount: parsed.data.observedCount,
-        observedAt: document.fetchedAt,
-        diagnostics: safeDiagnostics(parsed.diagnostics),
-      };
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+        const document = await client.getDiscovery("classifica", scope, { appVersion: runtime.appVersion });
+        const parsed = parseMobileParticipantRows(document.json);
+        if (parsed.data === null) {
+          throw new DomainError(502, "csi_mobile_participants_not_parsable");
+        }
+        requireScopeEcho(document, scope);
+        return {
+          source: "mobile-api" as const,
+          scope: { ...scope },
+          teams: parsed.data.teams.map((team) => ({ namespace: "mobile-team-code" as const, id: team.code, label: team.name, club: team.club })),
+          observedCount: parsed.data.observedCount,
+          observedAt: document.fetchedAt,
+          diagnostics: safeDiagnostics(parsed.diagnostics),
+        };
+      });
     },
   );
 
@@ -200,24 +219,25 @@ export function registerCsiMobileDiscoveryRoutes(
     async (request) => {
       const scope = discoveryScope(request.body);
       requireNetwork();
-      const document = await call(actorOf(request), `discovery:${scopeKey(scope)}`, (client) =>
-        client.getDiscovery("incontro_list", scope, { appVersion: runtime.appVersion }),
-      );
-      const parsed = parseMobileMatchdays(document.json);
-      if (parsed.data === null) {
-        throw new DomainError(502, "csi_mobile_calendar_not_parsable");
-      }
-      return {
-        source: "mobile-api" as const,
-        scope: { ...scope },
-        matchdays: parsed.data.map((matchday) => ({
-          key: matchday.matchdayKey,
-          calendarDateRaw: value(matchday.calendarDateRaw),
-          matches: (matchday.matches.state === "present" ? matchday.matches.value : []).map(matchFacts),
-        })),
-        observedAt: document.fetchedAt,
-        diagnostics: safeDiagnostics(parsed.diagnostics),
-      };
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+        const document = await client.getDiscovery("incontro_list", scope, { appVersion: runtime.appVersion });
+        const parsed = parseMobileMatchdays(document.json);
+        if (parsed.data === null) {
+          throw new DomainError(502, "csi_mobile_calendar_not_parsable");
+        }
+        requireScopeEcho(document, scope);
+        return {
+          source: "mobile-api" as const,
+          scope: { ...scope },
+          matchdays: parsed.data.map((matchday) => ({
+            key: matchday.matchdayKey,
+            calendarDateRaw: value(matchday.calendarDateRaw),
+            matches: (matchday.matches.state === "present" ? matchday.matches.value : []).map(matchFacts),
+          })),
+          observedAt: document.fetchedAt,
+          diagnostics: safeDiagnostics(parsed.diagnostics),
+        };
+      });
     },
   );
 
@@ -237,20 +257,24 @@ export function registerCsiMobileDiscoveryRoutes(
     async (request) => {
       const scope = discoveryScope(request.body);
       requireNetwork();
-      const document = await call(actorOf(request), `discovery:${scopeKey(scope)}:match`, (client) =>
-        client.getDiscovery("incontro_singolo", scope, { appVersion: runtime.appVersion, incontro: request.body.matchCode }),
-      );
-      const parsed = parseMobileMatchDetail(document.json);
-      if (parsed.data === null) {
-        throw new DomainError(502, "csi_mobile_match_not_parsable");
-      }
-      return {
-        source: "mobile-api" as const,
-        scope: { ...scope },
-        match: matchFacts(parsed.data),
-        observedAt: document.fetchedAt,
-        diagnostics: safeDiagnostics(parsed.diagnostics),
-      };
+      return call(actorOf(request), `discovery:${scopeKey(scope)}:match`, async (client) => {
+        const document = await client.getDiscovery("incontro_singolo", scope, {
+          appVersion: runtime.appVersion,
+          incontro: request.body.matchCode,
+        });
+        const parsed = parseMobileMatchDetail(document.json);
+        if (parsed.data === null) {
+          throw new DomainError(502, "csi_mobile_match_not_parsable");
+        }
+        requireScopeEcho(document, scope);
+        return {
+          source: "mobile-api" as const,
+          scope: { ...scope },
+          match: matchFacts(parsed.data),
+          observedAt: document.fetchedAt,
+          diagnostics: safeDiagnostics(parsed.diagnostics),
+        };
+      });
     },
   );
 }

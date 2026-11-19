@@ -81,6 +81,8 @@ export {
   parseMobileFilterLists,
   parseMobileParticipantRows,
   parseMobileCommitteeList,
+  parseMobileScopeEcho,
+  mobileScopeEchoMismatch,
   CSI_MOBILE_COMMITTEE_BOOTSTRAP,
   CSI_MOBILE_COMMITTEE_BOOTSTRAP_AS_OF,
   CSI_MOBILE_COMMITTEE_BOOTSTRAP_STALE_AFTER_DAYS,

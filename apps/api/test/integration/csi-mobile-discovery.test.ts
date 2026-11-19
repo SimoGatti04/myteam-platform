@@ -19,30 +19,31 @@ const APP_VERSION = "4.0.5+67";
 const option = (id: string, label: string) => ({ ID: id, Text: label });
 
 /** Captured `filtri_list` cascade shape; synthetic labels only. */
-function filtersBody(): unknown {
+function filtersBody(echo: Record<string, string | null>): unknown {
   return {
     login_error: 0,
     list_sport: [option("CAL", "Calcio"), option("MAS", "Calcio a 5 Maschile")],
     list_campionato: [option("203", "Dilettanti A5 Gruppo C")],
     list_girone: [option("F", "Girone F")],
-    filtri: { TACSICodiceComitato: "024", CODGRUPPO: "MAS" },
+    filtri: echo,
     testata_campionato: { NomeCampionato: "Dilettanti A5 Gruppo C" },
   };
 }
 
 /** Captured `classifica` shape: 11 rows, one with provider code `0551`. */
-function classificaBody(): unknown {
+function classificaBody(echo: Record<string, string | null>): unknown {
   const rows = Array.from({ length: 10 }, (_, index) => ({
     CODICE: `07${index.toString().padStart(2, "0")}`,
     NOME: `Squadra ${String.fromCharCode(65 + index)}`,
     SOCIETA: "Polisportiva Test",
   }));
   rows.push({ CODICE: "0551", NOME: "MAPI GROUP", SOCIETA: "Associazione Test" });
-  return { login_error: 0, classifica_list: rows };
+  return { login_error: 0, classifica_list: rows, filtri: echo };
 }
 
-function calendarBody(): unknown {
+function calendarBody(echo: Record<string, string | null>): unknown {
   return {
+    filtri: echo,
     giornate_list: {
       G001: {
         DATA_CALENDARIO: "13/09/2026",
@@ -65,8 +66,9 @@ function calendarBody(): unknown {
   };
 }
 
-function matchBody(): unknown {
+function matchBody(echo: Record<string, string | null>): unknown {
   return {
+    filtri: echo,
     incontro: {
       INCONTRO: "8000001",
       SQUADRA1: "0551",
@@ -84,6 +86,19 @@ interface StubState {
   calls: string[];
   seenUrls: string[];
   failWith?: number;
+  /** Simulates a provider answering a different group than the selected one. */
+  scopeEchoOverride?: Record<string, string | null>;
+  /** Simulates an HTTP 200 whose discovery lists are unusable. */
+  malformedFilters?: boolean;
+}
+
+const scopeKeys = ["TACSICodiceComitato", "CODGRUPPO", "CODICE_CAMPIONATO", "GIRONE"] as const;
+
+/** Provider echo: exactly what the request selected, nulls elsewhere. */
+function echoOf(url: URL, override?: Record<string, string | null>): Record<string, string | null> {
+  const echo: Record<string, string | null> = {};
+  for (const key of scopeKeys) echo[key] = url.searchParams.get(key);
+  return { ...echo, ...override };
 }
 
 /** One offline fetch stub: dispatches the observed `action` to a synthetic body. */
@@ -94,12 +109,16 @@ function stubClient(state: StubState, maxRequests = 8): MobileCsiClient {
     state.calls.push(action);
     state.seenUrls.push(url.toString());
     const status = state.failWith ?? 200;
+    const echo = echoOf(url, state.scopeEchoOverride);
     const body = status === 200
-      ? action === "filtri_list" ? filtersBody()
-        : action === "classifica" ? classificaBody()
-          : action === "incontro_list" ? calendarBody()
-            : action === "incontro_singolo" ? matchBody()
-              : { login_error: 0 }
+      ? action === "filtri_list"
+        ? state.malformedFilters === true
+          ? { login_error: 0, list_sport: [{ ID: "MAS", Text: "Calcio a 5 Maschile" }], list_girone: [], filtri: echo }
+          : filtersBody(echo)
+        : action === "classifica" ? classificaBody(echo)
+          : action === "incontro_list" ? calendarBody(echo)
+            : action === "incontro_singolo" ? matchBody(echo)
+              : { login_error: 0, filtri: echo }
       : { login_error: 0 };
     return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   };
@@ -298,6 +317,52 @@ test("unknown committees and out-of-order levels are rejected before any fetch",
     });
     assert.equal(tooDeep.statusCode, 400, tooDeep.payload);
     assert.equal(state.calls.length, 0);
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
+test("an HTTP 200 with unusable lists releases the lease as a failure and opens the durable stop", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const state: StubState = { calls: [], seenUrls: [], malformedFilters: true };
+  const application = app(data, { networkEnabled: true, cooldownSeconds: 0, client: stubClient(state) });
+  const filtersPath = "/api/v1/admin/integrations/csi/mobile/discovery/filters";
+  try {
+    const malformed = await application.inject({ method: "POST", url: filtersPath, headers, payload: { committeeCode: "024" } });
+    assert.equal(malformed.statusCode, 502, malformed.payload);
+    assert.equal(malformed.json<{ error: string }>().error, "csi_mobile_filters_not_parsable");
+    assert.equal(state.calls.length, 1);
+
+    const stopped = await application.inject({
+      method: "POST", url: filtersPath, headers, payload: { committeeCode: "024", groupCode: "MAS" },
+    });
+    assert.equal(stopped.statusCode, 409, stopped.payload);
+    assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
+    assert.equal(state.calls.length, 1, "a parse failure must not allow another outbound GET");
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
+test("a provider scope echo for another group is a fail-closed mismatch that opens the durable stop", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const state: StubState = { calls: [], seenUrls: [], scopeEchoOverride: { GIRONE: "G" } };
+  const application = app(data, { networkEnabled: true, cooldownSeconds: 0, client: stubClient(state) });
+  const filtersPath = "/api/v1/admin/integrations/csi/mobile/discovery/filters";
+  try {
+    const mismatch = await application.inject({ method: "POST", url: filtersPath, headers, payload: fullScope });
+    assert.equal(mismatch.statusCode, 502, mismatch.payload);
+    assert.equal(mismatch.json<{ error: string }>().error, "csi_mobile_scope_mismatch");
+    assert.equal(state.calls.length, 1);
+
+    const stopped = await application.inject({
+      method: "POST", url: "/api/v1/admin/integrations/csi/mobile/discovery/participants", headers, payload: fullScope,
+    });
+    assert.equal(stopped.statusCode, 409, stopped.payload);
+    assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
+    assert.equal(state.calls.length, 1, "a wrong-group answer must not allow another outbound GET");
   } finally {
     await application.close();
     await data.cleanup();

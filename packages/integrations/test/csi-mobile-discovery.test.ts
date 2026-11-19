@@ -5,9 +5,11 @@ import {
   buildMobileDiscoveryUrl,
   csiMobileCommitteeBootstrapView,
   findCsiMobileCommittee,
+  mobileScopeEchoMismatch,
   parseMobileCommitteeList,
   parseMobileFilterLists,
   parseMobileParticipantRows,
+  parseMobileScopeEcho,
 } from "../src/csi/mobile/index.js";
 
 const APP_VERSION = "4.0.5+67";
@@ -142,14 +144,21 @@ test("participants parse 11 classification rows incl. 0551 with no fabricated ra
   for (const team of result.data.teams) assert.equal("rank" in team, false);
 });
 
-test("participants skip invalid rows but fail when the whole list is unusable", () => {
+test("a partial participant list fails closed instead of dropping malformed rows", () => {
   const partial = parseMobileParticipantRows({
     login_error: 0,
     classifica_list: [{ CODICE: "0551", NOME: "MAPI GROUP" }, { CODICE: "0701" }, { NOME: "Senza codice" }],
   });
-  assert.ok(partial.data);
-  assert.equal(partial.data.teams.length, 1);
+  assert.equal(partial.data, null);
   assert.equal(partial.diagnostics.filter((item) => item.code === "mobile_standing_row_invalid").length, 2);
+  assert.ok(partial.diagnostics.filter((item) => item.code === "mobile_standing_row_invalid").every((item) => item.severity === "error"));
+
+  const duplicated = parseMobileParticipantRows({
+    login_error: 0,
+    classifica_list: [{ CODICE: "0551", NOME: "MAPI GROUP" }, { CODICE: "0551", NOME: "MAPI GROUP bis" }],
+  });
+  assert.equal(duplicated.data, null);
+  assert.ok(duplicated.diagnostics.some((item) => item.code === "mobile_standing_duplicate_code" && item.severity === "error"));
 
   const empty = parseMobileParticipantRows({ login_error: 0, classifica_list: [] });
   assert.equal(empty.data, null);
@@ -157,6 +166,41 @@ test("participants skip invalid rows but fail when the whole list is unusable", 
 
   assert.equal(parseMobileParticipantRows({ login_error: 2, classifica_list: [] }).data, null);
   assert.equal(parseMobileParticipantRows({}).data, null);
+  assert.equal(parseMobileParticipantRows(participantsBody()).data?.teams.length, 11);
+});
+
+test("a missing cascade list is an error, an explicitly empty one is valid", () => {
+  const missing = parseMobileFilterLists(filtersBody({ list_campionato: undefined }));
+  assert.equal(missing.data, null);
+  assert.ok(missing.diagnostics.some((item) => item.code === "mobile_list_missing" && item.severity === "error"));
+
+  const early = parseMobileFilterLists(filtersBody({ list_campionato: [], list_girone: [] }));
+  assert.ok(early.data);
+  assert.deepEqual(early.data.competitions, []);
+  assert.deepEqual(early.data.groups, []);
+});
+
+test("the scope echo must name every selected level and tolerates null for the rest", () => {
+  const full = { comitato: "024", gruppo: "MAS", campionato: "203", girone: "F" } as const;
+  const echo = parseMobileScopeEcho({
+    login_error: 0,
+    filtri: { TACSICodiceComitato: "024", CODGRUPPO: "MAS", CODICE_CAMPIONATO: "203", GIRONE: "F", idUMComitato: 27 },
+  });
+  assert.ok(echo.data);
+  assert.equal(echo.data.idUMComitato, undefined, "numeric provider metadata is not a scope value");
+  assert.equal(mobileScopeEchoMismatch(echo.data, full), null);
+  assert.equal(mobileScopeEchoMismatch(echo.data, { ...full, girone: "G" }), "GIRONE");
+
+  const firstLevel = parseMobileScopeEcho({
+    login_error: 0,
+    filtri: { TACSICodiceComitato: "024", CODGRUPPO: null, CODICE_CAMPIONATO: "", GIRONE: null },
+  });
+  assert.ok(firstLevel.data);
+  assert.equal(mobileScopeEchoMismatch(firstLevel.data, { comitato: "024" }), null);
+  assert.equal(mobileScopeEchoMismatch(firstLevel.data, { comitato: "024", gruppo: "MAS" }), "CODGRUPPO");
+
+  assert.equal(parseMobileScopeEcho({ login_error: 0 }).data, null);
+  assert.equal(parseMobileScopeEcho({ login_error: 1, filtri: { TACSICodiceComitato: "024" } }).data, null);
 });
 
 test("committee bootstrap is a staleable 64-entry mobile-only cache with no personal data", () => {

@@ -13,6 +13,7 @@
  */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
 import type { MobileParseResult } from "./types.js";
+import type { MobileDiscoveryScope } from "./params.js";
 
 const MAX_OPTIONS = 2_000;
 
@@ -54,7 +55,8 @@ export interface MobileFilterLists {
 
 function parseOptions(value: unknown, path: string, diagnostics: Diagnostic[]): MobileOption[] {
   if (value === undefined) {
-    addDiagnostic(diagnostics, "mobile_list_missing", path);
+    // E47-E50 always publish all three lists (empty arrays allowed, absence not).
+    addDiagnostic(diagnostics, "mobile_list_missing", path, "error");
     return [];
   }
   if (!Array.isArray(value)) {
@@ -195,21 +197,22 @@ export function parseMobileParticipantRows(input: unknown): MobileParseResult<Mo
   rows.forEach((row, index) => {
     const path = `$.classifica_list[${index}]`;
     if (!isRecord(row)) {
-      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path);
+      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path, "error");
       return;
     }
     const teamCode = code(row.CODICE);
     const name = text(row.NOME);
     if (teamCode === null || name === null) {
-      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path);
+      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path, "error");
       return;
     }
     if (byCode.has(teamCode)) {
-      addDiagnostic(diagnostics, "mobile_standing_duplicate_code", path);
+      addDiagnostic(diagnostics, "mobile_standing_duplicate_code", path, "error");
       return;
     }
     byCode.set(teamCode, { code: teamCode, name, club: text(row.SOCIETA) });
   });
+  if (diagnostics.some((item) => item.severity === "error")) return { data: null, diagnostics };
   const teams = [...byCode.values()];
   if (teams.length === 0) {
     addDiagnostic(diagnostics, "mobile_participants_empty", "$.classifica_list", "error");
@@ -272,4 +275,49 @@ export function parseMobileCommitteeList(input: unknown): MobileParseResult<Mobi
     return { data: null, diagnostics };
   }
   return { data: [...byCode.values()], diagnostics };
+}
+
+/**
+ * Provider selection echo (`filtri`) of one discovery response.
+ *
+ * A selected level that the provider does not echo back exactly is a scope
+ * mismatch, never a silently accepted answer for a different competition.
+ * Unselected levels are not constrained: the capture shows them null/empty.
+ */
+export function parseMobileScopeEcho(input: unknown): MobileParseResult<Record<string, string | null>> {
+  const diagnostics: Diagnostic[] = [];
+  if (!isRecord(input)) {
+    addDiagnostic(diagnostics, "mobile_payload_invalid", "$", "error");
+    return { data: null, diagnostics };
+  }
+  if (loginFailed(input)) {
+    addDiagnostic(diagnostics, "mobile_login_error", "$.login_error", "error");
+    return { data: null, diagnostics };
+  }
+  const filters = scalarRecord(input.filtri, "$.filtri", diagnostics);
+  if (filters === null) {
+    addDiagnostic(diagnostics, "mobile_filtri_missing", "$.filtri", "error");
+    return { data: null, diagnostics };
+  }
+  if (diagnostics.some((item) => item.severity === "error")) return { data: null, diagnostics };
+  return { data: filters, diagnostics };
+}
+
+/** Returns the first selected level whose echo differs, or `null` when it matches. */
+export function mobileScopeEchoMismatch(
+  echo: Record<string, string | null>,
+  scope: MobileDiscoveryScope,
+): string | null {
+  const expected: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["TACSICodiceComitato", scope.comitato],
+    ["CODGRUPPO", scope.gruppo],
+    ["CODICE_CAMPIONATO", scope.campionato],
+    ["GIRONE", scope.girone],
+  ];
+  for (const [key, wanted] of expected) {
+    if (wanted === undefined) continue;
+    const published = echo[key];
+    if (typeof published !== "string" || published !== wanted) return key;
+  }
+  return null;
 }
