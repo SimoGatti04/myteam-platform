@@ -167,7 +167,7 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     const preview = previewResponse.json<{
       previewId: string; digest: string; applicable: boolean; mappingStatus: string; partial: boolean;
       acquisition: { surface: string; operation: string; requestPath: string; status: number };
-      plan: { matches: Array<{ externalId: string; action: string; reasons: string[] }>; safeMatchCount: number };
+      plan: { teams: Array<{ externalId: string; name: string; action: string }>; matches: Array<{ externalId: string; action: string; reasons: string[] }>; safeMatchCount: number };
     }>();
     assert.equal(preview.mappingStatus, "mapped");
     assert.equal(preview.applicable, true);
@@ -180,6 +180,14 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
       ["9000001", "create"],
       ["9000002", "create"],
       ["9000003", "create"],
+    ]);
+
+    // The review plan now carries the provider-published team name next to the
+    // opaque code, so the Admin UI never has to show a bare identifier.
+    assert.deepEqual(preview.plan.teams.map((team) => [team.externalId, team.name]).sort(), [
+      ["mobile:2002", "Squadra Beta"],
+      ["mobile:3003", "Squadra Gamma"],
+      ["mobile:4004", "Squadra Delta"],
     ]);
 
     // The acquisition used only the fixed anonymous parameter set: no cookie,
@@ -202,6 +210,33 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(stored.rows[0]?.snapshot.standings, null);
     assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.externalId).sort(), ["mobile:2002", "mobile:3003", "mobile:4004"]);
     assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.crestUrl), [null, null, null]);
+
+    // Cached binding-scoped catalog: real provider labels, zero extra fetches.
+    const catalogResponse = await app.inject({ method: "GET", url: `/api/v1/admin/integrations/csi/mobile/bindings/${seasonId}/${competitionId}/catalog`, headers });
+    assert.equal(catalogResponse.statusCode, 200, catalogResponse.payload);
+    const catalog = catalogResponse.json<{
+      surface: string;
+      seasonLabel: string;
+      competitionName: string;
+      scope: Record<string, string>;
+      sourceReference: string;
+      ourTeam: { code: string; name: string | null };
+      participants: Array<{ code: string; name: string; crestUrl: null }>;
+      stale: boolean;
+      diagnostics: Array<{ code: string }>;
+    }>();
+    assert.equal(catalog.surface, "mobile-api");
+    assert.equal(catalog.sourceReference, binding.canonicalSourceUrl);
+    assert.deepEqual(catalog.scope, mobileScope);
+    assert.deepEqual(catalog.participants, [
+      { code: "2002", name: "Squadra Beta", crestUrl: null },
+      { code: "4004", name: "Squadra Delta", crestUrl: null },
+      { code: "3003", name: "Squadra Gamma", crestUrl: null },
+    ]);
+    assert.deepEqual(catalog.ourTeam, { code: "1001", name: null });
+    assert.equal(catalog.stale, false);
+    assert.ok(catalog.diagnostics.some((item) => item.code === "our_team_name_not_in_cached_snapshot"));
+    assert.equal(requests.length, 1, "the cached catalog must never touch the provider");
 
     const applyPath = "/api/v1/admin/integrations/csi/apply";
     const applyPayload = { previewId: preview.previewId, digest: preview.digest, idempotencyKey: "csi-mobile-vertical-01", confirm: true };

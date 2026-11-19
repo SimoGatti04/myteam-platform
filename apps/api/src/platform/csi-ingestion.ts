@@ -10,6 +10,7 @@ import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, 
 import { canReplaceCsiField, digest, reconcileTrustedCsiPreview, strongestCsiAuthority } from "./csi-reconcile.js";
 import { discoverCsiCommittees, discoverCsiContexts, discoverCsiGroups, discoverCsiTeams } from "./csi-discovery.js";
 import { acquireCsiMobileNetworkLease, csiMobileStopReason } from "./csi-mobile-network-guard.js";
+import { readCsiMobileBindingCatalog } from "./csi-mobile-catalog.js";
 import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
@@ -24,17 +25,17 @@ export function csiObservedAtIsPlausible(observedAt: string, now = Date.now()): 
   const timestamp = Date.parse(observedAt);
   return Number.isFinite(timestamp) && timestamp <= now + MAX_FUTURE_SKEW_MS && timestamp >= now - MAX_SNAPSHOT_AGE_MS;
 }
-type Plan = { teams: Array<{ externalId: string; localId: string | null; action: "matched" | "create" | "ambiguous" | "skip"; reasons: string[] }>; matches: Array<{ externalId: string; localId: string | null; action: "create" | "update" | "review"; reasons: string[] }>; standings: { action: "create" | "review" | "skip"; reasons: string[] }; partial: boolean; safeMatchCount: number; reviewMatchCount: number; reviewReasons: string[] };
+type Plan = { teams: Array<{ externalId: string; name: string; localId: string | null; action: "matched" | "create" | "ambiguous" | "skip"; reasons: string[] }>; matches: Array<{ externalId: string; localId: string | null; action: "create" | "update" | "review"; reasons: string[] }>; standings: { action: "create" | "review" | "skip"; reasons: string[] }; partial: boolean; safeMatchCount: number; reviewMatchCount: number; reviewReasons: string[] };
 
 async function buildPlan(client: Pool | PoolClient, snapshot: CsiSnapshot): Promise<Plan> {
   const teams: Plan["teams"] = [];
   for (const team of snapshot.teams) {
     const alias = await client.query<{ local_id: string }>("SELECT local_id FROM csi_external_ids WHERE entity_type='opponent' AND season_id=$1 AND competition_id=$2 AND external_id=$3", [snapshot.seasonId, snapshot.competitionId, team.externalId]);
-    if (alias.rows[0]) { teams.push({ externalId: team.externalId, localId: alias.rows[0].local_id, action: "matched", reasons: ["provider_identity_bound"] }); continue; }
+    if (alias.rows[0]) { teams.push({ externalId: team.externalId, name: team.name, localId: alias.rows[0].local_id, action: "matched", reasons: ["provider_identity_bound"] }); continue; }
     const names = await client.query<{ id: string; name: string }>("SELECT id,name FROM opponents WHERE lower(btrim(name))=lower(btrim($1)) ORDER BY id", [team.name]);
-    if (names.rowCount === 1) teams.push({ externalId: team.externalId, localId: names.rows[0]!.id, action: "matched", reasons: ["unique_exact_name"] });
-    else if ((names.rowCount ?? 0) > 1) teams.push({ externalId: team.externalId, localId: null, action: "ambiguous", reasons: ["duplicate_local_name_requires_admin_binding"] });
-    else teams.push({ externalId: team.externalId, localId: null, action: "create", reasons: ["no_existing_opponent"] });
+    if (names.rowCount === 1) teams.push({ externalId: team.externalId, name: team.name, localId: names.rows[0]!.id, action: "matched", reasons: ["unique_exact_name"] });
+    else if ((names.rowCount ?? 0) > 1) teams.push({ externalId: team.externalId, name: team.name, localId: null, action: "ambiguous", reasons: ["duplicate_local_name_requires_admin_binding"] });
+    else teams.push({ externalId: team.externalId, name: team.name, localId: null, action: "create", reasons: ["no_existing_opponent"] });
   }
   const teamMap = new Map(snapshot.teams.map((t) => [t.externalId, teams.find((p) => p.externalId === t.externalId)!]));
   const matches: Plan["matches"] = [];
@@ -390,6 +391,14 @@ export function registerCsiIngestionRoutes(
     "/api/v1/admin/integrations/csi/bindings/:seasonId/:competitionId",
     { onRequest: admin, schema: { params: bindingParamsSchema } },
     async (request) => readAdminCsiSourceBinding(pool, request.params.seasonId, request.params.competitionId),
+  );
+  // Cached, binding-scoped catalog: no provider request, so it stays usable
+  // while both network transports are disabled. It never enumerates the
+  // provider; it only labels teams already present in the last acquisition.
+  app.get<{ Params: { seasonId: string; competitionId: string } }>(
+    "/api/v1/admin/integrations/csi/mobile/bindings/:seasonId/:competitionId/catalog",
+    { onRequest: admin, schema: { params: bindingParamsSchema } },
+    async (request) => readCsiMobileBindingCatalog(pool, request.params.seasonId, request.params.competitionId),
   );
   app.post<{ Body: Record<string, never> }>(
     "/api/v1/admin/integrations/csi/discovery-contexts",
