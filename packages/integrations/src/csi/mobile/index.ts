@@ -5,3 +5,5 @@ export * from "./client.js";
 export * from "./snapshot.js";
 export * from "./to-snapshot.js";
 export * from "./identity.js";
+export * from "./discovery.js";
+export * from "./committee-bootstrap.js";

@@ -107,3 +107,63 @@ export function buildMobileResultUrl(
   for (const [name, value] of params) url.searchParams.append(name, value);
   return url;
 }
+
+/**
+ * Partial scope for the discovery cascade.
+ *
+ * The observed drill-down is strictly monotonic: committee → sport
+ * (`CODGRUPPO`) → championship (`CODICE_CAMPIONATO`) → group (`GIRONE`). A later
+ * level is never sent without all the previous ones, and absent levels are
+ * omitted instead of being sent empty.
+ */
+export interface MobileDiscoveryScope {
+  /** `TACSICodiceComitato` — always required. */
+  comitato: string;
+  /** `CODGRUPPO` (sport code, e.g. `MAS`). */
+  gruppo?: string;
+  /** `CODICE_CAMPIONATO`. */
+  campionato?: string;
+  /** `GIRONE`. */
+  girone?: string;
+}
+
+/** Operations that legitimately accept a partial scope in the observed trace. */
+export type MobileDiscoveryOperation = "filtri_list" | "classifica" | "incontro_list" | "incontro_singolo";
+
+function requireStage(scope: MobileDiscoveryScope): void {
+  if (scope.girone !== undefined && scope.campionato === undefined) {
+    throw new IntegrationError("configuration_invalid", "CSI mobile discovery requires the championship before the group");
+  }
+  if (scope.campionato !== undefined && scope.gruppo === undefined) {
+    throw new IntegrationError("configuration_invalid", "CSI mobile discovery requires the sport before the championship");
+  }
+}
+
+/**
+ * Query for one partial-scope discovery GET.
+ *
+ * Differences from {@link buildMobileResultUrl} are limited to what the capture
+ * attests: `filtri_list` also carries `json=1`, and the scope levels may be
+ * absent. The personal identifier and any credential are still never added, and
+ * `OnlyCount` (the empty-selection probe) is never added.
+ */
+export function buildMobileDiscoveryUrl(
+  operation: MobileDiscoveryOperation,
+  scope: MobileDiscoveryScope,
+  options: MobileRequestOptions,
+): URL {
+  requireStage(scope);
+  const url = new URL(CSI_MOBILE_ENDPOINT);
+  const params: Array<[string, string]> = [
+    ["action", MOBILE_OPERATION_ACTIONS[operation]],
+    ["AppVersion", requireValue(options.appVersion, "AppVersion")],
+    ["TACSICodiceComitato", requireValue(scope.comitato, "TACSICodiceComitato")],
+  ];
+  if (scope.gruppo !== undefined) params.push(["CODGRUPPO", requireValue(scope.gruppo, "CODGRUPPO")]);
+  if (scope.campionato !== undefined) params.push(["CODICE_CAMPIONATO", requireValue(scope.campionato, "CODICE_CAMPIONATO")]);
+  if (scope.girone !== undefined) params.push(["GIRONE", requireValue(scope.girone, "GIRONE")]);
+  if (operation === "filtri_list") params.push(["json", "1"]);
+  if (operation === "incontro_singolo") params.push(["INCONTRO", requireValue(options.incontro, "INCONTRO")]);
+  for (const [name, value] of params) url.searchParams.append(name, value);
+  return url;
+}

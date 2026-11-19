@@ -42,6 +42,22 @@ export interface CsiMobileNetworkLease {
   release(outcome: { ok: boolean; reason?: string }): Promise<void>;
 }
 
+/** Fails closed and keeps source error codes stable without leaking details. */
+export function csiMobileAcquisitionError(error: unknown): DomainError {
+  if (error instanceof DomainError) return error;
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
+  switch (code) {
+    case "rate_limited":
+      return new DomainError(429, "csi_mobile_source_rate_limited");
+    case "campaign_stopped":
+      return new DomainError(429, "csi_mobile_campaign_stopped");
+    case "timeout":
+      return new DomainError(504, "csi_mobile_source_timeout");
+    default:
+      return new DomainError(502, "csi_mobile_source_unavailable");
+  }
+}
+
 /** Stable, non-sensitive reason codes for the durable stop journal. */
 export function csiMobileStopReason(error: unknown): string {
   if (typeof error === "object" && error !== null && "code" in error) {
@@ -154,4 +170,30 @@ function releaseClient(client: PoolClient): void {
   } catch {
     // The pool already dropped the connection; the advisory lock dies with it.
   }
+}
+
+/**
+ * Run exactly one guarded provider acquisition.
+ *
+ * The lease is taken before `run` builds any transport, so the serial lock, the
+ * global gap and the durable stop all apply. A thrown error releases the lease
+ * with a stop reason and is mapped to a stable `DomainError`.
+ */
+export async function withCsiMobileLease<T>(
+  pool: Pick<Pool, "connect">,
+  scopeKey: string,
+  cooldownSeconds: number,
+  actorSubject: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const lease = await acquireCsiMobileNetworkLease(pool, scopeKey, cooldownSeconds, actorSubject);
+  let result: T;
+  try {
+    result = await run();
+  } catch (error) {
+    await lease.release({ ok: false, reason: csiMobileStopReason(error) });
+    throw csiMobileAcquisitionError(error);
+  }
+  await lease.release({ ok: true });
+  return result;
 }

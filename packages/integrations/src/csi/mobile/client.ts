@@ -17,8 +17,11 @@ import { csiImpit, createImpitTransport } from "../../acquire/impit-transport.js
 import { assertPublicAddresses } from "../../security/url-policy.js";
 import {
   CSI_MOBILE_HOST,
+  buildMobileDiscoveryUrl,
   buildMobileResultUrl,
   type MobileGroupScope,
+  type MobileDiscoveryOperation,
+  type MobileDiscoveryScope,
   type MobileRequestOptions,
   type MobileResultOperation,
 } from "./params.js";
@@ -232,6 +235,26 @@ export class MobileCsiClient {
     scope: MobileGroupScope,
     options: MobileRequestOptions,
   ): Promise<MobileResultDocument> {
+    return this.#execute(buildMobileResultUrl(operation, scope, options), operation);
+  }
+
+  /**
+   * One partial-scope discovery GET (`filtri_list` cascade, participants,
+   * calendar, single match). It shares the exact same budget, stop and
+   * validation path as {@link get}: only the URL builder differs.
+   */
+  async getDiscovery(
+    operation: MobileDiscoveryOperation,
+    scope: MobileDiscoveryScope,
+    options: MobileRequestOptions,
+  ): Promise<MobileResultDocument> {
+    return this.#execute(buildMobileDiscoveryUrl(operation, scope, options), operation);
+  }
+
+  async #execute(
+    url: URL,
+    operation: MobileResultOperation | MobileDiscoveryOperation,
+  ): Promise<MobileResultDocument> {
     if (this.#stop !== null) {
       throw new IntegrationError("campaign_stopped", "CSI mobile campaign is stopped", {
         details: { reason: this.#stop.reason },
@@ -242,7 +265,6 @@ export class MobileCsiClient {
         details: { maxRequests: this.#maxRequests },
       });
     }
-    const url = buildMobileResultUrl(operation, scope, options);
     this.#validate(url);
 
     if (this.#resolveHost !== undefined) {

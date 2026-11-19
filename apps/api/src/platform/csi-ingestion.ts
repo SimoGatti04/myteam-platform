@@ -9,8 +9,9 @@ import { DomainError } from "./errors.js";
 import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput, type CsiSourceBindingRequest, type CsiSourceBindingWriteInput } from "./csi-source-bindings.js";
 import { canReplaceCsiField, digest, reconcileTrustedCsiPreview, strongestCsiAuthority } from "./csi-reconcile.js";
 import { discoverCsiCommittees, discoverCsiContexts, discoverCsiGroups, discoverCsiTeams } from "./csi-discovery.js";
-import { acquireCsiMobileNetworkLease, csiMobileStopReason } from "./csi-mobile-network-guard.js";
+import { acquireCsiMobileNetworkLease, csiMobileStopReason, withCsiMobileLease } from "./csi-mobile-network-guard.js";
 import { readCsiMobileBindingCatalog } from "./csi-mobile-catalog.js";
+import { DEFAULT_CSI_MOBILE_APP_VERSION, registerCsiMobileDiscoveryRoutes } from "./csi-mobile-discovery.js";
 import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
@@ -160,21 +161,7 @@ type MobileCalendar = {
   matchdays: NonNullable<ReturnType<typeof parseMobileMatchdays>["data"]>;
 };
 
-/** Fails closed and keeps source error codes stable without leaking details. */
-export function csiMobileAcquisitionError(error: unknown): DomainError {
-  if (error instanceof DomainError) return error;
-  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
-  switch (code) {
-    case "rate_limited":
-      return new DomainError(429, "csi_mobile_source_rate_limited");
-    case "campaign_stopped":
-      return new DomainError(429, "csi_mobile_campaign_stopped");
-    case "timeout":
-      return new DomainError(504, "csi_mobile_source_timeout");
-    default:
-      return new DomainError(502, "csi_mobile_source_unavailable");
-  }
-}
+export { csiMobileAcquisitionError } from "./csi-mobile-network-guard.js";
 
 async function acquireMobileCalendar(
   runtime: CsiMobileRuntimeConfig,
@@ -219,12 +206,13 @@ export async function createServerCsiMobilePreview(
   // per-request client can never reset the attempt budget. Any failure closes
   // the circuit until an operator clears it.
   const scopeKey = `${binding.seasonId}:${binding.competitionId}`;
-  const lease = await acquireCsiMobileNetworkLease(pool, scopeKey, runtime.cooldownSeconds, actor.subject);
-  const { document, parsed, matchdays } = await acquireMobileCalendar(runtime, scope, body).catch(async (error: unknown) => {
-    await lease.release({ ok: false, reason: csiMobileStopReason(error) });
-    throw csiMobileAcquisitionError(error);
-  });
-  await lease.release({ ok: true });
+  const { document, parsed, matchdays } = await withCsiMobileLease(
+    pool,
+    scopeKey,
+    runtime.cooldownSeconds,
+    actor.subject,
+    () => acquireMobileCalendar(runtime, scope, body),
+  );
   const mapped = mobileMatchdaysToSnapshot({
     matchdays,
     scope,
@@ -311,6 +299,8 @@ export interface CsiRouteRuntimeOptions {
   mobileNetworkEnabled?: boolean;
   /** Prudent cooldown between `mobile-api` attempts on one binding. */
   mobileCooldownSeconds?: number;
+  /** Captured `AppVersion`; server-side, never an Admin UI field. */
+  mobileAppVersion?: string;
 }
 
 export function registerCsiIngestionRoutes(
@@ -336,6 +326,12 @@ export function registerCsiIngestionRoutes(
     if (!verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
     actors.set(request, await verifyAdminToken(request.headers.authorization));
   };
+  registerCsiMobileDiscoveryRoutes(app, pool, admin, (request) => actors.get(request)!, {
+    networkEnabled: mobileNetworkEnabled,
+    cooldownSeconds: mobileCooldownSeconds,
+    appVersion: runtime.mobileAppVersion ?? DEFAULT_CSI_MOBILE_APP_VERSION,
+    clientFactory: () => mobileClient ?? createMobileCsiClient({ maxRequests: 1 }),
+  });
   const bindingCommon = {
     seasonSegment: { type: "string", minLength: 1, maxLength: 160 },
     expectedStandingsRows: { type: "integer", minimum: 2, maximum: 100 },
