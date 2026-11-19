@@ -216,9 +216,11 @@ test("admin reconciliation inbox reads custody rows without exposing secrets or 
     }, "second-raw-proof-0123456789abcdefghijkl");
     const third = await enqueueFor(secondMatchId, "ios-client-2", { minute: 45, reason: "card" }, "third-raw-proof-0123456789abcdefghijkl");
 
-    // Deterministic ordering is achieved by controlling the server timestamp in this disposable schema.
+    // Deterministic ordering in this disposable schema: oldest timestamp (10:00) goes to
+    // `first`, then 11:00 to `second`, then 12:00 to `third`, so the route's real
+    // `ORDER BY received_at DESC` must return [third, second, first].
     const stamp = ["2026-11-19T10:00:00.000Z", "2026-11-19T11:00:00.000Z", "2026-11-19T12:00:00.000Z"];
-    const ordered = [third, second, first];
+    const ordered = [first, second, third];
     for (const [index, item] of ordered.entries()) {
       await pool.query("UPDATE live_offline_commands SET received_at = $2 WHERE id = $1", [item.receipt.receiptId, stamp[index]]);
     }
