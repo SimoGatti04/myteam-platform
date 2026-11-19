@@ -106,20 +106,30 @@ async function fixture(): Promise<Fixture> {
   };
 }
 
-async function bindMobile(app: ReturnType<typeof createApp>, data: Fixture): Promise<void> {
+async function bindMobileFor(
+  app: ReturnType<typeof createApp>,
+  data: Fixture,
+  competitionId: string,
+  teamCode: string,
+  group: string,
+): Promise<void> {
   const response = await app.inject({
     method: "PUT",
-    url: `/api/v1/admin/integrations/csi/bindings/${data.seasonId}/${data.competitionId}`,
+    url: `/api/v1/admin/integrations/csi/bindings/${data.seasonId}/${competitionId}`,
     headers,
     payload: {
       seasonSegment: "26",
-      mobileScope: { comitato: "0001", campionato: "C0001", gruppo: "G0001", girone: "F" },
+      mobileScope: { comitato: "0001", campionato: "C0001", gruppo: group, girone: "F" },
       expectedStandingsRows: 2,
-      ourTeam: { namespace: "mobile-team-code", value: "1001", confidence: "observed" },
+      ourTeam: { namespace: "mobile-team-code", value: teamCode, confidence: "observed" },
       enabled: true,
     },
   });
   assert.equal(response.statusCode, 200, response.payload);
+}
+
+async function bindMobile(app: ReturnType<typeof createApp>, data: Fixture): Promise<void> {
+  await bindMobileFor(app, data, data.competitionId, "1001", "G0001");
 }
 
 function app(data: Fixture, options: { networkEnabled?: boolean; cooldownSeconds?: number; client?: MobileCsiClient }) {
@@ -182,7 +192,7 @@ test("concurrent clicks serialize to a single in-flight acquisition", { skip: !d
   }
 });
 
-test("a prudent per-binding cooldown blocks rapid repeats", { skip: !databaseUrl }, async () => {
+test("the global minimum gap blocks rapid repeats", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const calls = { calls: 0 };
   const client = stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls);
@@ -225,6 +235,52 @@ test("a source failure opens a durable circuit that survives a restart", { skip:
     assert.equal(healthy.calls, 0, "no acquisition after a source restriction signal");
   } finally {
     await second.close();
+    await data.cleanup();
+  }
+});
+
+test("the global gap also blocks a different binding and expires on the journal clock", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const otherCompetitionId = randomUUID();
+  await data.pool.query(
+    "INSERT INTO competitions(id,name,category,is_official) VALUES($1,'CSI guard league two','league',true)",
+    [otherCompetitionId],
+  );
+  const calls = { calls: 0 };
+  const client = stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls);
+  const application = app(data, { networkEnabled: true, cooldownSeconds: 300, client });
+  try {
+    await bindMobileFor(application, data, data.competitionId, "1001", "G0001");
+    await bindMobileFor(application, data, otherCompetitionId, "3003", "G0002");
+
+    const first = await application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" },
+    });
+    assert.equal(first.statusCode, 200, first.payload);
+
+    // A second, different binding right afterwards does not reset the interval.
+    const second = await application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test" },
+    });
+    assert.equal(second.statusCode, 429, second.payload);
+    assert.equal(second.json<{ error: string }>().error, "csi_mobile_cooldown_active");
+    assert.equal(calls.calls, 1, "alternating bindings cannot bypass the global gap");
+
+    // Advance the journal clock instead of sleeping 30+ seconds.
+    await data.pool.query(
+      "UPDATE audit_events SET recorded_at = now() - interval '1 hour' WHERE entity_type=$1 AND operation=$2",
+      ["csi_mobile_network", "mobile_network_attempt"],
+    );
+    const third = await application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test" },
+    });
+    assert.equal(third.statusCode, 200, third.payload);
+    assert.equal(calls.calls, 2, "the gap applies globally and then expires");
+  } finally {
+    await application.close();
     await data.cleanup();
   }
 });

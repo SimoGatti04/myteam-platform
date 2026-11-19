@@ -36,23 +36,30 @@ export interface OidcAdminConfig {
   jwksUrl?: string;
 }
 
-/** Default cooldown between two `mobile-api` attempts on the same binding. */
-export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 21_600;
+/**
+ * Default global gap between two `mobile-api` attempts, across every binding
+ * (owner decision 19/11). The fixed call budget was revoked, the protections
+ * were not: consecutive GETs are never closer than the minimum interval.
+ */
+export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 45;
+/** Owner decision 19/11: at least 30 s between any two consecutive mobile GETs. */
+export const MIN_CSI_MOBILE_COOLDOWN_SECONDS = 30;
 const MAX_CSI_MOBILE_COOLDOWN_SECONDS = 86_400;
 
 /**
  * Cooldown policy is configurable instead of a hidden fixed rate: an operator
- * may raise it to be more conservative, never below the six-hour cadence.
- * Tests can inject a shorter cooldown through AppOptions, not environment.
- * Absent or empty means the prudent default; anything malformed fails at boot.
+ * may raise it to be more conservative, never below the 30 s global minimum.
+ * Tests can inject a shorter gap through AppOptions, not through the
+ * environment. Absent or empty means the default; anything malformed fails at
+ * boot.
  */
 export function loadCsiMobileCooldown(raw: string | undefined): number {
   const value = raw?.trim() ?? "";
   if (value === "") return DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS;
   const seconds = Number(value);
-  if (!Number.isInteger(seconds) || seconds < DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS || seconds > MAX_CSI_MOBILE_COOLDOWN_SECONDS) {
+  if (!Number.isInteger(seconds) || seconds < MIN_CSI_MOBILE_COOLDOWN_SECONDS || seconds > MAX_CSI_MOBILE_COOLDOWN_SECONDS) {
     throw new Error(
-      `CSI_MOBILE_COOLDOWN_SECONDS must be an integer between ${DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS} and ${MAX_CSI_MOBILE_COOLDOWN_SECONDS}; received: ${value}`,
+      `CSI_MOBILE_COOLDOWN_SECONDS must be an integer between ${MIN_CSI_MOBILE_COOLDOWN_SECONDS} and ${MAX_CSI_MOBILE_COOLDOWN_SECONDS}; received: ${value}`,
     );
   }
   return seconds;

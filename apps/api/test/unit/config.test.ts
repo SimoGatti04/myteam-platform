@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, loadConfig, loadOidcAdminConfig } from "../../src/config.js";
+import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, MIN_CSI_MOBILE_COOLDOWN_SECONDS, loadConfig, loadOidcAdminConfig } from "../../src/config.js";
 
 test("OIDC configuration is optional locally but partial configuration fails", () => {
   assert.equal(loadOidcAdminConfig({}), undefined);
@@ -93,20 +93,24 @@ test("CSI network transports stay off by default and the admin plane is separate
     CSI_INGESTION_ENABLED: "true",
     CSI_HTML_NETWORK_ENABLED: "true",
     CSI_MOBILE_NETWORK_ENABLED: "true",
-    CSI_MOBILE_COOLDOWN_SECONDS: "21600",
+    CSI_MOBILE_COOLDOWN_SECONDS: "45",
   });
   assert.equal(enabled.csiIngestionEnabled, true);
   assert.equal(enabled.csiHtmlNetworkEnabled, true);
   assert.equal(enabled.csiMobileNetworkEnabled, true);
-  assert.equal(enabled.csiMobileCooldownSeconds, 21600);
+  assert.equal(enabled.csiMobileCooldownSeconds, 45);
 });
 
-test("the mobile cooldown policy is configurable but fails closed when malformed", () => {
-  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
-  assert.equal(DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, 21600);
-  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "21600" }).csiMobileCooldownSeconds, 21600);
-  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "86400" }).csiMobileCooldownSeconds, 86400);
-  for (const bad of ["-1", "0", "59", "60", "120", "21599", "1.5", "abc", "90000"]) {
+test("the global mobile gap defaults to 45 s and never drops below 30 s from env", () => {
+  assert.equal(DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, 45);
+  assert.equal(MIN_CSI_MOBILE_COOLDOWN_SECONDS, 30);
+  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, 45);
+  for (const accepted of ["30", "45", "60", "86400"]) {
+    assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: accepted }).csiMobileCooldownSeconds, Number(accepted));
+  }
+  // The fixed budget is gone, but the protections are not: 0 and 29 s must
+  // fail at boot. Only AppOptions may inject 0, and only for test stubs.
+  for (const bad of ["-1", "0", "29", "1.5", "abc", "90000"]) {
     assert.throws(() => loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: bad }), /CSI_MOBILE_COOLDOWN_SECONDS/);
   }
 });
