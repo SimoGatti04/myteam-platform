@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import type { OfflineCommandReceipt } from "@myteam/contracts";
+import type {
+  OfflineCommandInboxDetail,
+  OfflineCommandInboxItem,
+  OfflineCommandInboxPage,
+  OfflineCommandReceipt,
+} from "@myteam/contracts";
 import {
   decideOfflineCustody,
   type OfflineCommandCandidate,
@@ -22,9 +27,19 @@ export type OfflineCustodyResult =
       reason: "session_not_found" | "session_owner_mismatch" | "live_session_active" | "command_conflict";
     };
 
+export interface OfflineCommandInboxFilter {
+  matchId?: string;
+  limit: number;
+  offset: number;
+}
+
 export interface OfflineCommandCustodyPort {
   /** Persists one pending reconciliation command; never mutates sporting data. */
   enqueue(command: OfflineCommandCustodyCommand): Promise<OfflineCustodyResult>;
+  /** Reads a bounded page from the same custody ledger; payloads are excluded. */
+  listInbox(filter: OfflineCommandInboxFilter): Promise<OfflineCommandInboxPage>;
+  /** Reads one authorized detail projection from the same custody ledger. */
+  getInboxDetail(receiptId: string): Promise<OfflineCommandInboxDetail | null>;
 }
 
 interface LiveSessionRow {
@@ -47,6 +62,18 @@ interface ReceiptRow {
   received_at: Date | string;
 }
 
+interface InboxRow {
+  id: string;
+  command_id: string;
+  session_id: string;
+  match_id: string;
+  client_id: string;
+  kind: string;
+  enqueued_at: Date | string | null;
+  received_at: Date | string;
+  payload?: unknown;
+}
+
 /**
  * PostgreSQL custody for offline commands of closed or revoked LIVE sessions.
  *
@@ -59,6 +86,35 @@ interface ReceiptRow {
  */
 export class PostgresOfflineCommandCustodyPort implements OfflineCommandCustodyPort {
   constructor(private readonly pool: Pool) {}
+
+  async listInbox(filter: OfflineCommandInboxFilter): Promise<OfflineCommandInboxPage> {
+    const result = await this.pool.query<InboxRow & QueryResultRow>(
+      `SELECT id, command_id, session_id, match_id, client_id, kind, enqueued_at, received_at
+       FROM live_offline_commands
+       WHERE ($1::uuid IS NULL OR match_id = $1)
+       ORDER BY received_at DESC, id ASC
+       LIMIT $2 OFFSET $3`,
+      [filter.matchId ?? null, filter.limit + 1, filter.offset],
+    );
+    const hasMore = result.rows.length > filter.limit;
+    const rows = hasMore ? result.rows.slice(0, filter.limit) : result.rows;
+    return {
+      items: rows.map(toInboxItem),
+      nextOffset: hasMore && filter.offset + filter.limit <= 100000
+        ? filter.offset + filter.limit
+        : null,
+    };
+  }
+
+  async getInboxDetail(receiptId: string): Promise<OfflineCommandInboxDetail | null> {
+    const result = await this.pool.query<InboxRow & QueryResultRow>(
+      `SELECT id, command_id, session_id, match_id, client_id, kind, enqueued_at, received_at, payload
+       FROM live_offline_commands WHERE id = $1`,
+      [receiptId],
+    );
+    const row = result.rows[0];
+    return row ? { ...toInboxItem(row), payload: row.payload } : null;
+  }
 
   async enqueue(command: OfflineCommandCustodyCommand): Promise<OfflineCustodyResult> {
     const client = await this.pool.connect();
@@ -185,5 +241,20 @@ function toReceipt(row: ReceiptRow): OfflineCommandReceipt {
     kind: row.kind,
     status: OFFLINE_COMMAND_ACCEPTED,
     receivedAt: new Date(row.received_at).toISOString(),
+  };
+}
+
+
+function toInboxItem(row: InboxRow): OfflineCommandInboxItem {
+  return {
+    receiptId: row.id,
+    commandId: row.command_id,
+    sessionId: row.session_id,
+    matchId: row.match_id,
+    clientId: row.client_id,
+    kind: row.kind,
+    enqueuedAt: row.enqueued_at === null ? null : new Date(row.enqueued_at).toISOString(),
+    receivedAt: new Date(row.received_at).toISOString(),
+    status: OFFLINE_COMMAND_ACCEPTED,
   };
 }

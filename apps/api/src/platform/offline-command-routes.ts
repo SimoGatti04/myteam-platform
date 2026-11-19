@@ -3,7 +3,12 @@ import {
   ApiErrorSchema,
   OfflineCommandEnqueueRequestSchema,
   OfflineCommandReceiptSchema,
+  OfflineCommandInboxQuerySchema,
+  OfflineCommandInboxPageSchema,
+  OfflineCommandReceiptParamsSchema,
+  OfflineCommandInboxDetailSchema,
   type OfflineCommandEnqueueRequest,
+  type OfflineCommandInboxQuery,
 } from "@myteam/contracts";
 import {
   prepareOfflineCommand,
@@ -33,6 +38,8 @@ const errorResponses = {
   503: ApiErrorSchema,
 };
 
+const inboxQueryKeys = new Set(["matchId", "limit", "offset"]);
+const noQueryKeys = new Set<string>();
 const enqueueBodyKeys = new Set([
   "sessionId",
   "matchId",
@@ -58,6 +65,43 @@ export function registerOfflineCommandRoutes(app: FastifyInstance, deps: Offline
     actors.set(request, actor);
     return actor;
   };
+
+  app.get<{ Querystring: OfflineCommandInboxQuery }>(
+    "/api/v1/admin/live/offline-commands",
+    {
+      preValidation: async (request) => rejectUnknownKeys(request.query, inboxQueryKeys),
+      preHandler: requireAdmin,
+      schema: {
+        querystring: OfflineCommandInboxQuerySchema,
+        response: { 200: OfflineCommandInboxPageSchema, ...errorResponses },
+      },
+    },
+    async (request) => {
+      const query = request.query;
+      return deps.custody.listInbox({
+        ...(query.matchId ? { matchId: query.matchId } : {}),
+        limit: query.limit ?? 50,
+        offset: query.offset ?? 0,
+      });
+    },
+  );
+
+  app.get<{ Params: { receiptId: string } }>(
+    "/api/v1/admin/live/offline-commands/:receiptId",
+    {
+      preValidation: async (request) => rejectUnknownKeys(request.query, noQueryKeys),
+      preHandler: requireAdmin,
+      schema: {
+        params: OfflineCommandReceiptParamsSchema,
+        response: { 200: OfflineCommandInboxDetailSchema, ...errorResponses },
+      },
+    },
+    async (request) => {
+      const detail = await deps.custody.getInboxDetail(request.params.receiptId);
+      if (!detail) throw new DomainError(404, "offline_command_not_found");
+      return { ...detail, payload: redactSensitivePayload(detail.payload) };
+    },
+  );
 
   app.post<{ Body: OfflineCommandEnqueueRequest }>(
     "/api/v1/admin/live/offline-commands",
@@ -108,4 +152,30 @@ function custodyFailureStatus(reason: string): number {
   // Active LIVE, or a command ID reused with different content: the receipt
   // cannot truthfully claim custody, so the client keeps the local copy pending.
   return 409;
+}
+
+
+function rejectUnknownKeys(value: unknown, allowed: Set<string>): void {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    if (Object.keys(value).some((key) => !allowed.has(key))) {
+      throw new DomainError(400, "request_validation_failed");
+    }
+  }
+}
+
+/** Remove common credential/audit fields from opaque payloads before detail readback. */
+function redactSensitivePayload(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactSensitivePayload);
+  if (value !== null && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value)) {
+      if (/(?:proof|token|secret|authorization|audit|owner.?subject|content.?hash)/i.test(key)) continue;
+      result[key] = redactSensitivePayload(child);
+    }
+    return result;
+  }
+  if (typeof value === "string" && /^Bearer\s+|^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(value)) {
+    return "[REDACTED]";
+  }
+  return value;
 }

@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { Pool } from "pg";
+import type { OfflineCommandInboxDetail, OfflineCommandInboxPage } from "@myteam/contracts";
 import { createApp } from "../../src/app.js";
 import { DomainError } from "../../src/platform/errors.js";
 import type {
   OfflineCommandCustodyCommand,
   OfflineCommandCustodyPort,
   OfflineCustodyResult,
+  OfflineCommandInboxFilter,
 } from "../../src/persistence/offline-command-postgres.js";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
@@ -17,6 +19,10 @@ const RAW_PROOF = "Z".repeat(43);
 
 class FakeCustody implements OfflineCommandCustodyPort {
   received: OfflineCommandCustodyCommand[] = [];
+  listCalls: OfflineCommandInboxFilter[] = [];
+  listResult: OfflineCommandInboxPage = { items: [], nextOffset: null };
+  detailCalls: string[] = [];
+  detailResult: OfflineCommandInboxDetail | null = null;
   next: OfflineCustodyResult = {
     accepted: true,
     receipt: {
@@ -35,11 +41,22 @@ class FakeCustody implements OfflineCommandCustodyPort {
     this.received.push(command);
     return this.next;
   }
+
+  async listInbox(filter: OfflineCommandInboxFilter): Promise<OfflineCommandInboxPage> {
+    this.listCalls.push(filter);
+    return this.listResult;
+  }
+
+  async getInboxDetail(receiptId: string): Promise<OfflineCommandInboxDetail | null> {
+    this.detailCalls.push(receiptId);
+    return this.detailResult;
+  }
 }
 
 const verifyAdminToken = async (header: string | undefined) => {
   if (header === "Bearer admin-a") return { subject: "admin-a" };
   if (header === "Bearer admin-b") return { subject: "admin-b" };
+  if (header === "Bearer forbidden") throw new DomainError(403, "admin_role_required");
   throw new DomainError(401, "authentication_required");
 };
 
@@ -166,4 +183,137 @@ test("custody requires the backend admin verifier", async (t) => {
   assert.deepEqual(unavailable.json(), { error: "admin_auth_not_configured" });
   await withoutVerifier.close();
   assert.equal(custody.received.length, 0);
+});
+
+
+test("admin inbox list is authenticated, bounded, and excludes payload and private fields", async (t) => {
+  const custody = new FakeCustody();
+  custody.listResult = {
+    items: [{
+      receiptId: "99999999-9999-4999-8999-999999999999",
+      commandId: COMMAND,
+      sessionId: SESSION,
+      matchId: MATCH,
+      clientId: "ios-client-1",
+      kind: "match.event.goal",
+      enqueuedAt: null,
+      receivedAt: "2026-11-19T12:20:00.000Z",
+      status: "acceptedForReconciliation",
+    }],
+    nextOffset: 25,
+  };
+  const app = buildApp(custody);
+  t.after(() => app.close());
+
+  const anonymous = await app.inject({ method: "GET", url: "/api/v1/admin/live/offline-commands" });
+  assert.equal(anonymous.statusCode, 401);
+  assert.equal(custody.listCalls.length, 0);
+  const forbidden = await app.inject({
+    method: "GET",
+    url: "/api/v1/admin/live/offline-commands",
+    headers: { authorization: "Bearer forbidden" },
+  });
+  assert.equal(forbidden.statusCode, 403);
+  const unavailableApp = buildApp(custody, { verifier: false });
+  const unavailable = await unavailableApp.inject({ method: "GET", url: "/api/v1/admin/live/offline-commands" });
+  assert.equal(unavailable.statusCode, 503);
+  await unavailableApp.close();
+  assert.equal(custody.listCalls.length, 0);
+
+  const response = await app.inject({
+    method: "GET",
+    url: `/api/v1/admin/live/offline-commands?matchId=${MATCH}&limit=25&offset=0`,
+    headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(custody.listCalls, [{ matchId: MATCH, limit: 25, offset: 0 }]);
+  assert.deepEqual(response.json(), custody.listResult);
+  assert.equal(JSON.stringify(response.json()).includes("payload"), false);
+  assert.equal(JSON.stringify(response.json()).includes("proof"), false);
+  assert.equal(JSON.stringify(response.json()).includes("ownerSubject"), false);
+});
+
+test("admin inbox rejects malformed and unknown query parameters before reading", async (t) => {
+  const custody = new FakeCustody();
+  const app = buildApp(custody);
+  t.after(() => app.close());
+  const invalidUrls = [
+    "/api/v1/admin/live/offline-commands?extra=1",
+    "/api/v1/admin/live/offline-commands?matchId=not-a-uuid",
+    "/api/v1/admin/live/offline-commands?limit=101",
+    "/api/v1/admin/live/offline-commands?offset=-1",
+  ];
+  for (const url of invalidUrls) {
+    const response = await app.inject({ method: "GET", url, headers: { authorization: "Bearer admin-a" } });
+    assert.equal(response.statusCode, 400, url);
+  }
+  assert.equal(custody.listCalls.length, 0);
+});
+
+test("admin inbox detail is on-demand and redacts sensitive payload fields", async (t) => {
+  const custody = new FakeCustody();
+  custody.detailResult = {
+    receiptId: "99999999-9999-4999-8999-999999999999",
+    commandId: COMMAND,
+    sessionId: SESSION,
+    matchId: MATCH,
+    clientId: "ios-client-1",
+    kind: "match.event.goal",
+    enqueuedAt: null,
+    receivedAt: "2026-11-19T12:20:00.000Z",
+    status: "acceptedForReconciliation",
+    payload: {
+      event: { type: "goal", proof: RAW_PROOF },
+      authorization: "Bearer private-value",
+      accessToken: "eyJhbGci.eyJzdWIi.signature",
+      useful: [1, 2],
+    },
+  };
+  const app = buildApp(custody);
+  t.after(() => app.close());
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/admin/live/offline-commands/99999999-9999-4999-8999-999999999999",
+    headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(custody.detailCalls, ["99999999-9999-4999-8999-999999999999"]);
+  assert.deepEqual(response.json().payload, { event: { type: "goal" }, useful: [1, 2] });
+  assert.equal(JSON.stringify(response.json()).includes(RAW_PROOF), false);
+  assert.equal(JSON.stringify(response.json()).includes("private-value"), false);
+  assert.equal(JSON.stringify(response.json()).includes("signature"), false);
+  assert.equal(response.json().status, "acceptedForReconciliation");
+});
+
+test("admin inbox detail validates receipt IDs, rejects query extras, and returns 404 when absent", async (t) => {
+  const custody = new FakeCustody();
+  const app = buildApp(custody);
+  t.after(() => app.close());
+  for (const url of [
+    "/api/v1/admin/live/offline-commands/not-a-uuid",
+    "/api/v1/admin/live/offline-commands/99999999-9999-4999-8999-999999999999?unexpected=yes",
+  ]) {
+    const response = await app.inject({ method: "GET", url, headers: { authorization: "Bearer admin-a" } });
+    assert.equal(response.statusCode, 400, url);
+  }
+  const missing = await app.inject({
+    method: "GET",
+    url: "/api/v1/admin/live/offline-commands/99999999-9999-4999-8999-999999999999",
+    headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(missing.statusCode, 404);
+});
+
+test("admin inbox returns an empty page with safe defaults when no receipts exist", async (t) => {
+  const custody = new FakeCustody();
+  const app = buildApp(custody);
+  t.after(() => app.close());
+  const response = await app.inject({
+    method: "GET",
+    url: "/api/v1/admin/live/offline-commands",
+    headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(custody.listCalls, [{ limit: 50, offset: 0 }]);
+  assert.deepEqual(response.json(), { items: [], nextOffset: null });
 });

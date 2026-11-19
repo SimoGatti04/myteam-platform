@@ -155,3 +155,76 @@ test("a failing audit entry rolls the whole custody transaction back", async () 
   assert.equal(client.calls.some(({ sql }) => sql === "COMMIT"), false);
   assert.equal(client.calls.some(({ sql }) => sql === "ROLLBACK"), true);
 });
+
+
+test("admin inbox adapter uses stable bounded ordering and omits payload and credential columns", async () => {
+  const calls: Call[] = [];
+  const rows = [
+    {
+      id: RECEIPT,
+      command_id: COMMAND,
+      session_id: SESSION,
+      match_id: MATCH,
+      client_id: "ios-client-1",
+      kind: "match.event.goal",
+      enqueued_at: null,
+      received_at: new Date("2026-11-19T12:20:00.000Z"),
+    },
+    {
+      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      command_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      session_id: SESSION,
+      match_id: MATCH,
+      client_id: "ios-client-1",
+      kind: "match.event.card",
+      enqueued_at: new Date("2026-11-19T12:10:00.000Z"),
+      received_at: new Date("2026-11-19T12:21:00.000Z"),
+    },
+  ];
+  const pool = {
+    query: async (sql: string, values?: unknown[]) => {
+      calls.push(values === undefined ? { sql } : { sql, values });
+      return { rows, rowCount: rows.length };
+    },
+  } as unknown as Pool;
+
+  const page = await new PostgresOfflineCommandCustodyPort(pool).listInbox({ matchId: MATCH, limit: 1, offset: 20 });
+  assert.match(calls[0]!.sql, /ORDER BY received_at DESC, id ASC/);
+  assert.match(calls[0]!.sql, /LIMIT \$2 OFFSET \$3/);
+  assert.doesNotMatch(calls[0]!.sql, /payload|owner_subject|possession_proof_hash|content_hash/);
+  assert.deepEqual(calls[0]!.values, [MATCH, 2, 20]);
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0]!.receiptId, RECEIPT);
+  assert.equal(page.items[0]!.status, "acceptedForReconciliation");
+  assert.equal(page.nextOffset, 21);
+  assert.equal("payload" in page.items[0]!, false);
+});
+
+test("admin inbox detail selects only the authorized receipt projection and payload", async () => {
+  const calls: Call[] = [];
+  const pool = {
+    query: async (sql: string, values?: unknown[]) => {
+      calls.push(values === undefined ? { sql } : { sql, values });
+      return {
+        rows: [{
+          id: RECEIPT,
+          command_id: COMMAND,
+          session_id: SESSION,
+          match_id: MATCH,
+          client_id: "ios-client-1",
+          kind: "match.event.goal",
+          enqueued_at: null,
+          received_at: new Date("2026-11-19T12:20:00.000Z"),
+          payload: { minute: 12 },
+        }],
+        rowCount: 1,
+      };
+    },
+  } as unknown as Pool;
+  const detail = await new PostgresOfflineCommandCustodyPort(pool).getInboxDetail(RECEIPT);
+  assert.match(calls[0]!.sql, /WHERE id = \$1/);
+  assert.doesNotMatch(calls[0]!.sql, /owner_subject|possession_proof_hash|content_hash|audit/);
+  assert.deepEqual(calls[0]!.values, [RECEIPT]);
+  assert.deepEqual(detail?.payload, { minute: 12 });
+  assert.equal(detail?.status, "acceptedForReconciliation");
+});

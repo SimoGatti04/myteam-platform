@@ -45,3 +45,53 @@ export const OfflineCommandReceiptSchema = Type.Object(
 
 export type OfflineCommandEnqueueRequest = Static<typeof OfflineCommandEnqueueRequestSchema>;
 export type OfflineCommandReceipt = Static<typeof OfflineCommandReceiptSchema>;
+
+
+/** Read-only administrative projection of one durable reconciliation receipt. */
+export const OfflineCommandInboxItemSchema = Type.Object(
+  {
+    receiptId: Uuid,
+    commandId: Uuid,
+    sessionId: Uuid,
+    matchId: Uuid,
+    clientId: Type.String(),
+    kind: Type.String(),
+    enqueuedAt: Type.Union([Type.String({ format: "date-time" }), Type.Null()]),
+    receivedAt: Type.String({ format: "date-time" }),
+    status: Type.Literal("acceptedForReconciliation"),
+  },
+  { additionalProperties: false },
+);
+
+export const OfflineCommandInboxQuerySchema = Type.Object(
+  {
+    matchId: Type.Optional(Uuid),
+    limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 100 })),
+    offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 100000 })),
+  },
+  { additionalProperties: false },
+);
+
+export const OfflineCommandInboxPageSchema = Type.Object(
+  {
+    items: Type.Array(OfflineCommandInboxItemSchema),
+    nextOffset: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export const OfflineCommandReceiptParamsSchema = Type.Object(
+  { receiptId: Uuid },
+  { additionalProperties: false },
+);
+
+export const OfflineCommandInboxDetailSchema = Type.Object(
+  { ...OfflineCommandInboxItemSchema.properties, payload: Type.Unknown() },
+  { additionalProperties: false },
+);
+
+export type OfflineCommandInboxQuery = Static<typeof OfflineCommandInboxQuerySchema>;
+export type OfflineCommandInboxItem = Static<typeof OfflineCommandInboxItemSchema>;
+export type OfflineCommandInboxPage = Static<typeof OfflineCommandInboxPageSchema>;
+export type OfflineCommandInboxDetail = Static<typeof OfflineCommandInboxDetailSchema>;
+export type OfflineCommandReceiptParams = Static<typeof OfflineCommandReceiptParamsSchema>;
