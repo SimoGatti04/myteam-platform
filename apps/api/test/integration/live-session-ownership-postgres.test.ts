@@ -21,6 +21,9 @@ test("PostgreSQL LIVE ownership is globally exclusive, atomic on close, and pres
   let firstPool: Pool | undefined;
   let secondPool: Pool | undefined;
   try {
+    const version = await adminPool.query<{ server_version_num: string }>("SHOW server_version_num");
+    const versionNumber = Number(version.rows[0]?.server_version_num);
+    assert.ok(versionNumber >= 160000 && versionNumber < 170000, "LIVE ownership integration requires PostgreSQL 16");
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     firstPool = new Pool({ connectionString, options: `-c search_path=${schema}` });
     secondPool = new Pool({ connectionString, options: `-c search_path=${schema}` });
