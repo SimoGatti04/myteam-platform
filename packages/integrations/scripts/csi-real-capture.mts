@@ -4,7 +4,12 @@
  * Offline replay lives in `test/csi-real-replay.test.ts`.
  *
  * Usage:
- *   node --import tsx packages/integrations/scripts/csi-real-capture.mts [--force]
+ *   node --import tsx packages/integrations/scripts/csi-real-capture.mts --live [--force]
+ *
+ * Fail-closed by default: CSI live acquisition is in HOLD and this script does
+ * nothing without an explicit `--live`. Without it the run exits before the CSI
+ * transport is even loaded or any client is created, and before any file is
+ * written. `--force` only bypasses the local cache; it is not an authorization.
  *
  * Rules encoded here:
  * - discovery-driven: group links are only taken from an index actually parsed,
@@ -17,7 +22,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { createCsiDocumentClient } from "../src/acquire/impit-transport.js";
 import { parseCompetitionDiscovery } from "../src/csi/discovery.js";
 import { parseCompetitionPage, snapshotFromParsed } from "../src/csi/parse.js";
 import { createSnapshot } from "../src/csi/snapshot.js";
@@ -35,10 +39,8 @@ const MAX_REQUESTS = 14;
 
 /** Real public index seeds. Availability is verified, never assumed. */
 const SEEDS = [
-  { id: "index-calcio-a5-26", url: "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/" },
-  { id: "index-calcio-a5-25", url: "https://live.centrosportivoitaliano.it/25/Calcio-a-5/Lombardia/Bergamo/" },
-  { id: "index-calcio-a5-24", url: "https://live.centrosportivoitaliano.it/24/Calcio-a-5/Lombardia/Bergamo/" },
-  { id: "index-pallavolo-25", url: "https://live.centrosportivoitaliano.it/25/Pallavolo/Nazionale/" },
+  { id: "index-calcio-a5-bergamo-26", url: "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/" },
+  { id: "index-calcio-a5-alessandria-26", url: "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Piemonte/Alessandria/" },
 ];
 
 export type CapturePageType = "index" | "group" | "match" | "team";
@@ -137,6 +139,15 @@ function firstLinks(document: ReturnType<typeof parseHtml>, selector: string, ba
 }
 
 async function main(): Promise<void> {
+  if (!process.argv.includes("--live")) {
+    console.error(
+      "csi-real-capture: CSI live acquisition is disabled by default and remains on HOLD. " +
+        "No request was made and no files were written. Re-run with an explicit --live flag " +
+        "only after the owner has reopened CSI access.",
+    );
+    process.exitCode = 2;
+    return;
+  }
   const force = process.argv.includes("--force");
   const referenceDate = new Date().toISOString().slice(0, 10);
   const entries = loadManifest();
@@ -147,6 +158,9 @@ async function main(): Promise<void> {
   const pendingDetails: Array<{ url: string; parentId: string }> = [];
   const pendingTeams: Array<{ url: string; parentId: string }> = [];
 
+  // Loaded only after the live gate: importing the transport constructs the
+  // browser-emulating client, which must not happen on a refused run.
+  const { createCsiDocumentClient } = await import("../src/acquire/impit-transport.js");
   const client = createCsiDocumentClient({
     limits: { timeoutMs: 25_000, maxBytes: 2 * 1024 * 1024, maxRedirects: 0, requestsPerMinute: 4, cacheTtlMs: 0 },
   });
@@ -261,15 +275,12 @@ async function main(): Promise<void> {
     };
     saveManifest(entries);
 
-    if (pendingDetails.length < 2) {
-      for (const url of firstLinks(document, "a.btn-gara[href]", group.requestUrl, 1)) pendingDetails.push({ url, parentId: group.id });
-    }
-    if (pendingTeams.length < 3) {
-      for (const url of firstLinks(document, "td.team-col a[href]", group.requestUrl, 2)) pendingTeams.push({ url, parentId: group.id });
-    }
+    // Two real detail pages per selected group, so both committees are exercised.
+    for (const url of firstLinks(document, "a.btn-gara[href]", group.requestUrl, 2)) pendingDetails.push({ url, parentId: group.id });
+    for (const url of firstLinks(document, "td.team-col a[href]", group.requestUrl, 2)) pendingTeams.push({ url, parentId: group.id });
   }
 
-  // Follow at most 2 real match detail pages and 3 real team pages, one GET each.
+  // Follow at most 2 match detail and 2 team pages per selected group, one GET each.
   for (const [index, link] of pendingDetails.entries()) {
     await capture(`match-${index + 1}`, "match", link.url, link.parentId);
   }
