@@ -4,7 +4,7 @@ import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Pool } from "pg";
-import { MobileCsiClient, type MobileFetchLike } from "@myteam/integrations";
+import { MobileCsiClient, csiGroupKey, type MobileFetchLike } from "@myteam/integrations";
 import { applyMigrations } from "../../src/persistence/migrate.js";
 import { createApp } from "../../src/app.js";
 import { DomainError } from "../../src/platform/errors.js";
@@ -19,7 +19,7 @@ if (!databaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") throw new 
  * Synthetic `mobile-api` calendar body shaped exactly like the observed
  * `incontro_list` payload. No real team, person or identifier is used.
  */
-function matchdayPayload(kickoffA: string, kickoffB: string): unknown {
+function matchdayPayload(kickoffs: { a: string; b: string; c: string }): unknown {
   return {
     giornate_list: {
       G001: {
@@ -36,7 +36,7 @@ function matchdayPayload(kickoffA: string, kickoffB: string): unknown {
             SQUADRA2_NOME: "Squadra Beta",
             DATA_CALENDARIO: "13/09/2026",
             DATA_EFFETTIVA: "13/09/2026",
-            ORA_EFFETTIVA: kickoffA,
+            ORA_EFFETTIVA: kickoffs.a,
             CG_NOME: "Palestra Comunale",
             CG_INDIRIZZO: "Via Test 1",
             _RisultatoUfficialeInserito: 0,
@@ -49,11 +49,29 @@ function matchdayPayload(kickoffA: string, kickoffB: string): unknown {
             SQUADRA2_NOME: "Squadra Alfa",
             DATA_CALENDARIO: "20/09/2026",
             DATA_EFFETTIVA: "20/09/2026",
-            ORA_EFFETTIVA: kickoffB,
+            ORA_EFFETTIVA: kickoffs.b,
             CG_NOME: "Palestra Ospiti",
             Risultato_finale_squadra1: "0",
             Risultato_finale_squadra2: "2",
             _RisultatoUfficialeInserito: 1,
+          },
+        ],
+      },
+      G002: {
+        DATA_CALENDARIO: "27/09/2026",
+        INCONTRO_AR: "Andata giornata 2",
+        INCONTRO_NumeroGiornata: "2",
+        incontri_list: [
+          {
+            INCONTRO: "9000003",
+            SQUADRA1: "1001",
+            SQUADRA1_NOME: "Squadra Alfa",
+            SQUADRA2: "4004",
+            SQUADRA2_NOME: "Squadra Delta",
+            DATA_CALENDARIO: "27/09/2026",
+            ORA_EFFETTIVA: kickoffs.c,
+            CG_NOME: "Palestra Comunale",
+            _RisultatoUfficialeInserito: 0,
           },
         ],
       },
@@ -71,12 +89,12 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
   const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
 
   const requests: Array<{ url: string; headers: Record<string, string> }> = [];
-  let payload = matchdayPayload("18:30", "20:45");
+  let payload = matchdayPayload({ a: "18:30", b: "20:45", c: "19:15" });
   const fetchImpl: MobileFetchLike = async (requestUrl, init) => {
     requests.push({ url: requestUrl, headers: init.headers });
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
-  const mobileClient = new MobileCsiClient({ fetchImpl, maxRequests: 2 });
+  const mobileClient = new MobileCsiClient({ fetchImpl, maxRequests: 4 });
   const app = createApp({
     logger: false,
     pool,
@@ -98,23 +116,38 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     await pool.query("INSERT INTO competitions(id,name,category,is_official) VALUES($1,'CSI mobile league','league',true)", [competitionId]);
     await pool.query("INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES(1,'MyTeam',$1,now())", [seasonId]);
 
-    const body = {
-      seasonId,
-      competitionId,
-      gruppo: "G0001",
-      campionato: "C0001",
-      girone: "F",
-      comitato: "0001",
-      appVersion: "0.0.0-test",
-      segreteria: "0000",
-      ourTeamCode: "1001",
-    };
+    const body = { seasonId, competitionId, appVersion: "0.0.0-test", segreteria: "0000" };
     const previewPath = "/api/v1/admin/integrations/csi/mobile/sync-preview";
+    const bindingPath = `/api/v1/admin/integrations/csi/bindings/${seasonId}/${competitionId}`;
+    const mobileScope = { comitato: "0001", campionato: "C0001", gruppo: "G0001", girone: "F" };
+    const mobileBinding = {
+      seasonSegment: "26",
+      mobileScope,
+      expectedStandingsRows: 2,
+      ourTeam: { namespace: "mobile-team-code", value: "1001", confidence: "observed" },
+      enabled: true,
+    };
     assert.equal((await app.inject({ method: "POST", url: previewPath, payload: body })).statusCode, 401);
     assert.equal((await app.inject({ method: "POST", url: previewPath, headers: { authorization: "Bearer forbidden" }, payload: body })).statusCode, 403);
-    const unknownSeason = await app.inject({ method: "POST", url: previewPath, headers, payload: { ...body, seasonId: randomUUID() } });
-    assert.equal(unknownSeason.statusCode, 404);
-    assert.equal(requests.length, 0, "an invalid scope must never reach the provider");
+
+    // No approved binding yet: the preview fails closed before any acquisition.
+    assert.equal((await app.inject({ method: "POST", url: previewPath, headers, payload: body })).statusCode, 404);
+    // A mobile scope may never be stored with a web-html team namespace.
+    assert.equal((await app.inject({
+      method: "PUT", url: bindingPath, headers,
+      payload: { ...mobileBinding, ourTeam: { namespace: "team-slug", value: "1001", confidence: "observed" } },
+    })).statusCode, 400);
+    // A disabled binding stays unusable.
+    assert.equal((await app.inject({ method: "PUT", url: bindingPath, headers, payload: { ...mobileBinding, enabled: false } })).statusCode, 200);
+    assert.equal((await app.inject({ method: "POST", url: previewPath, headers, payload: body })).statusCode, 409);
+
+    const bindingResponse = await app.inject({ method: "PUT", url: bindingPath, headers, payload: mobileBinding });
+    assert.equal(bindingResponse.statusCode, 200, bindingResponse.payload);
+    const binding = bindingResponse.json<{ canonicalSourceUrl: string; groupKey: string; competitionSegment: string }>();
+    assert.equal(binding.canonicalSourceUrl, "csi-mobile-api:incontro_list:0001/C0001/G0001/F");
+    assert.equal(binding.groupKey, "0001/C0001/G0001/F");
+    assert.equal(binding.competitionSegment, "C0001");
+    assert.equal(requests.length, 0, "binding configuration must never reach the provider");
 
     const previewResponse = await app.inject({ method: "POST", url: previewPath, headers, payload: body });
     assert.equal(previewResponse.statusCode, 200, previewResponse.payload);
@@ -133,12 +166,17 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.deepEqual(preview.plan.matches.map((match) => [match.externalId, match.action]).sort(), [
       ["9000001", "create"],
       ["9000002", "create"],
+      ["9000003", "create"],
     ]);
 
     // The acquisition used only the fixed anonymous parameter set: no cookie,
-    // no authorization header, no personal-identifier query value.
+    // no authorization header, no personal-identifier query value - and the
+    // scope came from the approved binding, not from the request.
     assert.equal(requests.length, 1);
     const requested = new URL(requests[0]!.url);
+    assert.equal(requested.searchParams.get("CODGRUPPO"), "G0001");
+    assert.equal(requested.searchParams.get("GIRONE"), "F");
+    assert.equal(requested.searchParams.get("TACSICodiceComitato"), "0001");
     assert.equal(`${requested.origin}${requested.pathname}`, "https://ws.mycsi.it/risultati.php");
     assert.deepEqual([...requested.searchParams.keys()].sort(), [
       "AppVersion", "CODGRUPPO", "CODICE_CAMPIONATO", "CODICE_SEGRETERIA", "GIRONE", "TACSICodiceComitato", "action",
@@ -149,8 +187,8 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
       "SELECT provenance,snapshot FROM csi_import_previews WHERE id=$1", [preview.previewId]);
     assert.equal(stored.rows[0]?.provenance, "server_acquired");
     assert.equal(stored.rows[0]?.snapshot.standings, null);
-    assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.externalId).sort(), ["mobile:2002", "mobile:3003"]);
-    assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.crestUrl), [null, null]);
+    assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.externalId).sort(), ["mobile:2002", "mobile:3003", "mobile:4004"]);
+    assert.deepEqual(stored.rows[0]?.snapshot.teams.map((team) => team.crestUrl), [null, null, null]);
 
     const applyPath = "/api/v1/admin/integrations/csi/apply";
     const applyPayload = { previewId: preview.previewId, digest: preview.digest, idempotencyKey: "csi-mobile-vertical-01", confirm: true };
@@ -158,31 +196,41 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(appliedResponse.statusCode, 200, appliedResponse.payload);
     const applied = appliedResponse.json<{ applied: boolean; createdOpponents: number; createdMatches: number; createdResults: number; standingRevision: number | null }>();
     assert.equal(applied.applied, true);
-    assert.equal(applied.createdOpponents, 2);
-    assert.equal(applied.createdMatches, 2);
+    assert.equal(applied.createdOpponents, 3);
+    assert.equal(applied.createdMatches, 3);
     assert.equal(applied.createdResults, 1);
     assert.equal(applied.standingRevision, null);
     const retried = await app.inject({ method: "POST", url: applyPath, headers, payload: applyPayload });
     assert.equal(retried.statusCode, 200, retried.payload);
     assert.deepEqual(retried.json(), applied);
-    assert.equal(Number((await pool.query("SELECT count(*) FROM matches")).rows[0]?.count), 2);
-    assert.equal(Number((await pool.query("SELECT count(*) FROM opponents")).rows[0]?.count), 2);
+    assert.equal(Number((await pool.query("SELECT count(*) FROM matches")).rows[0]?.count), 3);
+    assert.equal(Number((await pool.query("SELECT count(*) FROM opponents")).rows[0]?.count), 3);
 
     const aliases = await pool.query<{ entity_type: string; external_id: string }>("SELECT entity_type,external_id FROM csi_external_ids ORDER BY external_id");
     assert.deepEqual(aliases.rows.map((row) => [row.entity_type, row.external_id]), [
-      ["opponent", "mobile:2002"],
-      ["opponent", "mobile:3003"],
       ["match", "9000001"],
       ["match", "9000002"],
+      ["match", "9000003"],
+      ["opponent", "mobile:2002"],
+      ["opponent", "mobile:3003"],
+      ["opponent", "mobile:4004"],
     ]);
     const firstMatch = await pool.query<{ local_id: string }>(
       "SELECT local_id FROM csi_external_ids WHERE entity_type='match' AND season_id=$1 AND competition_id=$2 AND external_id='9000001'", [seasonId, competitionId]);
     const firstMatchId = firstMatch.rows[0]!.local_id;
     const firstSchedule = await pool.query<{ scheduled_at: Date }>("SELECT scheduled_at FROM matches WHERE id=$1", [firstMatchId]);
 
-    // Admin authority wins over a later provider refresh of the same field.
-    await pool.query("INSERT INTO csi_field_authority(entity_type,entity_id,field_name,source_kind,is_admin_override) VALUES('match',$1,'schedule','admin_correction',true)", [firstMatchId]);
-    payload = matchdayPayload("21:00", "21:15");
+    // Admin authority (set through the existing admin route) wins over a later
+    // provider refresh of the same field.
+    const override = await app.inject({
+      method: "POST", url: "/api/v1/admin/integrations/csi/overrides", headers,
+      payload: { entityType: "match", entityId: firstMatchId, field: "schedule", reason: "owner schedule decision" },
+    });
+    assert.equal(override.statusCode, 200, override.payload);
+    payload = matchdayPayload({ a: "21:00", b: "21:30", c: "21:15" });
+    // Source authority only replaces an equal-priority field with a strictly
+    // newer observation, so this refresh must be measurably later.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const refreshResponse = await app.inject({ method: "POST", url: previewPath, headers, payload: body });
     assert.equal(refreshResponse.statusCode, 200, refreshResponse.payload);
     const refresh = refreshResponse.json<{ previewId: string; digest: string; applicable: boolean; plan: { matches: Array<{ externalId: string; action: string }> } }>();
@@ -190,22 +238,67 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.deepEqual(refresh.plan.matches.map((match) => [match.externalId, match.action]).sort(), [
       ["9000001", "review"],
       ["9000002", "update"],
+      ["9000003", "update"],
     ]);
     const refreshApply = await app.inject({ method: "POST", url: applyPath, headers, payload: { previewId: refresh.previewId, digest: refresh.digest, idempotencyKey: "csi-mobile-vertical-02", confirm: true } });
     assert.equal(refreshApply.statusCode, 200, refreshApply.payload);
-    const refreshOutcome = refreshApply.json<{ updatedMatches: number; deferredMatches: number }>();
-    assert.equal(refreshOutcome.updatedMatches, 1);
+    const refreshOutcome = refreshApply.json<{ updatedMatches: number; updatedResults: number; deferredMatches: number }>();
+    assert.equal(refreshOutcome.updatedMatches, 1, "only the non-overridden scheduled match is rescheduled");
+    assert.equal(refreshOutcome.updatedResults, 1);
     assert.equal(refreshOutcome.deferredMatches, 1);
     const preserved = await pool.query<{ scheduled_at: Date }>("SELECT scheduled_at FROM matches WHERE id=$1", [firstMatchId]);
     assert.equal(preserved.rows[0]!.scheduled_at.toISOString(), firstSchedule.rows[0]!.scheduled_at.toISOString());
     assert.equal(requests.length, 2);
+
+    // Cross-scope protection: a preview built for the previous approved scope
+    // can no longer be applied once the binding points somewhere else.
+    const stalePreviewResponse = await app.inject({ method: "POST", url: previewPath, headers, payload: body });
+    assert.equal(stalePreviewResponse.statusCode, 200, stalePreviewResponse.payload);
+    const stale = stalePreviewResponse.json<{ previewId: string; digest: string }>();
+    const rotated = await app.inject({
+      method: "PUT", url: bindingPath, headers,
+      payload: { ...mobileBinding, mobileScope: { ...mobileScope, girone: "G" } },
+    });
+    assert.equal(rotated.statusCode, 200, rotated.payload);
+    const staleApply = await app.inject({ method: "POST", url: applyPath, headers, payload: { previewId: stale.previewId, digest: stale.digest, idempotencyKey: "csi-mobile-vertical-03", confirm: true } });
+    assert.equal(staleApply.statusCode, 409, staleApply.payload);
+    assert.equal(staleApply.json<{ error: string }>().error, "csi_preview_binding_mismatch");
+    // Restore the approved scope for the rest of the scenario.
+    assert.equal((await app.inject({ method: "PUT", url: bindingPath, headers, payload: mobileBinding })).statusCode, 200);
+
+    // Surface separation: an html binding never authorises the mobile surface.
+    const webSeasonId = randomUUID();
+    const webCompetitionId = randomUUID();
+    const webUrl = "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/C203/";
+    await pool.query("INSERT INTO seasons(id,label,starts_on,ends_on) VALUES($1,'CSI web season','2026-07-01','2027-06-30')", [webSeasonId]);
+    await pool.query("INSERT INTO competitions(id,name,category,is_official) VALUES($1,'CSI web league','league',true)", [webCompetitionId]);
+    const webBinding = await app.inject({
+      method: "PUT", url: `/api/v1/admin/integrations/csi/bindings/${webSeasonId}/${webCompetitionId}`, headers,
+      payload: {
+        seasonSegment: "26",
+        competitionSegment: "C203",
+        groupKey: csiGroupKey(webUrl),
+        expectedStandingsRows: 2,
+        ourTeam: { namespace: "team-slug", value: "015", confidence: "observed" },
+        canonicalSourceUrl: webUrl,
+        enabled: true,
+      },
+    });
+    assert.equal(webBinding.statusCode, 200, webBinding.payload);
+    const mobileOnWeb = await app.inject({ method: "POST", url: previewPath, headers, payload: { seasonId: webSeasonId, competitionId: webCompetitionId, appVersion: "0.0.0-test" } });
+    assert.equal(mobileOnWeb.statusCode, 409, mobileOnWeb.payload);
+    assert.equal(mobileOnWeb.json<{ error: string }>().error, "csi_mobile_binding_mismatch");
+    const htmlOnMobile = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/sync-preview", headers, payload: { seasonId, competitionId } });
+    assert.equal(htmlOnMobile.statusCode, 409, htmlOnMobile.payload);
+    assert.equal(htmlOnMobile.json<{ error: string }>().error, "csi_mobile_binding_mismatch");
+    assert.equal(requests.length, 3, "surface mismatches never reach the provider");
 
     // Admin publication is the only step that exposes the imported calendar.
     await pool.query("UPDATE matches SET published_at=now()");
     const publicResponse = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
     assert.equal(publicResponse.statusCode, 200, publicResponse.payload);
     const publicMatches = publicResponse.json<{ scheduled: Array<{ opponentName: string; status: string; isOfficial: boolean; competitionName: string | null }>; toBeScheduled: unknown[] }>();
-    assert.deepEqual(publicMatches.scheduled.map((match) => match.opponentName).sort(), ["Squadra Beta", "Squadra Gamma"]);
+    assert.deepEqual(publicMatches.scheduled.map((match) => match.opponentName).sort(), ["Squadra Beta", "Squadra Delta", "Squadra Gamma"]);
     assert.equal(publicMatches.scheduled.find((match) => match.opponentName === "Squadra Gamma")?.status, "completed");
     assert.equal(publicMatches.toBeScheduled.length, 0);
   } finally {

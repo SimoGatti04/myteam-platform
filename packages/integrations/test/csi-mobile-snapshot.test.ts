@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   mobileMatchdaysToSnapshot,
+  mobileScopeKey,
+  mobileSourceReference,
   parseMobileMatchdays,
+  parseMobileSourceReference,
   publishedDateTimeToIso,
 } from "../src/csi/mobile/index.js";
 
@@ -94,4 +97,17 @@ test("DST-aware wall-clock conversion", () => {
   assert.equal(publishedDateTimeToIso("15/07/2026", "20:30", "Europe/Rome"), "2026-07-15T18:30:00.000Z");
   assert.equal(publishedDateTimeToIso("15/01/2026", "20:30", "Europe/Rome"), "2026-01-15T19:30:00.000Z");
   assert.equal(publishedDateTimeToIso("15/01/2026", "25:00", "Europe/Rome"), null);
+});
+
+test("source reference is the single, round-trippable identity of a mobile scope", () => {
+  const scope = { comitato: "0001", campionato: "C0001", gruppo: "G0001", girone: "F" };
+  assert.equal(mobileScopeKey(scope), "0001/C0001/G0001/F");
+  assert.equal(mobileSourceReference(scope), "csi-mobile-api:incontro_list:0001/C0001/G0001/F");
+  assert.deepEqual(parseMobileSourceReference(mobileSourceReference(scope)), scope);
+  // Two committees can publish the same group/girone codes: the reference keeps them apart.
+  assert.notEqual(mobileSourceReference(scope), mobileSourceReference({ ...scope, comitato: "0002" }));
+  assert.equal(parseMobileSourceReference("https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/C203/"), null);
+  assert.equal(parseMobileSourceReference("csi-mobile-api:incontro_list:0001/C0001/G0001"), null);
+  assert.equal(parseMobileSourceReference("csi-mobile-api:incontro_list:0001/C0001/G0001/F/extra"), null);
+  assert.throws(() => mobileSourceReference({ ...scope, gruppo: "G 1" }));
 });

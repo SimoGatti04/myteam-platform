@@ -3,10 +3,10 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { CsiApplyRequestSchema, CsiOverrideRequestSchema, CsiPreviewRequestSchema, type CsiSnapshot, type CsiApplyRequest } from "@myteam/contracts";
 import { CSI_PROFILE_LIVE_V1, CSI_SOURCE_POLICY, MobileCsiClient,
-  createCsiDocumentClient, createMobileCsiClient, defaultCsiSourceConfig, mapCsiSnapshotToCore, mobileMatchdaysToSnapshot, parseMobileMatchdays, runCsiSync, validateSourceUrl, type CsiLocator, type DocumentClient, type MobileGroupScope } from "@myteam/integrations";
+  createCsiDocumentClient, createMobileCsiClient, defaultCsiSourceConfig, mapCsiSnapshotToCore, mobileMatchdaysToSnapshot, parseMobileMatchdays, parseMobileSourceReference, runCsiSync, validateSourceUrl, type CsiLocator, type DocumentClient } from "@myteam/integrations";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
-import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput } from "./csi-source-bindings.js";
+import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput, type CsiSourceBindingRequest, type CsiSourceBindingWriteInput } from "./csi-source-bindings.js";
 import { canReplaceCsiField, digest, reconcileTrustedCsiPreview, strongestCsiAuthority } from "./csi-reconcile.js";
 import { discoverCsiCommittees, discoverCsiContexts, discoverCsiGroups, discoverCsiTeams } from "./csi-discovery.js";
 
@@ -134,12 +134,11 @@ function assertCsiSnapshotValid(snapshot: CsiSnapshot): void {
     (snapshot.standings !== null && (standingRows.filter((r) => r.isOurTeam).length !== 1 || standingRows.some((r, i) => r.wins + r.draws + r.losses !== r.played || (i > 0 && r.rank < standingRows[i - 1]!.rank) || (!r.isOurTeam && (!r.opponentExternalId || !snapshot.teams.some((t) => t.externalId === r.opponentExternalId))) || (r.isOurTeam && r.opponentExternalId !== null)) || new Set(standingRows.filter((r) => !r.isOurTeam).map((r) => r.opponentExternalId)).size !== standingRows.filter((r) => !r.isOurTeam).length))) throw new DomainError(400, "csi_snapshot_invalid");
 }
 
-export interface CsiMobileScopeRequest extends MobileGroupScope {
+export interface CsiMobilePreviewRequest {
   seasonId: string;
   competitionId: string;
   appVersion: string;
   segreteria?: string;
-  ourTeamCode: string;
   timeZone?: string;
 }
 
@@ -148,19 +147,24 @@ export interface CsiMobileScopeRequest extends MobileGroupScope {
  * mapped onto the same provider snapshot shape and the same preview/apply
  * pipeline. Provenance stays `mobile-api` in the review payload; identities are
  * namespaced `mobile:` so they never collide with the HTML surface.
+ *
+ * The enabled binding is the only source of the group scope and of our team
+ * code, so a request can never acquire an arbitrary group and the snapshot
+ * source reference is exactly the reference apply validates against.
  */
 export async function createServerCsiMobilePreview(
   pool: Pool,
   actor: AdminActor,
-  body: CsiMobileScopeRequest,
+  body: CsiMobilePreviewRequest,
   mobileClient: MobileCsiClient,
 ) {
-  const season = await pool.query("SELECT 1 FROM seasons WHERE id=$1", [body.seasonId]);
-  if (season.rowCount === 0) throw new DomainError(404, "season_not_found");
-  const competition = await pool.query("SELECT 1 FROM competitions WHERE id=$1", [body.competitionId]);
-  if (competition.rowCount === 0) throw new DomainError(404, "competition_not_found");
+  const binding = await readCsiSourceBinding(pool, body.seasonId, body.competitionId);
+  const scope = parseMobileSourceReference(binding.canonicalSourceUrl);
+  if (scope === null || binding.ourTeam.namespace !== "mobile-team-code") {
+    throw new DomainError(409, "csi_mobile_binding_mismatch");
+  }
   const observedAt = new Date().toISOString();
-  const document = await mobileClient.get("incontro_list", body, {
+  const document = await mobileClient.get("incontro_list", scope, {
     appVersion: body.appVersion,
     ...(body.segreteria === undefined ? {} : { segreteria: body.segreteria }),
   });
@@ -170,8 +174,8 @@ export async function createServerCsiMobilePreview(
   }
   const mapped = mobileMatchdaysToSnapshot({
     matchdays: parsed.data,
-    scope: { gruppo: body.gruppo, campionato: body.campionato, girone: body.girone, comitato: body.comitato },
-    ourTeamCode: body.ourTeamCode,
+    scope,
+    ourTeamCode: binding.ourTeam.value,
     seasonId: body.seasonId,
     competitionId: body.competitionId,
     observedAt,
@@ -212,6 +216,10 @@ export async function createServerCsiPreview(
   seasonLabel: string,
   documentClient: DocumentClient,
 ) {
+  // The web-html path only accepts a web-html binding; a mobile binding can
+  // never authorise an HTML acquisition (and vice versa).
+  const { namespace: ourTeamNamespace, value: ourTeamValue, confidence: ourTeamConfidence } = binding.ourTeam;
+  if (ourTeamNamespace === "mobile-team-code") throw new DomainError(409, "csi_mobile_binding_mismatch");
   const url = validateSourceUrl(binding.canonicalSourceUrl, CSI_SOURCE_POLICY);
   const locator: CsiLocator = {
     sourceId: "csi-live", seasonLabel, seasonSegment: binding.seasonSegment,
@@ -224,7 +232,7 @@ export async function createServerCsiPreview(
   const mapped = mapCsiSnapshotToCore(acquired.snapshot, {
     season: { id: binding.seasonId, seasonSegment: binding.seasonSegment },
     competition: { id: binding.competitionId, competitionSegment: binding.competitionSegment, groupKey: binding.groupKey, expectedStandingsRows: binding.expectedStandingsRows },
-    ourTeam: binding.ourTeam,
+    ourTeam: { namespace: ourTeamNamespace, value: ourTeamValue, confidence: ourTeamConfidence },
   });
   const previewId = randomUUID();
   const storedSnapshot = mapped.snapshot ?? { kind: "provider_snapshot_review_only", snapshot: acquired.snapshot };
@@ -255,31 +263,56 @@ export function registerCsiIngestionRoutes(
     if (!verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
     actors.set(request, await verifyAdminToken(request.headers.authorization));
   };
+  const bindingCommon = {
+    seasonSegment: { type: "string", minLength: 1, maxLength: 160 },
+    expectedStandingsRows: { type: "integer", minimum: 2, maximum: 100 },
+    enabled: { type: "boolean" },
+  } as const;
+  const bindingTeam = (namespaces: string[]) => ({ type: "object", additionalProperties: false, required: ["namespace", "value", "confidence"], properties: {
+    namespace: { type: "string", enum: namespaces },
+    value: { type: "string", minLength: 1, maxLength: 160 },
+    confidence: { type: "string", enum: ["observed", "derived"] },
+  } });
+  // One logical provider, one binding table: the request declares either the
+  // canonical web-html URL or the mobile-api calendar scope, never both.
   const bindingBodySchema = {
-    type: "object",
-    additionalProperties: false,
-    required: ["seasonSegment", "competitionSegment", "groupKey", "expectedStandingsRows", "ourTeam", "canonicalSourceUrl", "enabled"],
-    properties: {
-      seasonSegment: { type: "string", minLength: 1, maxLength: 160 },
-      competitionSegment: { type: "string", minLength: 1, maxLength: 160 },
-      groupKey: { type: "string", minLength: 1, maxLength: 256 },
-      expectedStandingsRows: { type: "integer", minimum: 2, maximum: 100 },
-      ourTeam: { type: "object", additionalProperties: false, required: ["namespace", "value", "confidence"], properties: {
-        namespace: { type: "string", enum: ["team-slug", "daily-composite", "crest-file"] },
-        value: { type: "string", minLength: 1, maxLength: 160 },
-        confidence: { type: "string", enum: ["observed", "derived"] },
-      } },
-      canonicalSourceUrl: { type: "string", minLength: 1, maxLength: 2048 },
-      enabled: { type: "boolean" },
-    },
+    oneOf: [
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["seasonSegment", "competitionSegment", "groupKey", "expectedStandingsRows", "ourTeam", "canonicalSourceUrl", "enabled"],
+        properties: {
+          ...bindingCommon,
+          competitionSegment: { type: "string", minLength: 1, maxLength: 160 },
+          groupKey: { type: "string", minLength: 1, maxLength: 256 },
+          ourTeam: bindingTeam(["team-slug", "daily-composite", "crest-file"]),
+          canonicalSourceUrl: { type: "string", minLength: 1, maxLength: 2048 },
+        },
+      },
+      {
+        type: "object",
+        additionalProperties: false,
+        required: ["seasonSegment", "mobileScope", "expectedStandingsRows", "ourTeam", "enabled"],
+        properties: {
+          ...bindingCommon,
+          mobileScope: { type: "object", additionalProperties: false, required: ["comitato", "campionato", "gruppo", "girone"], properties: {
+            comitato: { type: "string", minLength: 1, maxLength: 64 },
+            campionato: { type: "string", minLength: 1, maxLength: 64 },
+            gruppo: { type: "string", minLength: 1, maxLength: 64 },
+            girone: { type: "string", minLength: 1, maxLength: 64 },
+          } },
+          ourTeam: bindingTeam(["mobile-team-code"]),
+        },
+      },
+    ],
   };
   const bindingParamsSchema = { type: "object", required: ["seasonId", "competitionId"], properties: {
     seasonId: { type: "string", format: "uuid" }, competitionId: { type: "string", format: "uuid" },
   } };
-  app.put<{ Params: { seasonId: string; competitionId: string }; Body: Omit<CsiSourceBindingInput, "seasonId" | "competitionId"> }>(
+  app.put<{ Params: { seasonId: string; competitionId: string }; Body: CsiSourceBindingRequest }>(
     "/api/v1/admin/integrations/csi/bindings/:seasonId/:competitionId",
     { onRequest: admin, schema: { params: bindingParamsSchema, body: bindingBodySchema } },
-    async (request) => saveCsiSourceBinding(pool, { ...request.body, ...request.params }, actors.get(request)!),
+    async (request) => saveCsiSourceBinding(pool, { ...request.body, seasonId: request.params.seasonId, competitionId: request.params.competitionId } as CsiSourceBindingWriteInput, actors.get(request)!),
   );
   app.get<{ Params: { seasonId: string; competitionId: string } }>(
     "/api/v1/admin/integrations/csi/bindings/:seasonId/:competitionId",
@@ -307,22 +340,17 @@ export function registerCsiIngestionRoutes(
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["groupUrl"], properties: { groupUrl: { type: "string", minLength: 1, maxLength: 2048 } } } } },
     async (request) => discoverCsiTeams(request.body, discoveryClient),
   );
-  app.post<{ Body: CsiMobileScopeRequest & { timeZone?: string; segreteria?: string } }>(
+  app.post<{ Body: CsiMobilePreviewRequest }>(
     "/api/v1/admin/integrations/csi/mobile/sync-preview",
     { onRequest: admin, schema: { body: {
       type: "object",
       additionalProperties: false,
-      required: ["seasonId", "competitionId", "gruppo", "campionato", "girone", "comitato", "appVersion", "ourTeamCode"],
+      required: ["seasonId", "competitionId", "appVersion"],
       properties: {
         seasonId: { type: "string", format: "uuid" },
         competitionId: { type: "string", format: "uuid" },
-        gruppo: { type: "string", minLength: 1, maxLength: 128 },
-        campionato: { type: "string", minLength: 1, maxLength: 128 },
-        girone: { type: "string", minLength: 1, maxLength: 128 },
-        comitato: { type: "string", minLength: 1, maxLength: 128 },
         appVersion: { type: "string", minLength: 1, maxLength: 64 },
         segreteria: { type: "string", minLength: 1, maxLength: 128 },
-        ourTeamCode: { type: "string", minLength: 1, maxLength: 64 },
         timeZone: { type: "string", minLength: 1, maxLength: 64 },
       },
     } } },

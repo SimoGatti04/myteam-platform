@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import { canonicalCsiUrl, csiGroupKey, CSI_SOURCE_POLICY, validateSourceUrl } from "@myteam/integrations";
+import { canonicalCsiUrl, csiGroupKey, CSI_SOURCE_POLICY, mobileScopeKey, mobileSourceReference, parseMobileSourceReference, validateSourceUrl, type MobileSourceScope } from "@myteam/integrations";
 import type { AdminActor } from "./auth.js";
 import { DomainError } from "./errors.js";
 
-export type CsiTeamIdNamespace = "team-slug" | "daily-composite" | "crest-file";
+export type CsiTeamIdNamespace = "team-slug" | "daily-composite" | "crest-file" | "mobile-team-code";
 export type CsiIdentityConfidence = "observed" | "derived";
 
 /** Internal configuration DTO; it does not prove source authenticity or access rights. */
@@ -35,7 +35,7 @@ interface BindingRow extends QueryResultRow {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const TEAM_NAMESPACES = new Set<CsiTeamIdNamespace>(["team-slug", "daily-composite", "crest-file"]);
+const TEAM_NAMESPACES = new Set<CsiTeamIdNamespace>(["team-slug", "daily-composite", "crest-file", "mobile-team-code"]);
 
 function validText(value: unknown, maxLength: number): value is string {
   return typeof value === "string" && value.trim().length > 0 && value.length <= maxLength;
@@ -51,6 +51,16 @@ function isCanonicalSourceUrl(value: unknown): value is string {
   }
 }
 
+type BindingReference = { surface: "web-html" } | { surface: "mobile-api"; scope: MobileSourceScope };
+
+/** The reference format alone decides the surface; a binding can never be ambiguous. */
+function bindingReference(value: unknown): BindingReference | null {
+  if (typeof value !== "string") return null;
+  const scope = parseMobileSourceReference(value);
+  if (scope) return { surface: "mobile-api", scope };
+  return isCanonicalSourceUrl(value) ? { surface: "web-html" } : null;
+}
+
 function decodeBinding(row: BindingRow): CsiSourceBinding {
   const rows = row.expected_standings_rows;
   if (
@@ -60,8 +70,17 @@ function decodeBinding(row: BindingRow): CsiSourceBinding {
     typeof row.our_team_namespace !== "string" || !TEAM_NAMESPACES.has(row.our_team_namespace as CsiTeamIdNamespace) ||
     !validText(row.our_team_value, 160) ||
     (row.our_team_confidence !== "observed" && row.our_team_confidence !== "derived") ||
-    !isCanonicalSourceUrl(row.canonical_source_url) || typeof row.enabled !== "boolean"
+    typeof row.enabled !== "boolean"
   ) {
+    throw new DomainError(500, "csi_source_binding_invalid");
+  }
+  const groupKey = String(row.group_key);
+  const canonicalSourceUrl = row.canonical_source_url as string;
+  const reference = bindingReference(canonicalSourceUrl);
+  if (reference === null ||
+      (reference.surface === "mobile-api"
+        ? row.our_team_namespace !== "mobile-team-code" || groupKey !== mobileScopeKey(reference.scope)
+        : row.our_team_namespace === "mobile-team-code")) {
     throw new DomainError(500, "csi_source_binding_invalid");
   }
   return {
@@ -69,14 +88,14 @@ function decodeBinding(row: BindingRow): CsiSourceBinding {
     seasonSegment: row.season_segment,
     competitionId: String(row.competition_id),
     competitionSegment: row.competition_segment,
-    groupKey: row.group_key,
+    groupKey,
     expectedStandingsRows: rows,
     ourTeam: {
       namespace: row.our_team_namespace as CsiTeamIdNamespace,
       value: row.our_team_value,
       confidence: row.our_team_confidence,
     },
-    canonicalSourceUrl: row.canonical_source_url,
+    canonicalSourceUrl,
     enabled: row.enabled,
   };
 }
@@ -135,6 +154,43 @@ export interface CsiSourceBindingInput extends Omit<CsiSourceBinding, "seasonId"
   competitionId: string;
 }
 
+/**
+ * Admin write input. The `mobile-api` variant names the provider scope only:
+ * key, season/competition segment and source reference are derived from it so a
+ * caller cannot store a reference that disagrees with its own scope.
+ */
+export type CsiSourceBindingWriteInput = CsiSourceBindingInput | (Omit<CsiSourceBindingInput, "competitionSegment" | "groupKey" | "canonicalSourceUrl"> & {
+  mobileScope: MobileSourceScope;
+});
+
+/** Admin route payload: the scope ids arrive from the path, not the body. */
+export type CsiSourceBindingRequest = CsiSourceBindingWriteInput extends infer T
+  ? T extends CsiSourceBindingWriteInput ? Omit<T, "seasonId" | "competitionId"> : never
+  : never;
+
+function normalizeBindingWrite(input: CsiSourceBindingWriteInput): CsiSourceBindingInput {
+  if (!("mobileScope" in input)) return input;
+  let groupKey: string;
+  let canonicalSourceUrl: string;
+  try {
+    groupKey = mobileScopeKey(input.mobileScope);
+    canonicalSourceUrl = mobileSourceReference(input.mobileScope);
+  } catch {
+    throw new DomainError(400, "csi_source_binding_invalid");
+  }
+  return {
+    seasonId: input.seasonId,
+    seasonSegment: input.seasonSegment,
+    competitionId: input.competitionId,
+    competitionSegment: input.mobileScope.campionato,
+    groupKey,
+    expectedStandingsRows: input.expectedStandingsRows,
+    ourTeam: input.ourTeam,
+    canonicalSourceUrl,
+    enabled: input.enabled,
+  };
+}
+
 function validateBindingInput(input: CsiSourceBindingInput): CsiSourceBinding {
   if (!UUID.test(input.seasonId) || !UUID.test(input.competitionId) ||
       !validText(input.seasonSegment, 160) || !validText(input.competitionSegment, 160) ||
@@ -144,15 +200,29 @@ function validateBindingInput(input: CsiSourceBindingInput): CsiSourceBinding {
       !["observed", "derived"].includes(input.ourTeam.confidence) || typeof input.enabled !== "boolean") {
     throw new DomainError(400, "csi_source_binding_invalid");
   }
+  const mobile = parseMobileSourceReference(input.canonicalSourceUrl);
   let canonicalSourceUrl: string;
-  try {
-    const url = validateSourceUrl(input.canonicalSourceUrl, CSI_SOURCE_POLICY);
-    canonicalSourceUrl = canonicalCsiUrl(url.toString());
-  } catch {
-    throw new DomainError(400, "csi_source_url_not_allowed");
-  }
-  if (canonicalSourceUrl !== input.canonicalSourceUrl || csiGroupKey(canonicalSourceUrl) !== input.groupKey) {
-    throw new DomainError(400, "csi_source_group_binding_mismatch");
+  if (mobile !== null) {
+    // Same single provider, second internal surface: no URL policy applies, but
+    // the reference, its key and the team namespace must agree exactly.
+    if (input.ourTeam.namespace !== "mobile-team-code" || mobileSourceReference(mobile) !== input.canonicalSourceUrl) {
+      throw new DomainError(400, "csi_source_binding_invalid");
+    }
+    if (mobileScopeKey(mobile) !== input.groupKey || mobile.campionato !== input.competitionSegment) {
+      throw new DomainError(400, "csi_source_group_binding_mismatch");
+    }
+    canonicalSourceUrl = input.canonicalSourceUrl;
+  } else {
+    if (input.ourTeam.namespace === "mobile-team-code") throw new DomainError(400, "csi_source_binding_invalid");
+    try {
+      const url = validateSourceUrl(input.canonicalSourceUrl, CSI_SOURCE_POLICY);
+      canonicalSourceUrl = canonicalCsiUrl(url.toString());
+    } catch {
+      throw new DomainError(400, "csi_source_url_not_allowed");
+    }
+    if (canonicalSourceUrl !== input.canonicalSourceUrl || csiGroupKey(canonicalSourceUrl) !== input.groupKey) {
+      throw new DomainError(400, "csi_source_group_binding_mismatch");
+    }
   }
   // Keep the same canonical property order as decodeBinding. Besides making
   // the DTO predictable, this makes the audited no-op comparison genuinely
@@ -177,10 +247,10 @@ function validateBindingInput(input: CsiSourceBindingInput): CsiSourceBinding {
 /** Admin configuration only; this does not assert access rights or acquire source data. */
 export async function saveCsiSourceBinding(
   pool: Pool,
-  input: CsiSourceBindingInput,
+  input: CsiSourceBindingWriteInput,
   actor: AdminActor,
 ): Promise<CsiSourceBinding> {
-  const binding = validateBindingInput(input);
+  const binding = validateBindingInput(normalizeBindingWrite(input));
   const client = await pool.connect();
   const scopeKey = `csi-binding:${binding.seasonId.toLowerCase()}:${binding.competitionId.toLowerCase()}`;
   try {

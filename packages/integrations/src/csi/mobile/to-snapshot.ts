@@ -14,6 +14,7 @@
  *   ranked table is produced.
  */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
+import { mobileSourceReference } from "./identity.js";
 import type { MobileMatchdayFacts } from "./types.js";
 
 export interface MobileSnapshotScope {
@@ -230,7 +231,7 @@ export function mobileMatchdaysToSnapshot(input: MobileToSnapshotInput): MobileS
       schemaVersion: 1,
       sourceId: "csi",
       parserVersion: PARSER_VERSION,
-      sourceReference: `csi-mobile-api:incontro_list:${input.scope.gruppo}/${input.scope.girone}`,
+      sourceReference: mobileSourceReference(input.scope),
       observedAt: input.observedAt,
       seasonId: input.seasonId,
       competitionId: input.competitionId,
