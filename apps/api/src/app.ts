@@ -22,6 +22,12 @@ export interface AppOptions {
   pool?: Pool;
   readinessTimeoutMs?: number;
   csiIngestionEnabled?: boolean;
+  /** `web-html` network transport; blocked by default (live website stays on HOLD). */
+  csiHtmlNetworkEnabled?: boolean;
+  /** `mobile-api` network transport; off by default. */
+  csiMobileNetworkEnabled?: boolean;
+  /** Prudent cooldown between `mobile-api` attempts on one binding. */
+  csiMobileCooldownSeconds?: number;
   /** Server-side acquisition dependency; never supplied by an HTTP request. */
   csiDocumentClient?: DocumentClient;
   /** Server-side `mobile-api` acquisition dependency; never supplied by an HTTP request. */
@@ -80,7 +86,11 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
     registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
-    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient, options.csiMobileClient);
+    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient, options.csiMobileClient, {
+      htmlNetworkEnabled: options.csiHtmlNetworkEnabled === true,
+      mobileNetworkEnabled: options.csiMobileNetworkEnabled === true,
+      ...(options.csiMobileCooldownSeconds === undefined ? {} : { mobileCooldownSeconds: options.csiMobileCooldownSeconds }),
+    });
   }
 
   return app;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadOidcAdminConfig } from "../../src/config.js";
+import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, loadConfig, loadOidcAdminConfig } from "../../src/config.js";
 
 test("OIDC configuration is optional locally but partial configuration fails", () => {
   assert.equal(loadOidcAdminConfig({}), undefined);
@@ -80,4 +80,31 @@ test("conflicting generic and legacy OIDC values fail closed", () => {
     }),
     /must not conflict/,
   );
+});
+
+test("CSI network transports stay off by default and the admin plane is separate", () => {
+  const defaults = loadConfig({});
+  assert.equal(defaults.csiIngestionEnabled, false);
+  assert.equal(defaults.csiHtmlNetworkEnabled, false, "web-html stays on HOLD until explicitly authorised");
+  assert.equal(defaults.csiMobileNetworkEnabled, false);
+  assert.equal(defaults.csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
+
+  const enabled = loadConfig({
+    CSI_INGESTION_ENABLED: "true",
+    CSI_HTML_NETWORK_ENABLED: "true",
+    CSI_MOBILE_NETWORK_ENABLED: "true",
+    CSI_MOBILE_COOLDOWN_SECONDS: "0",
+  });
+  assert.equal(enabled.csiIngestionEnabled, true);
+  assert.equal(enabled.csiHtmlNetworkEnabled, true);
+  assert.equal(enabled.csiMobileNetworkEnabled, true);
+  assert.equal(enabled.csiMobileCooldownSeconds, 0);
+});
+
+test("the mobile cooldown policy is configurable but fails closed when malformed", () => {
+  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
+  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "120" }).csiMobileCooldownSeconds, 120);
+  for (const bad of ["-1", "1.5", "abc", "90000"]) {
+    assert.throws(() => loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: bad }), /CSI_MOBILE_COOLDOWN_SECONDS/);
+  }
 });

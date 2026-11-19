@@ -9,6 +9,8 @@ import { DomainError } from "./errors.js";
 import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput, type CsiSourceBindingRequest, type CsiSourceBindingWriteInput } from "./csi-source-bindings.js";
 import { canReplaceCsiField, digest, reconcileTrustedCsiPreview, strongestCsiAuthority } from "./csi-reconcile.js";
 import { discoverCsiCommittees, discoverCsiContexts, discoverCsiGroups, discoverCsiTeams } from "./csi-discovery.js";
+import { acquireCsiMobileNetworkLease, csiMobileStopReason } from "./csi-mobile-network-guard.js";
+import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -142,6 +144,54 @@ export interface CsiMobilePreviewRequest {
   timeZone?: string;
 }
 
+/** Runtime knobs for the `mobile-api` surface; never supplied by an HTTP request. */
+export interface CsiMobileRuntimeConfig {
+  /** Prudent cooldown between two attempts on the same binding. */
+  cooldownSeconds: number;
+  /** Builds the transport for one guarded attempt; defaults to the real client. */
+  clientFactory: () => MobileCsiClient;
+}
+
+type MobileCalendar = {
+  document: Awaited<ReturnType<MobileCsiClient["get"]>>;
+  parsed: ReturnType<typeof parseMobileMatchdays>;
+  /** Narrowed non-null matchdays; `null` already failed closed above. */
+  matchdays: NonNullable<ReturnType<typeof parseMobileMatchdays>["data"]>;
+};
+
+/** Fails closed and keeps source error codes stable without leaking details. */
+export function csiMobileAcquisitionError(error: unknown): DomainError {
+  if (error instanceof DomainError) return error;
+  const code = typeof error === "object" && error !== null && "code" in error ? (error as { code?: unknown }).code : undefined;
+  switch (code) {
+    case "rate_limited":
+      return new DomainError(429, "csi_mobile_source_rate_limited");
+    case "campaign_stopped":
+      return new DomainError(429, "csi_mobile_campaign_stopped");
+    case "timeout":
+      return new DomainError(504, "csi_mobile_source_timeout");
+    default:
+      return new DomainError(502, "csi_mobile_source_unavailable");
+  }
+}
+
+async function acquireMobileCalendar(
+  runtime: CsiMobileRuntimeConfig,
+  scope: Parameters<MobileCsiClient["get"]>[1],
+  body: CsiMobilePreviewRequest,
+): Promise<MobileCalendar> {
+  const client = runtime.clientFactory();
+  const document = await client.get("incontro_list", scope, {
+    appVersion: body.appVersion,
+    ...(body.segreteria === undefined ? {} : { segreteria: body.segreteria }),
+  });
+  const parsed = parseMobileMatchdays(document.json);
+  if (parsed.data === null) {
+    throw new DomainError(502, "csi_mobile_calendar_not_parsable");
+  }
+  return { document, parsed, matchdays: parsed.data };
+}
+
 /**
  * Mobile-surface preview: one anonymous read-only GET of the published calendar,
  * mapped onto the same provider snapshot shape and the same preview/apply
@@ -156,7 +206,7 @@ export async function createServerCsiMobilePreview(
   pool: Pool,
   actor: AdminActor,
   body: CsiMobilePreviewRequest,
-  mobileClient: MobileCsiClient,
+  runtime: CsiMobileRuntimeConfig,
 ) {
   const binding = await readCsiSourceBinding(pool, body.seasonId, body.competitionId);
   const scope = parseMobileSourceReference(binding.canonicalSourceUrl);
@@ -164,16 +214,18 @@ export async function createServerCsiMobilePreview(
     throw new DomainError(409, "csi_mobile_binding_mismatch");
   }
   const observedAt = new Date().toISOString();
-  const document = await mobileClient.get("incontro_list", scope, {
-    appVersion: body.appVersion,
-    ...(body.segreteria === undefined ? {} : { segreteria: body.segreteria }),
+  // Durable serial guard runs *before* any transport is created, so a fresh
+  // per-request client can never reset the attempt budget. Any failure closes
+  // the circuit until an operator clears it.
+  const scopeKey = `${binding.seasonId}:${binding.competitionId}`;
+  const lease = await acquireCsiMobileNetworkLease(pool, scopeKey, runtime.cooldownSeconds, actor.subject);
+  const { document, parsed, matchdays } = await acquireMobileCalendar(runtime, scope, body).catch(async (error: unknown) => {
+    await lease.release({ ok: false, reason: csiMobileStopReason(error) });
+    throw csiMobileAcquisitionError(error);
   });
-  const parsed = parseMobileMatchdays(document.json);
-  if (parsed.data === null) {
-    throw new DomainError(502, "csi_mobile_calendar_not_parsable");
-  }
+  await lease.release({ ok: true });
   const mapped = mobileMatchdaysToSnapshot({
-    matchdays: parsed.data,
+    matchdays,
     scope,
     ourTeamCode: binding.ourTeam.value,
     seasonId: body.seasonId,
@@ -250,6 +302,16 @@ export async function createServerCsiPreview(
   return { previewId, digest: snapshotDigest, expiresAt, manualReviewOnly: !applicable, applicable, partial: plan?.partial ?? false, safeMatchCount: plan?.safeMatchCount ?? 0, reviewMatchCount: plan?.reviewMatchCount ?? 0, reviewReasons: plan?.reviewReasons ?? [], ...review };
 }
 
+/** Network/runtime gating for the single CSI provider routes. */
+export interface CsiRouteRuntimeOptions {
+  /** Enables the real `web-html` transport; blocked by default (site on HOLD). */
+  htmlNetworkEnabled?: boolean;
+  /** Enables the real `mobile-api` transport; off by default. */
+  mobileNetworkEnabled?: boolean;
+  /** Prudent cooldown between `mobile-api` attempts on one binding. */
+  mobileCooldownSeconds?: number;
+}
+
 export function registerCsiIngestionRoutes(
   app: FastifyInstance,
   pool: Pool,
@@ -257,7 +319,17 @@ export function registerCsiIngestionRoutes(
   enabled = false,
   documentClient?: DocumentClient,
   mobileClient?: MobileCsiClient,
+  runtime: CsiRouteRuntimeOptions = {},
 ): void {
+  const htmlNetworkEnabled = runtime.htmlNetworkEnabled === true;
+  const mobileNetworkEnabled = runtime.mobileNetworkEnabled === true;
+  const mobileCooldownSeconds = runtime.mobileCooldownSeconds ?? DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS;
+  // Any HTML route fails closed unless the transport is explicitly authorised;
+  // the live website remains on HOLD and nothing is fetched by default.
+  const htmlClient = (): DocumentClient => {
+    if (!htmlNetworkEnabled) throw new DomainError(503, "csi_html_network_disabled");
+    return documentClient ?? defaultServerDocumentClient;
+  };
   const admin = async (request: FastifyRequest) => {
     if (!enabled) throw new DomainError(503, "csi_ingestion_disabled");
     if (!verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
@@ -319,26 +391,25 @@ export function registerCsiIngestionRoutes(
     { onRequest: admin, schema: { params: bindingParamsSchema } },
     async (request) => readAdminCsiSourceBinding(pool, request.params.seasonId, request.params.competitionId),
   );
-  const discoveryClient = documentClient ?? defaultServerDocumentClient;
   app.post<{ Body: Record<string, never> }>(
     "/api/v1/admin/integrations/csi/discovery-contexts",
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, properties: {} } } },
-    async () => discoverCsiContexts({}, discoveryClient),
+    async () => discoverCsiContexts({}, htmlClient()),
   );
   app.post<{ Body: { seasonSegment: string; disciplineSlug: string; regionSlug: string; seedCommitteeSlug: string } }>(
     "/api/v1/admin/integrations/csi/discover-committees",
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonSegment", "disciplineSlug", "regionSlug", "seedCommitteeSlug"], properties: { seasonSegment: { type: "string", minLength: 2, maxLength: 4 }, disciplineSlug: { type: "string", minLength: 1, maxLength: 80 }, regionSlug: { type: "string", minLength: 1, maxLength: 80 }, seedCommitteeSlug: { type: "string", minLength: 1, maxLength: 80 } } } } },
-    async (request) => discoverCsiCommittees(request.body, discoveryClient),
+    async (request) => discoverCsiCommittees(request.body, htmlClient()),
   );
   app.post<{ Body: { seasonSegment: string; disciplineSlug: string; regionSlug: string; committeeSlug: string } }>(
     "/api/v1/admin/integrations/csi/discover-groups",
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonSegment", "disciplineSlug", "regionSlug", "committeeSlug"], properties: { seasonSegment: { type: "string", minLength: 2, maxLength: 4 }, disciplineSlug: { type: "string", minLength: 1, maxLength: 80 }, regionSlug: { type: "string", minLength: 1, maxLength: 80 }, committeeSlug: { type: "string", minLength: 1, maxLength: 80 } } } } },
-    async (request) => discoverCsiGroups(request.body, discoveryClient),
+    async (request) => discoverCsiGroups(request.body, htmlClient()),
   );
   app.post<{ Body: { groupUrl: string } }>(
     "/api/v1/admin/integrations/csi/discover-teams",
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["groupUrl"], properties: { groupUrl: { type: "string", minLength: 1, maxLength: 2048 } } } } },
-    async (request) => discoverCsiTeams(request.body, discoveryClient),
+    async (request) => discoverCsiTeams(request.body, htmlClient()),
   );
   app.post<{ Body: CsiMobilePreviewRequest }>(
     "/api/v1/admin/integrations/csi/mobile/sync-preview",
@@ -354,7 +425,13 @@ export function registerCsiIngestionRoutes(
         timeZone: { type: "string", minLength: 1, maxLength: 64 },
       },
     } } },
-    async (request) => createServerCsiMobilePreview(pool, actors.get(request)!, request.body, mobileClient ?? createMobileCsiClient()),
+    async (request) => {
+      if (!mobileNetworkEnabled) throw new DomainError(503, "csi_mobile_network_disabled");
+      return createServerCsiMobilePreview(pool, actors.get(request)!, request.body, {
+        cooldownSeconds: mobileCooldownSeconds,
+        clientFactory: () => mobileClient ?? createMobileCsiClient({ maxRequests: 1 }),
+      });
+    },
   );
 
   app.post<{ Body: { seasonId: string; competitionId: string } }>(
@@ -365,7 +442,7 @@ export function registerCsiIngestionRoutes(
       const season = await pool.query<{ label: string }>("SELECT label FROM seasons WHERE id=$1", [binding.seasonId]);
       const seasonLabel = season.rows[0]?.label;
       if (!seasonLabel) throw new DomainError(404, "season_not_found");
-      return createServerCsiPreview(pool, actors.get(request)!, binding, seasonLabel, documentClient ?? defaultServerDocumentClient);
+      return createServerCsiPreview(pool, actors.get(request)!, binding, seasonLabel, htmlClient());
     },
   );
 

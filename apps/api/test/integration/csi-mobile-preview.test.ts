@@ -95,11 +95,24 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     return new Response(JSON.stringify(payload), { status: 200, headers: { "content-type": "application/json" } });
   };
   const mobileClient = new MobileCsiClient({ fetchImpl, maxRequests: 4 });
+  // The html transport is authorised only so the surface-separation assertion
+  // can reach the namespace guard; this stub fails the test if it is ever used.
+  const forbiddenDocumentClient = {
+    acquire: async () => {
+      throw new Error("web-html transport must not be used in this test");
+    },
+    stopReason: () => null,
+    clearCache: () => undefined,
+  };
   const app = createApp({
     logger: false,
     pool,
     csiIngestionEnabled: true,
+    csiHtmlNetworkEnabled: true,
+    csiMobileNetworkEnabled: true,
+    csiMobileCooldownSeconds: 0,
     csiMobileClient: mobileClient,
+    csiDocumentClient: forbiddenDocumentClient,
     verifyAdminToken: async (header) => {
       if (header === "Bearer forbidden") throw new DomainError(403, "admin_authorization_required");
       if (header !== "Bearer test-admin") throw new DomainError(401, "authentication_required");

@@ -118,7 +118,7 @@ test("committee discovery route is authenticated and returns only provider navig
   registerCsiIngestionRoutes(app, {} as Pool, async (header) => {
     if (header !== "Bearer ok") throw new DomainError(401, "authentication_required");
     return { subject: "admin-test" };
-  }, true, client);
+  }, true, client, undefined, { htmlNetworkEnabled: true });
   const denied = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discover-committees", payload: { seasonSegment: "26", disciplineSlug: "Calcio-a-5", regionSlug: "Lombardia", seedCommitteeSlug: "Bergamo" } });
   assert.equal(denied.statusCode, 401);
   assert.equal(requested.length, 0);
@@ -157,7 +157,7 @@ test("context route is admin-authenticated, accepts only empty input and does no
   registerCsiIngestionRoutes(app, {} as Pool, async (header) => {
     if (header !== "Bearer ok") throw new DomainError(401, "authentication_required");
     return { subject: "admin-test" };
-  }, true, documentClient(realRootDeniedHtml!, () => {}, 403));
+  }, true, documentClient(realRootDeniedHtml!, () => {}, 403), undefined, { htmlNetworkEnabled: true });
   const denied = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discovery-contexts", payload: {} });
   assert.equal(denied.statusCode, 401);
   const accepted = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discovery-contexts", headers: { authorization: "Bearer ok" }, payload: {} });
@@ -216,7 +216,7 @@ test("discovery route remains admin-authenticated and feature-flagged", async ()
   registerCsiIngestionRoutes(app, {} as Pool, async (header) => {
     if (header !== "Bearer ok") throw new DomainError(401, "authentication_required");
     return { subject: "admin-test" };
-  }, true, documentClient(indexHtml, () => calls++));
+  }, true, documentClient(indexHtml, () => calls++), undefined, { htmlNetworkEnabled: true });
   const unauthorized = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discover-groups", payload: { seasonSegment: "26", disciplineSlug: "Calcio-a-5", regionSlug: "Lombardia", committeeSlug: "Bergamo" } });
   assert.equal(unauthorized.statusCode, 401);
   assert.equal(calls, 0);
@@ -268,4 +268,21 @@ test("team discovery rejects unrecognisable group markup", async () => {
     ),
     (error: unknown) => error instanceof DomainError && error.statusCode === 422 && error.code === "csi_group_page_unrecognised",
   );
+});
+
+test("web-html network stays on HOLD unless explicitly authorised", async () => {
+  let calls = 0;
+  const app = Fastify();
+  app.setErrorHandler((error, _request, reply) => {
+    const domain = error instanceof DomainError ? error : undefined;
+    return reply.code(domain?.statusCode ?? 500).send({ error: domain?.code ?? "internal_error" });
+  });
+  registerCsiIngestionRoutes(app, {} as Pool, async () => ({ subject: "admin-test" }), true, documentClient(indexHtml, () => calls++));
+  const discovery = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discovery-contexts", headers: { authorization: "Bearer ok" }, payload: {} });
+  assert.equal(discovery.statusCode, 503);
+  assert.equal(discovery.json<{ error: string }>().error, "csi_html_network_disabled");
+  const teams = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/discover-teams", headers: { authorization: "Bearer ok" }, payload: { groupUrl: "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/C203/?j=opaque" } });
+  assert.equal(teams.statusCode, 503);
+  assert.equal(calls, 0, "no HTML acquisition happens while the network stays on HOLD");
+  await app.close();
 });
