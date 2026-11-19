@@ -9,6 +9,7 @@ import type {
   MatchDto,
   MatchEventCreateRequest,
   MatchEventDto,
+  LiveMatchState,
   MatchEventKind,
   MatchEventSide,
   MatchResultDto,
@@ -130,6 +131,15 @@ interface MatchRow extends QueryResultRow {
   published_at: Date | string | null;
 }
 
+interface LiveSessionSnapshotRow extends QueryResultRow {
+  id: string;
+  match_id: string;
+  client_id: string;
+  state: "active" | "terminated";
+  started_at: Date | string;
+  ended_at: Date | string | null;
+}
+
 interface MatchResultRow extends QueryResultRow {
   match_id: string;
   team_score: number;
@@ -178,6 +188,21 @@ async function inTransaction<T>(pool: Pool, operation: (client: PoolClient) => P
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const result = await operation(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function inReadOnlySnapshot<T>(pool: Pool, operation: (client: PoolClient) => Promise<T>): Promise<T> {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     const result = await operation(client);
     await client.query("COMMIT");
     return result;
@@ -1012,6 +1037,70 @@ export class PlatformService {
         reason,
       );
       return matchResultDto(row);
+    });
+  }
+
+  async getAdminLiveMatchState(): Promise<LiveMatchState> {
+    return inReadOnlySnapshot(this.pool, async (client) => {
+      const latestSession = (await client.query<LiveSessionSnapshotRow>(
+        `SELECT id, match_id, client_id, state, started_at, ended_at
+         FROM live_sessions
+         ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, started_at DESC, id DESC
+         LIMIT 1`,
+      )).rows[0];
+      if (!latestSession) return { session: null, match: null, recordedResult: null, events: [], clock: null };
+
+      const match = (await client.query<MatchRow>(
+        `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
+         FROM matches WHERE id = $1`,
+        [latestSession.match_id],
+      )).rows[0];
+      if (!match) throw new Error("LIVE session refers to a missing match");
+
+      const result = (await client.query<MatchResultRow>(
+        `SELECT match_id, team_score, opponent_score, recorded_at, updated_at
+         FROM match_results WHERE match_id = $1`,
+        [match.id],
+      )).rows[0];
+      const eventRows = (await client.query<MatchEventRow>(
+        `SELECT ${MATCH_EVENT_COLUMNS}
+         ${MATCH_EVENT_JOINS}
+         WHERE e.match_id = $1
+         ORDER BY e.period, e.minute, e.created_at, e.id`,
+        [match.id],
+      )).rows;
+
+      return {
+        session: {
+          sessionId: latestSession.id,
+          matchId: latestSession.match_id,
+          clientId: latestSession.client_id,
+          state: latestSession.state,
+          startedAt: toDateTime(latestSession.started_at)!,
+          endedAt: toDateTime(latestSession.ended_at),
+        },
+        match: matchDto(match),
+        recordedResult: result ? matchResultDto(result) : null,
+        events: eventRows.map((event) => ({
+          receiptId: event.id,
+          commandId: event.client_event_id,
+          matchId: event.match_id,
+          kind: event.kind,
+          side: event.team_side,
+          period: event.period,
+          minute: event.minute,
+          player: event.player_id !== null && event.player_name !== null
+            ? { id: event.player_id, displayName: event.player_name }
+            : null,
+          assist: event.assist_player_id !== null && event.assist_player_name !== null
+            ? { id: event.assist_player_id, displayName: event.assist_player_name }
+            : null,
+          createdAt: toDateTime(event.created_at)!,
+        })),
+        // No persisted server clock exists in the current schema. Never infer
+        // elapsed match time from client clocks or the session start timestamp.
+        clock: null,
+      };
     });
   }
 

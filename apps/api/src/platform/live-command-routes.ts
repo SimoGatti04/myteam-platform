@@ -4,6 +4,7 @@ import {
   ApiErrorSchema,
   LiveCommandAckSchema,
   LiveMatchEventCommandSchema,
+  LiveMatchStateSchema,
   type LiveMatchEventCommand,
 } from "@myteam/contracts";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
@@ -48,6 +49,15 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
     if (!deps.verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
     actors.set(request, await deps.verifyAdminToken(request.headers.authorization));
   };
+
+  app.get(
+    "/api/v1/admin/live/state",
+    {
+      preHandler: requireAdmin,
+      schema: { response: { 200: LiveMatchStateSchema, ...errorResponses } },
+    },
+    async () => service.getAdminLiveMatchState(),
+  );
 
   app.post<{ Body: LiveMatchEventCommand }>(
     "/api/v1/admin/live/commands/match-events",

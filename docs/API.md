@@ -218,3 +218,11 @@ Gap residui (nessuna dichiarazione di conformità D4/W9 completa):
 | `GET /api/v1/admin/live/offline-commands/{receiptId}` | On-demand detail for one receipt, including its opaque payload. Sensitive-named payload properties and bearer/JWT-shaped strings are redacted. |
 
 Both reads require the configured admin token verifier and return only rows already in `live_offline_commands`. The displayed `acceptedForReconciliation` status is the durable custody receipt, not an `applied` state; an interface may present it as pending reconciliation. This is not a second queue or status authority. There is no resolution, edit, delete, transfer, auto-apply, or sporting mutation endpoint in this slice. Admin UI integration and end-to-end client acknowledgement remain unverified.
+
+## LIVE partita — snapshot amministrativo di stato (19/11/2026)
+
+`GET /api/v1/admin/live/state` richiede lo stesso bearer admin D2 verificato dalle altre rotte amministrative. Restituisce lo snapshot coerente della sessione attiva; in assenza di una sessione attiva, restituisce la più recente sessione terminata. Il payload include `session` (`sessionId`, `matchId`, `clientId`, stato e timestamp server), il DTO admin della partita, `recordedResult` e la timeline persistita `events` (ricevuta/command ID e timestamp della riga evento). Con nessuna sessione mai creata, sessione, partita e risultato sono `null`, gli eventi sono `[]`.
+
+`recordedResult` è esclusivamente la riga corrente di `match_results`; **non** è calcolato dagli eventi goal. La timeline non aggiorna né il punteggio. `clock` è esplicitamente `null`: finché non esiste uno stato cronometro server persistito, il server non stima né ricostruisce il tempo da orologi client, eventi o timestamp di avvio. Lo snapshot è read-only e non contiene possession proof né hash; può essere ricaricato dopo refresh/crash per recuperare sessione, dati partita persistiti ed eventi. Le letture sono raccolte in una transazione `REPEATABLE READ READ ONLY`.
+
+Questa slice non aggiunge scritture di punteggio/cronometro, apertura di LIVE o ACK per comandi diversi da `match.event`. Restano da integrare e verificare client-side: distinta e sostituzioni, handoff, gestione autoritativa del cronometro/punteggio secondo le regole sportive approvate e percorso di ripresa con nuova sessione sulla stessa gara non conclusa.

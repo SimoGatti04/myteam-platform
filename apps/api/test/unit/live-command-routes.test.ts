@@ -35,6 +35,9 @@ interface LiveRow {
   owner_subject: string;
   client_id: string;
   possession_proof_hash: string;
+  state: "active" | "terminated";
+  started_at: Date;
+  ended_at: Date | null;
 }
 
 function rows<T extends QueryResultRow>(value: T[]): QueryResult<T> {
@@ -48,22 +51,44 @@ class ScriptedClient {
   audits: { entityId: string; actor: string }[] = [];
   active: LiveRow | null = {
     id: SESSION, match_id: MATCH, owner_subject: "admin-a", client_id: CLIENT_ID, possession_proof_hash: HASH,
+    state: "active", started_at: new Date("2026-11-19T12:00:00.000Z"), ended_at: null,
   };
   /** Simulates a concurrent winning insert: hide the row, fail INSERT once, then reveal it. */
   race: { hideExisting: boolean; failInsert: boolean } | null = null;
 
   async query<T extends QueryResultRow = QueryResultRow>(sql: string, params: unknown[] = []): Promise<QueryResult<T>> {
-    const normalized = sql.trim();
+    const normalized = sql.trim().replace(/\s+/g, " ");
     this.calls.push({ sql: normalized, params });
 
-    if (normalized === "BEGIN" || normalized === "COMMIT" || normalized === "ROLLBACK") return rows<T>([]);
+    if (normalized.startsWith("BEGIN") || normalized === "COMMIT" || normalized === "ROLLBACK") return rows<T>([]);
     if (normalized.includes("pg_advisory_xact_lock")) return rows<T>([]);
     if (normalized.includes("FROM live_sessions WHERE state = 'active'")) {
+      return rows(this.active ? [this.active] as unknown as T[] : []);
+    }
+    if (normalized.includes("FROM live_sessions") && !normalized.includes("WHERE state = 'active'")) {
       return rows(this.active ? [this.active] as unknown as T[] : []);
     }
     if (normalized.includes("FROM matches WHERE id = $1 FOR UPDATE")) {
       const match = { id: String(params[0]) === MATCH ? MATCH : OTHER_MATCH, status: "scheduled" };
       return rows([match] as unknown as T[]);
+    }
+    if (normalized.includes("FROM matches WHERE id = $1")) {
+      const match = {
+        id: String(params[0]) === MATCH ? MATCH : OTHER_MATCH,
+        season_id: "66666666-6666-4666-8666-666666666666",
+        opponent_id: "77777777-7777-4777-8777-777777777777",
+        competition_id: null,
+        is_official: false,
+        scheduled_at: null,
+        status: "scheduled",
+        published_at: null,
+      };
+      return rows([match] as unknown as T[]);
+    }
+    if (normalized.includes("FROM match_results WHERE match_id = $1")) return rows<T>([]);
+    if (normalized.includes("WHERE e.match_id = $1 ORDER BY e.period")) {
+      const timeline = this.events.filter((event) => event.match_id === params[0]);
+      return rows(timeline as unknown as T[]);
     }
     if (normalized.includes("WHERE e.match_id = $1 AND e.client_event_id = $2")) {
       if (this.race?.hideExisting) return rows<T>([]);
@@ -163,6 +188,52 @@ test("LIVE command route fails closed without a verifier and rejects unauthentic
   assert.equal(anonymous.statusCode, 401);
   assert.deepEqual(anonymous.json(), { error: "authentication_required" });
   assert.equal(client.calls.some(({ sql }) => sql.startsWith("INSERT")), false);
+});
+
+test("admin LIVE state reload projects persisted session, match and event timeline without proof material", async (t) => {
+  const client = new ScriptedClient();
+  client.events.push({
+    id: "55555555-5555-4555-8555-555555555555",
+    match_id: MATCH,
+    kind: "goal",
+    team_side: "team",
+    period: 1,
+    minute: 15,
+    player_id: null,
+    player_name: null,
+    assist_player_id: null,
+    assist_player_name: null,
+    client_event_id: COMMAND,
+    created_at: CREATED_AT,
+  });
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer admin-a" } });
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json(), {
+    session: {
+      sessionId: SESSION, matchId: MATCH, clientId: CLIENT_ID,
+      state: "active", startedAt: "2026-11-19T12:00:00.000Z", endedAt: null,
+    },
+    match: {
+      id: MATCH, seasonId: "66666666-6666-4666-8666-666666666666",
+      opponentId: "77777777-7777-4777-8777-777777777777", competitionId: null,
+      isOfficial: false, scheduledAt: null, status: "scheduled", publishedAt: null,
+    },
+    recordedResult: null,
+    events: [{
+      receiptId: "55555555-5555-4555-8555-555555555555", commandId: COMMAND, matchId: MATCH,
+      kind: "goal", side: "team", period: 1, minute: 15, player: null, assist: null,
+      createdAt: CREATED_AT.toISOString(),
+    }],
+    clock: null,
+  });
+  assert.equal(response.body.includes(RAW_PROOF), false);
+  assert.equal(response.body.includes(HASH), false);
+
+  const unauthenticated = await app.inject({ method: "GET", url: "/api/v1/admin/live/state" });
+  assert.equal(unauthenticated.statusCode, 401);
 });
 
 test("missing, partial and unknown proof fields fail closed without writes", async (t) => {

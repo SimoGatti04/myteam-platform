@@ -151,6 +151,35 @@ test("the authenticated LIVE command route acks an applied event only after the 
     assert.deepEqual(await auditRows(), [
       { entity_id: String(ack.receiptId), actor_subject: "verified-admin-a", operation: "create" },
     ]);
+    const stateAfterApply = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    assert.equal(stateAfterApply.statusCode, 200, stateAfterApply.body);
+    const snapshot = stateAfterApply.json<{
+      session: { sessionId: string; matchId: string; clientId: string; state: string; startedAt: string; endedAt: string | null };
+      match: { id: string; status: string };
+      recordedResult: unknown;
+      events: { receiptId: string; commandId: string | null; createdAt: string }[];
+      clock: null;
+    }>();
+    assert.deepEqual(snapshot.session, {
+      sessionId: session.sessionId, matchId: liveMatchId, clientId: session.clientId,
+      state: "active", startedAt: snapshot.session.startedAt, endedAt: null,
+    });
+    assert.ok(Number.isFinite(Date.parse(snapshot.session.startedAt)));
+    assert.equal(snapshot.match.id, liveMatchId);
+    assert.equal(snapshot.match.status, "scheduled");
+    assert.equal(snapshot.recordedResult, null);
+    assert.deepEqual(snapshot.events.map((event) => ({ receiptId: event.receiptId, commandId: event.commandId, createdAt: event.createdAt })), [
+      { receiptId: String(ack.receiptId), commandId, createdAt: String(ack.receivedAt) },
+    ]);
+    assert.equal(snapshot.clock, null);
+    assert.equal(stateAfterApply.body.includes(rawProof), false);
+    assert.equal(stateAfterApply.body.includes(session.possessionProofHash), false);
+    const reloadedState = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    assert.deepEqual(reloadedState.json(), snapshot);
     assert.equal((await pool.query("SELECT 1 FROM match_results WHERE match_id = $1", [liveMatchId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM live_offline_commands")).rowCount, 0);
 
@@ -203,6 +232,14 @@ test("the authenticated LIVE command route acks an applied event only after the 
       payload: { reason: "integration command ACK emergency stop" },
     });
     assert.equal(terminated.statusCode, 200, terminated.body);
+    const stateAfterStop = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    const stoppedSnapshot = stateAfterStop.json<{ session: { sessionId: string; state: string; endedAt: string | null }; events: unknown[] }>();
+    assert.equal(stoppedSnapshot.session.sessionId, session.sessionId);
+    assert.equal(stoppedSnapshot.session.state, "terminated");
+    assert.ok(stoppedSnapshot.session.endedAt);
+    assert.equal(stoppedSnapshot.events.length, 2);
     const stale = await postCommand(eventCommand(randomUUID()), proofHeaders);
     assert.equal(stale.statusCode, 409, stale.body);
     assert.equal((await eventRows()).length, 2);
@@ -214,6 +251,12 @@ test("the authenticated LIVE command route acks an applied event only after the 
     });
     assert.equal(legacy.statusCode, 201, legacy.body);
     assert.equal((await eventRows()).length, 3);
+    const finalSnapshot = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    assert.equal(finalSnapshot.statusCode, 200);
+    assert.equal(finalSnapshot.json<{ session: { state: string }; events: unknown[] }>().session.state, "terminated");
+    assert.equal(finalSnapshot.json<{ events: unknown[] }>().events.length, 3);
     assert.deepEqual((await auditRows()).map((row) => row.actor_subject), [
       "verified-admin-a", "verified-admin-a", "verified-admin-a",
     ]);
