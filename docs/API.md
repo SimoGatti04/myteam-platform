@@ -156,6 +156,7 @@ Stato: **implementato il ciclo di vita LIVE e il fence transazionale con percors
 | `POST /api/v1/admin/live/acquire` | Body `{ matchId, clientId }`; `201` con `{ sessionId, matchId, clientId, startedAt, possessionProof }`; `503 live_acquire_disabled` salvo `LIVE_ACQUIRE_ENABLED=true` |
 | `POST /api/v1/admin/live/close` | Body `{ matchId, sessionId, clientId, possessionProof }`; chiusura proprietaria |
 | `POST /api/v1/admin/live/resume` | Body `{ matchId, sessionId, clientId, possessionProof }`; verifica di diritto alla ripresa e restituisce lo stato canonico senza prova né hash |
+| `POST /api/v1/admin/live/offline-commands` | Body `{ sessionId, matchId, clientId, possessionProof, commandId, kind, payload, enqueuedAt? }`; custodia durevole per riconciliazione, ricevuta `201` con `status: "acceptedForReconciliation"` |
 | `POST /api/v1/admin/live/emergency-terminate` | Body `{ reason }`; terminazione forzata da admin D2 con motivo obbligatorio |
 
 Vincoli implementati:
@@ -167,6 +168,17 @@ Vincoli implementati:
 - `resume` è una verifica di **diritto**, non un'acquisizione: confronta admin verificato, partita, sessione, client e SHA-256 della prova con il LIVE attivo e risponde `{ sessionId, matchId, clientId, startedAt }`. Non crea sessioni, non rilascia né trasferisce il controllo, non riavvia il cronometro e non applica comandi pendenti. Live assente o già terminato → `409 no_active_live`; partita diversa → `409 wrong_match`; client, sessione o prova non corrispondenti → `403 session_owner_mismatch`. La prova grezza viaggia solo nel body della richiesta, non è mai restituita né registrata nei log (headers e body redatti); il client iOS/PWA deve conservarla nel Keychain/storage sicuro e riprovare dopo un riavvio senza creare un secondo LIVE.
 - La terminazione d'emergenza richiede un motivo non vuoto (`400 emergency_reason_required`), registra `endedBy` e il motivo in `live_sessions` e in `audit_events` nella stessa transazione della chiusura. Nessun dato sportivo (risultato, eventi, distinta, storico) viene modificato o cancellato.
 - Timestamp di inizio/fine generati dal server.
+
+### Custodia dei comandi offline per riconciliazione (migrazione `0012`)
+
+`POST /api/v1/admin/live/offline-commands` riceve un comando prodotto dalla coda offline iOS per una sessione **non più attiva** (chiusa dal proprietario o revocata d'emergenza) e lo conserva in `live_offline_commands` per la riconciliazione amministrativa. Semantica e limiti:
+
+- La prova è quella originale della sessione: l'hash SHA-256 è confrontato in tempo costante con il record storico di `live_sessions`; `ownerSubject` arriva solo dal verifier, match e client devono coincidere. Non esiste alcun campo client per ruolo, attore o provenienza server.
+- `commandId` (UUID stabile scelto dal client), `kind` (slug `[A-Za-z0-9._-]{1,80}`) e `payload` opaco (JSON canonico, massimo 8192 byte) sono gli unici dati del comando; `enqueuedAt` è metadato non attendibile.
+- Ricevuta `201` = custodia durevole: `{ receiptId, commandId, sessionId, matchId, clientId, kind, status: "acceptedForReconciliation", receivedAt }`. **Non** significa applicazione sportiva: nessuna riga di `matches`, risultati, eventi o distinta viene toccata e nessun LIVE viene creato, rilasciato o trasferito.
+- Idempotenza per `(sessionId, commandId)`: stesso contenuto → stessa ricevuta; stesso ID con contenuto diverso → `409 command_conflict`. Comando, audit e ricevuta sono committati insieme sotto lo stesso advisory lock globale; la ricevuta è restituita solo dopo `COMMIT`.
+- Sessione ancora attiva → `409 live_session_active`: la riproduzione offline su un LIVE in corso richiederebbe il percorso apply-and-ack, **non implementato**, quindi il client mantiene la copia locale. Sessione inesistente → `404 session_not_found`; admin/client/partita/prova errati → `403 session_owner_mismatch`; body non valido o payload oltre limite → `400`.
+- Solo dopo una ricevuta ricevuta con successo il client può spostare la copia locale in quarantena di 48 ore; un tentativo HTTP fallito non attiva la scadenza e non elimina nulla.
 
 ### Fence transazionale delle scritture sportive
 
@@ -190,6 +202,6 @@ Non coperto / non modificato (esplicitamente fuori dal fence, perché non muta d
 
 Gap residui (nessuna dichiarazione di conformità D4/W9 completa):
 
-- `resume` copre solo la verifica di titolarità: ricarica di tempo/dati autorevoli, riconciliazione idempotente dei comandi offline, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione restano da implementare sui client e nel Core. `/acquire` resta disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`) fino a verifica end-to-end dei flussi client e dei gate PG16.
+- `resume` copre solo la verifica di titolarità e `offline-commands` solo la custodia durevole: applicazione dei comandi in coda (con esito `applied`), consultazione/risoluzione amministrativa della coda, ricarica di tempo/dati autorevoli, trasferimento volontario, ack offline iOS, lease/scadenze automatiche restano da implementare. Trasporto client e wiring UI della coda offline non sono implementati in questo backend. `/acquire` resta disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`) fino a verifica end-to-end dei flussi client e dei gate PG16.
 - Nessuna esposizione pubblica del LIVE e nessun aggiornamento live delle viste pubbliche.
 - Test PostgreSQL 16 del fence e dell'ownership presenti come test d'integrazione ma **non eseguiti** nel sandbox dell'agente (socket loopback negato): restano gate owner.

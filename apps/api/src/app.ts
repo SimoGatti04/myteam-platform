@@ -4,9 +4,12 @@ import type { DocumentClient } from "@myteam/integrations";
 import { registerHttpErrorHandlers } from "./http/error-handlers.js";
 import { registerStatusRoutes } from "./http/status-routes.js";
 import type { LiveSessionOwnershipPort } from "./application/live-session-ownership-service.js";
+import type { OfflineCommandCustodyPort } from "./persistence/offline-command-postgres.js";
+import { PostgresOfflineCommandCustodyPort } from "./persistence/offline-command-postgres.js";
 import { PostgresLiveSessionOwnershipPort } from "./persistence/live-session-ownership-postgres.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
 import { registerLiveSessionRoutes } from "./platform/live-session-routes.js";
+import { registerOfflineCommandRoutes } from "./platform/offline-command-routes.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
 import { registerCsiIngestionRoutes } from "./platform/csi-ingestion.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
@@ -28,6 +31,11 @@ export interface AppOptions {
   liveSessionOwnership?: LiveSessionOwnershipPort;
   /** D4/W9: LIVE acquisition is opt-in; disabled returns 503 from `/acquire`. */
   liveAcquireEnabled?: boolean;
+  /**
+   * Server-side offline reconciliation custody; defaults to the PostgreSQL
+   * adapter over `pool`. Never supplied by an HTTP request.
+   */
+  offlineCommandCustody?: OfflineCommandCustodyPort;
   /**
    * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
    * safe default: `X-Forwarded-For`/`X-Forwarded-Proto` are ignored and
@@ -55,6 +63,10 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLiveSessionRoutes(app, {
       ownership: options.liveSessionOwnership ?? new PostgresLiveSessionOwnershipPort(options.pool),
       acquireEnabled: options.liveAcquireEnabled === true,
+      ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
+    });
+    registerOfflineCommandRoutes(app, {
+      custody: options.offlineCommandCustody ?? new PostgresOfflineCommandCustodyPort(options.pool),
       ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
     });
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);
