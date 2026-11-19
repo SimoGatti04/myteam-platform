@@ -28,8 +28,10 @@ test("Logto verifier accepts a correctly signed admin access token", async (t) =
     requiredScope: "platform:admin",
     jwksUrl: `${issuer}/jwks`,
   });
-  const makeToken = (options: { audience?: string; scope?: string; expires?: string; noExpiry?: boolean } = {}) => {
-    const token = new SignJWT({ scope: options.scope ?? "platform:admin profile:read" })
+  const makeToken = (options: {
+    audience?: string; scope?: string; expires?: string; noExpiry?: boolean; extraClaims?: Record<string, unknown>;
+  } = {}) => {
+    const token = new SignJWT({ scope: options.scope ?? "platform:admin profile:read", ...options.extraClaims })
       .setProtectedHeader({ alg: "RS256", kid: "test-key", typ: "JWT" })
       .setIssuer(issuer)
       .setAudience(options.audience ?? "https://api.example.test")
@@ -60,6 +62,13 @@ test("Logto verifier accepts a correctly signed admin access token", async (t) =
   await assert.rejects(verifier(`Bearer ${expired}`), (error: unknown) =>
     error instanceof DomainError && error.statusCode === 401 && error.code === "invalid_access_token",
   );
+
+  for (const idTokenClaim of ["nonce", "at_hash"] as const) {
+    const idToken = await makeToken({ extraClaims: { [idTokenClaim]: "response-only-claim" } });
+    await assert.rejects(verifier(`Bearer ${idToken}`), (error: unknown) =>
+      error instanceof DomainError && error.statusCode === 401 && error.code === "invalid_access_token",
+    );
+  }
 
   const missingExpiration = await makeToken({ noExpiry: true });
   await assert.rejects(verifier(`Bearer ${missingExpiration}`), (error: unknown) =>

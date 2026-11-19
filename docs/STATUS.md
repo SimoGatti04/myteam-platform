@@ -5,6 +5,7 @@
 - Locali su `main`: B1 Core G2 (`c1e4eb3`), B3 fixture CSI API (`32202be`), B4 archivio storico (`989b8f4`) e B2 parser/mapping (`a0996ed`) sono committati.
 - La verifica Core offline del 19/11 ha superato typecheck contratti/stats/integrazioni/API, 121/121 test API selezionati, test guard DB 2/2, 34/34 stats, 192/192 integrazioni sintetiche e 7/7 mapping Core sintetici. I test che leggono catture private sono stati esclusi; la suite PostgreSQL non è stata eseguita.
 - Aggiunto un guard fail-closed per il comando canonico PostgreSQL integration: verifica protocollo PostgreSQL, host loopback e suffisso `_test` prima di caricare i test. Non prova la proprietà/isolamento del servizio o PostgreSQL 16; serve ancora un'istanza dedicata verificata.
+- Verifier admin OIDC: i payload con claim di risposta ID token (`nonce`, `at_hash`) sono respinti con `401 invalid_access_token`; unit deterministica `auth-claims` 2/2 PASS e typecheck API PASS. Il test `auth.test.ts` con server JWKS loopback resta EPERM nel sandbox (limite d'esecuzione, non regressione); suite unit API completa: 135 PASS / 4 FAIL (2 EPERM loopback, 2 catture CSI reali assenti) / 6 SKIP.
 - G0 resta parziale; G3 non è certificato e G4 non è iniziato. Le sezioni successive sono checkpoint storici datati e descrivono le evidenze disponibili allora; riferimenti come “G2 non consolidato” non rappresentano lo stato Git successivo.
 
 

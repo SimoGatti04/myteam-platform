@@ -16,7 +16,7 @@ Queste rotte non richiedono token. Una squadra non ancora pubblicata produce `40
 
 ## Letture amministrative
 
-Tutte le rotte admin, **incluse le letture**, richiedono `Authorization: Bearer <access_token>` e validazione backend di issuer, firma/JWKS, audience, scadenza e permessi. `platform:admin` è uno **scope provvisorio del codice attuale**, non un requisito del provider d'identità; il target è **OIDC/OAuth2 configurabile** per installazione. Non considerare il controllo di accesso della presentazione un'alternativa all'autorizzazione server-side.
+Tutte le rotte admin, **incluse le letture**, richiedono `Authorization: Bearer <access_token>` e validazione backend di issuer, firma/JWKS, audience, scadenza e permessi. `platform:admin` è uno **scope provvisorio del codice attuale**, non un requisito del provider d'identità; il target è **OIDC/OAuth2 configurabile** per installazione. Non considerare il controllo di accesso della presentazione un'alternativa all'autorizzazione server-side. Gli ID token OIDC non sono credenziali API: un payload verificato che contiene claim di risposta come `nonce` o `at_hash` viene respinto con `401 invalid_access_token`.
 
 | Metodo e percorso | Risultato |
 | --- | --- |

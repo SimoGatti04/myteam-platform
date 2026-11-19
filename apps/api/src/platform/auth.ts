@@ -1,4 +1,4 @@
-import { createRemoteJWKSet, jwtVerify } from "jose";
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import { DomainError } from "./errors.js";
 
 export interface AdminActor {
@@ -13,6 +13,8 @@ export interface AdminTokenVerifierConfig {
 }
 
 export type AdminTokenVerifier = (authorizationHeader: string | undefined) => Promise<AdminActor>;
+
+const ID_TOKEN_ONLY_CLAIMS = ["nonce", "at_hash"] as const;
 
 export async function createLogtoAdminTokenVerifier(config: AdminTokenVerifierConfig): Promise<AdminTokenVerifier> {
   const issuer = config.issuer;
@@ -34,17 +36,30 @@ export async function createLogtoAdminTokenVerifier(config: AdminTokenVerifierCo
       throw new DomainError(401, "invalid_access_token");
     }
 
-    if (typeof payload.sub !== "string" || payload.sub.trim().length === 0) {
-      throw new DomainError(401, "invalid_access_token");
-    }
+    const subject = assertAccessTokenClaims(payload);
 
     const scopes = typeof payload.scope === "string" ? payload.scope.split(/\s+/) : [];
     if (!scopes.includes(config.requiredScope)) {
       throw new DomainError(403, "insufficient_permissions");
     }
 
-    return { subject: payload.sub };
+    return { subject };
   };
+}
+
+/**
+ * Accepts only verified access-token payloads. OIDC ID tokens carry
+ * response-only claims such as nonce/at_hash: they prove a login session to the
+ * client, never authorization for this API.
+ */
+export function assertAccessTokenClaims(payload: JWTPayload): string {
+  if (typeof payload.sub !== "string" || payload.sub.trim().length === 0) {
+    throw new DomainError(401, "invalid_access_token");
+  }
+  if (ID_TOKEN_ONLY_CLAIMS.some((claim) => claim in payload)) {
+    throw new DomainError(401, "invalid_access_token");
+  }
+  return payload.sub;
 }
 
 async function discoverJwksUrl(issuer: string): Promise<string> {
