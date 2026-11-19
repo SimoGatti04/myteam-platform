@@ -11,7 +11,9 @@
  *   body, 5xx, unexpected content, transport error, non-zero `login_error`)
  *   stops the instance for good: later calls fail with `campaign_stopped`.
  */
+import { lookup } from "node:dns/promises";
 import { IntegrationError } from "../../errors.js";
+import { csiImpit, createImpitTransport } from "../../acquire/impit-transport.js";
 import { assertPublicAddresses } from "../../security/url-policy.js";
 import {
   CSI_MOBILE_HOST,
@@ -147,13 +149,12 @@ async function readCapped(response: MobileHttpResponse, maxBytes: number): Promi
   return merged;
 }
 
-function defaultFetch(): MobileFetchLike {
-  const impl = (globalThis as { fetch?: unknown }).fetch;
-  if (typeof impl !== "function") {
-    throw new IntegrationError("configuration_invalid", "No global fetch implementation is available");
-  }
-  return impl as MobileFetchLike;
-}
+/**
+ * Production default transport: the project-wide CSI Impit instance (owner
+ * decision 2026-11-10), never the ambient global `fetch`. Tests and embedded
+ * callers inject `fetchImpl` explicitly.
+ */
+const defaultFetch: MobileFetchLike = createImpitTransport(csiImpit) as unknown as MobileFetchLike;
 
 export class MobileCsiClient {
   readonly #fetch: MobileFetchLike;
@@ -165,7 +166,7 @@ export class MobileCsiClient {
   #stop: MobileStop | null = null;
 
   constructor(options: MobileClientOptions = {}) {
-    this.#fetch = options.fetchImpl ?? defaultFetch();
+    this.#fetch = options.fetchImpl ?? defaultFetch;
     this.#limits = { ...DEFAULT_MOBILE_LIMITS, ...options.limits };
     this.#maxRequests = options.maxRequests ?? 1;
     this.#resolveHost = options.resolveHost;
@@ -355,4 +356,17 @@ export class MobileCsiClient {
       json: parsed.json,
     };
   }
+}
+
+/**
+ * Production factory: Impit transport plus public-DNS validation on every call.
+ * Unit tests construct `new MobileCsiClient({ fetchImpl })` instead and stay
+ * fully offline.
+ */
+export function createMobileCsiClient(options: MobileClientOptions = {}): MobileCsiClient {
+  return new MobileCsiClient({
+    resolveHost: async (hostname) => (await lookup(hostname, { all: true, verbatim: true })).map(({ address }) => address),
+    ...options,
+    fetchImpl: options.fetchImpl ?? defaultFetch,
+  });
 }

@@ -2,7 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool, PoolClient } from "pg";
 import { CsiApplyRequestSchema, CsiOverrideRequestSchema, CsiPreviewRequestSchema, type CsiSnapshot, type CsiApplyRequest } from "@myteam/contracts";
-import { CSI_PROFILE_LIVE_V1, CSI_SOURCE_POLICY, createCsiDocumentClient, defaultCsiSourceConfig, mapCsiSnapshotToCore, runCsiSync, validateSourceUrl, type CsiLocator, type DocumentClient } from "@myteam/integrations";
+import { CSI_PROFILE_LIVE_V1, CSI_SOURCE_POLICY, MobileCsiClient,
+  createCsiDocumentClient, createMobileCsiClient, defaultCsiSourceConfig, mapCsiSnapshotToCore, mobileMatchdaysToSnapshot, parseMobileMatchdays, runCsiSync, validateSourceUrl, type CsiLocator, type DocumentClient, type MobileGroupScope } from "@myteam/integrations";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
 import { readAdminCsiSourceBinding, readCsiSourceBinding, saveCsiSourceBinding, type CsiSourceBindingInput } from "./csi-source-bindings.js";
@@ -125,6 +126,85 @@ async function insertAudit(client: PoolClient, actor: AdminActor, entityType: st
   await client.query("INSERT INTO audit_events(id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes) VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb)", [randomUUID(), entityType, entityId, operation, sourceKind, actor.subject, reason, JSON.stringify(changes)]);
 }
 
+function assertCsiSnapshotValid(snapshot: CsiSnapshot): void {
+  const standingRows = snapshot.standings?.rows ?? [];
+  if (!snapshot.sourceReference.trim() || !csiObservedAtIsPlausible(snapshot.observedAt) || snapshot.teams.some((x) => !x.name.trim() || !x.externalId.trim()) || snapshot.matches.some((x) => !x.externalId.trim() || !x.opponentExternalId.trim()) ||
+    new Set(snapshot.teams.map((x) => x.externalId)).size !== snapshot.teams.length || new Set(snapshot.matches.map((x) => x.externalId)).size !== snapshot.matches.length ||
+    snapshot.matches.some((m) => !snapshot.teams.some((t) => t.externalId === m.opponentExternalId) || (m.status === "scheduled" && m.scheduledAt === null) || (m.status === "to_be_scheduled" && m.scheduledAt !== null) || (m.status === "completed" && !m.result) || (m.result !== null && m.status !== "completed")) ||
+    (snapshot.standings !== null && (standingRows.filter((r) => r.isOurTeam).length !== 1 || standingRows.some((r, i) => r.wins + r.draws + r.losses !== r.played || (i > 0 && r.rank < standingRows[i - 1]!.rank) || (!r.isOurTeam && (!r.opponentExternalId || !snapshot.teams.some((t) => t.externalId === r.opponentExternalId))) || (r.isOurTeam && r.opponentExternalId !== null)) || new Set(standingRows.filter((r) => !r.isOurTeam).map((r) => r.opponentExternalId)).size !== standingRows.filter((r) => !r.isOurTeam).length))) throw new DomainError(400, "csi_snapshot_invalid");
+}
+
+export interface CsiMobileScopeRequest extends MobileGroupScope {
+  seasonId: string;
+  competitionId: string;
+  appVersion: string;
+  segreteria?: string;
+  ourTeamCode: string;
+  timeZone?: string;
+}
+
+/**
+ * Mobile-surface preview: one anonymous read-only GET of the published calendar,
+ * mapped onto the same provider snapshot shape and the same preview/apply
+ * pipeline. Provenance stays `mobile-api` in the review payload; identities are
+ * namespaced `mobile:` so they never collide with the HTML surface.
+ */
+export async function createServerCsiMobilePreview(
+  pool: Pool,
+  actor: AdminActor,
+  body: CsiMobileScopeRequest,
+  mobileClient: MobileCsiClient,
+) {
+  const season = await pool.query("SELECT 1 FROM seasons WHERE id=$1", [body.seasonId]);
+  if (season.rowCount === 0) throw new DomainError(404, "season_not_found");
+  const competition = await pool.query("SELECT 1 FROM competitions WHERE id=$1", [body.competitionId]);
+  if (competition.rowCount === 0) throw new DomainError(404, "competition_not_found");
+  const observedAt = new Date().toISOString();
+  const document = await mobileClient.get("incontro_list", body, {
+    appVersion: body.appVersion,
+    ...(body.segreteria === undefined ? {} : { segreteria: body.segreteria }),
+  });
+  const parsed = parseMobileMatchdays(document.json);
+  if (parsed.data === null) {
+    throw new DomainError(502, "csi_mobile_calendar_not_parsable");
+  }
+  const mapped = mobileMatchdaysToSnapshot({
+    matchdays: parsed.data,
+    scope: { gruppo: body.gruppo, campionato: body.campionato, girone: body.girone, comitato: body.comitato },
+    ourTeamCode: body.ourTeamCode,
+    seasonId: body.seasonId,
+    competitionId: body.competitionId,
+    observedAt,
+    timeZone: body.timeZone ?? "Europe/Rome",
+  });
+  if (mapped.snapshot === null) {
+    throw new DomainError(502, "csi_mobile_snapshot_not_mappable");
+  }
+  const snapshot = mapped.snapshot as unknown as CsiSnapshot;
+  assertCsiSnapshotValid(snapshot);
+  const plan = await buildPlan(pool, snapshot);
+  const previewId = randomUUID();
+  const snapshotDigest = digest(snapshot);
+  const expiresAt = new Date(Date.now() + PREVIEW_TTL_MS).toISOString();
+  const review = {
+    mappingStatus: "mapped",
+    diagnostics: [...parsed.diagnostics, ...mapped.diagnostics],
+    plan,
+    acquisition: {
+      surface: "mobile-api",
+      operation: document.operation,
+      requestPath: document.requestPath,
+      status: document.status,
+      bytes: document.bytes,
+      fetchedAt: document.fetchedAt,
+      stats: mapped.stats,
+    },
+  };
+  await pool.query("INSERT INTO csi_import_previews(id,snapshot_digest,snapshot,preview,created_by,expires_at,provenance) VALUES($1,$2,$3::jsonb,$4::jsonb,$5,$6,'server_acquired')", [previewId, snapshotDigest, JSON.stringify(snapshot), JSON.stringify(review), actor.subject, expiresAt]);
+  const applicable = plan.safeMatchCount > 0 || plan.standings.action === "create";
+  return { previewId, digest: snapshotDigest, expiresAt, manualReviewOnly: !applicable, applicable, partial: plan.partial, safeMatchCount: plan.safeMatchCount, reviewMatchCount: plan.reviewMatchCount, reviewReasons: plan.reviewReasons, ...review };
+}
+
 export async function createServerCsiPreview(
   pool: Pool,
   actor: AdminActor,
@@ -168,6 +248,7 @@ export function registerCsiIngestionRoutes(
   verifyAdminToken?: AdminTokenVerifier,
   enabled = false,
   documentClient?: DocumentClient,
+  mobileClient?: MobileCsiClient,
 ): void {
   const admin = async (request: FastifyRequest) => {
     if (!enabled) throw new DomainError(503, "csi_ingestion_disabled");
@@ -226,6 +307,28 @@ export function registerCsiIngestionRoutes(
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["groupUrl"], properties: { groupUrl: { type: "string", minLength: 1, maxLength: 2048 } } } } },
     async (request) => discoverCsiTeams(request.body, discoveryClient),
   );
+  app.post<{ Body: CsiMobileScopeRequest & { timeZone?: string; segreteria?: string } }>(
+    "/api/v1/admin/integrations/csi/mobile/sync-preview",
+    { onRequest: admin, schema: { body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["seasonId", "competitionId", "gruppo", "campionato", "girone", "comitato", "appVersion", "ourTeamCode"],
+      properties: {
+        seasonId: { type: "string", format: "uuid" },
+        competitionId: { type: "string", format: "uuid" },
+        gruppo: { type: "string", minLength: 1, maxLength: 128 },
+        campionato: { type: "string", minLength: 1, maxLength: 128 },
+        girone: { type: "string", minLength: 1, maxLength: 128 },
+        comitato: { type: "string", minLength: 1, maxLength: 128 },
+        appVersion: { type: "string", minLength: 1, maxLength: 64 },
+        segreteria: { type: "string", minLength: 1, maxLength: 128 },
+        ourTeamCode: { type: "string", minLength: 1, maxLength: 64 },
+        timeZone: { type: "string", minLength: 1, maxLength: 64 },
+      },
+    } } },
+    async (request) => createServerCsiMobilePreview(pool, actors.get(request)!, request.body, mobileClient ?? createMobileCsiClient()),
+  );
+
   app.post<{ Body: { seasonId: string; competitionId: string } }>(
     "/api/v1/admin/integrations/csi/sync-preview",
     { onRequest: admin, schema: { body: { type: "object", additionalProperties: false, required: ["seasonId", "competitionId"], properties: { seasonId: { type: "string", format: "uuid" }, competitionId: { type: "string", format: "uuid" } } } } },
@@ -240,11 +343,7 @@ export function registerCsiIngestionRoutes(
 
   app.post("/api/v1/admin/integrations/csi/preview", { onRequest: admin, schema: { body: CsiPreviewRequestSchema } }, async (request) => {
     const snapshot = (request.body as { snapshot: CsiSnapshot }).snapshot;
-    const standingRows = snapshot.standings?.rows ?? [];
-    if (!snapshot.sourceReference.trim() || !csiObservedAtIsPlausible(snapshot.observedAt) || snapshot.teams.some((x) => !x.name.trim() || !x.externalId.trim()) || snapshot.matches.some((x) => !x.externalId.trim() || !x.opponentExternalId.trim()) ||
-      new Set(snapshot.teams.map((x) => x.externalId)).size !== snapshot.teams.length || new Set(snapshot.matches.map((x) => x.externalId)).size !== snapshot.matches.length ||
-      snapshot.matches.some((m) => !snapshot.teams.some((t) => t.externalId === m.opponentExternalId) || (m.status === "scheduled" && m.scheduledAt === null) || (m.status === "to_be_scheduled" && m.scheduledAt !== null) || (m.status === "completed" && !m.result) || (m.result !== null && m.status !== "completed")) ||
-      (snapshot.standings !== null && (standingRows.filter((r) => r.isOurTeam).length !== 1 || standingRows.some((r, i) => r.wins + r.draws + r.losses !== r.played || (i > 0 && r.rank < standingRows[i - 1]!.rank) || (!r.isOurTeam && (!r.opponentExternalId || !snapshot.teams.some((t) => t.externalId === r.opponentExternalId))) || (r.isOurTeam && r.opponentExternalId !== null)) || new Set(standingRows.filter((r) => !r.isOurTeam).map((r) => r.opponentExternalId)).size !== standingRows.filter((r) => !r.isOurTeam).length))) throw new DomainError(400, "csi_snapshot_invalid");
+    assertCsiSnapshotValid(snapshot);
     const actor = actors.get(request)!;
     const scope = await pool.query("SELECT 1 FROM seasons WHERE id=$1", [snapshot.seasonId]);
     const competition = await pool.query("SELECT 1 FROM competitions WHERE id=$1", [snapshot.competitionId]);

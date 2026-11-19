@@ -18,6 +18,30 @@ function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function intField(record: RecordValue, key: string): number | null {
+  if (!Object.hasOwn(record, key)) return null;
+  const value = record[key];
+  if (typeof value === "number") return Number.isSafeInteger(value) ? value : null;
+  if (typeof value === "string" && /^\d{1,3}$/.test(value.trim())) return Number.parseInt(value.trim(), 10);
+  return null;
+}
+
+function officialResult(record: RecordValue, path: string, diagnostics: Diagnostic[]): MobileMatchFacts["officialResult"] {
+  const home = intField(record, "Risultato_finale_squadra1");
+  const away = intField(record, "Risultato_finale_squadra2");
+  if (home === null || away === null) return null;
+  if (home > 99 || away > 99) {
+    addDiagnostic(diagnostics, "mobile_result_invalid", path);
+    return null;
+  }
+  // Only the explicit "official result inserted" marker promotes a score.
+  if (intField(record, "_RisultatoUfficialeInserito") !== 1) {
+    addDiagnostic(diagnostics, "mobile_result_not_official_ignored", path);
+    return null;
+  }
+  return { homeScore: home, awayScore: away };
+}
+
 function addDiagnostic(
   diagnostics: Diagnostic[],
   code: string,
@@ -85,6 +109,7 @@ function parseMatchRecord(
     venueAddressRaw: stringField(record, "CG_INDIRIZZO", `${path}.CG_INDIRIZZO`, diagnostics),
     venueLatitudeRaw: stringField(record, "CG_Latitudine", `${path}.CG_Latitudine`, diagnostics),
     venueLongitudeRaw: stringField(record, "CG_Longitudine", `${path}.CG_Longitudine`, diagnostics),
+    officialResult: officialResult(record, path, diagnostics),
   };
 }
 

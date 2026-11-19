@@ -1,6 +1,6 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import type { Pool } from "pg";
-import type { DocumentClient } from "@myteam/integrations";
+import type { DocumentClient, MobileCsiClient } from "@myteam/integrations";
 import { registerHttpErrorHandlers } from "./http/error-handlers.js";
 import { registerStatusRoutes } from "./http/status-routes.js";
 import type { LiveSessionOwnershipPort } from "./application/live-session-ownership-service.js";
@@ -24,6 +24,8 @@ export interface AppOptions {
   csiIngestionEnabled?: boolean;
   /** Server-side acquisition dependency; never supplied by an HTTP request. */
   csiDocumentClient?: DocumentClient;
+  /** Server-side `mobile-api` acquisition dependency; never supplied by an HTTP request. */
+  csiMobileClient?: MobileCsiClient;
   verifyAdminToken?: AdminTokenVerifier;
   /**
    * Server-side LIVE ownership persistence; defaults to the PostgreSQL adapter
@@ -78,7 +80,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
     registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
-    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient);
+    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient, options.csiMobileClient);
   }
 
   return app;

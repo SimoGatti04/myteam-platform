@@ -28,6 +28,12 @@ export interface MobileMatchFacts {
   venueAddressRaw: MobileField<string>;
   venueLatitudeRaw: MobileField<string>;
   venueLongitudeRaw: MobileField<string>;
+  /**
+   * Final result, present only when the source flags the official result as
+   * inserted *and* both final scores are valid integers. Provisional/"ufficioso"
+   * scores are not promoted.
+   */
+  officialResult: { homeScore: number; awayScore: number } | null;
 }
 
 export interface MobileTableInfo {
