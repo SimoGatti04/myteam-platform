@@ -1,6 +1,6 @@
 # Backend e dati — specifica architetturale
 
-**Stato:** principi APPROVATI; backend, modelli SQL, API e importatori non implementati. La fonte normativa sulla gerarchia/sincronizzazione è [ADR-0008](../decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md).
+**Stato:** principi APPROVATI; backend, modelli SQL, API e importatori non implementati. La fonte normativa sulla gerarchia/sincronizzazione è [ADR-0008](../../decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md).
 
 ## Confini e responsabilità
 

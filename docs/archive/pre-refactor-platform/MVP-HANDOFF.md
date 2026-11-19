@@ -2,7 +2,7 @@
 
 **Aggiornato:** 28 ottobre 2026. **Stato:** primo ingresso dati MVP e **roadmap in quattro fasi APPROVATI**; modalità operativa multi-agente e checkpoint progressivi **APPROVATI**. Architettura tecnica di dettaglio e implementazione web/backend ancora da avviare e verificare.
 
-> **Snapshot storico.** Questo documento registra decisioni di prodotto e un piano di handoff datati 28 ottobre 2026. Non descrive lo stato corrente del repository: per quello fare riferimento a [`../STATUS.md`](../STATUS.md), [`../ARCHITECTURE.md`](../ARCHITECTURE.md) e [`../TESTING.md`](../TESTING.md). Le decisioni di prodotto restano valide come decisioni; le affermazioni sullo stato di implementazione sono storiche.
+> **Snapshot storico.** Questo documento registra decisioni di prodotto e un piano di handoff datati 28 ottobre 2026. Non descrive lo stato corrente del repository: per quello fare riferimento a [`../STATUS.md`](../../STATUS.md), [`../ARCHITECTURE.md`](../../ARCHITECTURE.md) e [`../TESTING.md`](../../TESTING.md). Le decisioni di prodotto restano valide come decisioni; le affermazioni sullo stato di implementazione sono storiche.
 
 ## Navigazione admin definitiva — APPROVATA
 
@@ -79,7 +79,7 @@ Le specifiche funzionali **approvate** dell'intero prodotto sono in [PUBLIC-WEB.
 
 ## Avvio operativo della nuova repository — 28 ottobre 2026
 
-**Stato di avvio:** il controllo di vuoto della remota e il bootstrap sono stati completati il 28 ottobre 2026. La copia delle specifiche è conservata in questa repository, senza spostare gli originali, che restano nel repository separato del progetto app. Lo stato attuale, i branch, gli SHA e le verifiche viventi sono mantenuti in [`../STATUS.md`](../STATUS.md). Non assegnare mai questa remota al checkout del repository iOS, che resta repository separata.
+**Stato di avvio:** il controllo di vuoto della remota e il bootstrap sono stati completati il 28 ottobre 2026. La copia delle specifiche è conservata in questa repository, senza spostare gli originali, che restano nel repository separato del progetto app. Lo stato attuale, i branch, gli SHA e le verifiche viventi sono mantenuti in [`../STATUS.md`](../../STATUS.md). Non assegnare mai questa remota al checkout del repository iOS, che resta repository separata.
 
 **Roster iniziale di agenti persistenti approvato come impostazione di avvio (proposta operativa del supervisore):**
 - `Core`: bootstrap Git/repo, contratti condivisi, dominio/API, persistenza; owner dei file di configurazione comuni e del baseline iniziale.
@@ -94,7 +94,7 @@ Le specifiche funzionali **approvate** dell'intero prodotto sono in [PUBLIC-WEB.
 
 ## Handoff per agenti senza contesto della chat
 
-1. Leggere `../../AGENTS.md`, [README.md](README.md), le specifiche di competenza e gli snapshot ADR in `../decisions/ios/`. L'implementazione iOS vive in una **repository separata**, non in questo repository: gli ADR qui presenti sono snapshot di riferimento e non lo stato dell'app iOS.
+1. Leggere `../../../AGENTS.md`, [README.md](README.md), le specifiche di competenza e gli snapshot ADR in `../../decisions/ios/`. L'implementazione iOS vive in una **repository separata**, non in questo repository: gli ADR qui presenti sono snapshot di riferimento e non lo stato dell'app iOS.
 2. `myteam-platform` è un repository Git autonomo e autosufficiente (`git@github.com:SimoGatti04/myteam-platform.git`). Il progetto iOS e gli altri progetti dell'owner sono repository distinti e non fanno parte di questo albero.
 3. Prima di modificare file, verificare HEAD, dirty/staged/untracked, eventuali worktree/writer paralleli: non assumere checkout pulito.
 4. Etichettare **APPROVATO / PROPOSTO / DA VERIFICARE / IMPLEMENTATO / TESTATO / NOT RUN**; il report iOS C3.3 dichiara 122 PASS su simulatore, non test eseguiti da questo lavoro documentale.

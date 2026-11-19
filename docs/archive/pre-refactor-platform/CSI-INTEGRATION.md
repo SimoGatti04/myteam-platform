@@ -32,7 +32,7 @@ Intervalli, attesa minima e limiti massimi sono soglie operative configurabili d
 
 ## Riconciliazione e invarianti
 
-La priorità per singolo campo è **override esplicito admin > CSI ufficiale/omologato > CSI ufficioso/provvisorio > app iOS**, coerente con [ADR-0008](../decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md). L’autorità locale/offline dell’app iOS per il lavoro sul campo resta distinta dalla riconciliazione dei dati condivisi nel backend. Gli inserimenti ordinari admin non sono override impliciti.
+La priorità per singolo campo è **override esplicito admin > CSI ufficiale/omologato > CSI ufficioso/provvisorio > app iOS**, coerente con [ADR-0008](../../decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md). L’autorità locale/offline dell’app iOS per il lavoro sul campo resta distinta dalla riconciliazione dei dati condivisi nel backend. Gli inserimenti ordinari admin non sono override impliciti.
 
 Ogni applicazione passa dai servizi di dominio condivisi: mai scrivere direttamente nelle proiezioni pubbliche. Richiedere idempotenza, matching su identità stabili con gestione esplicita delle ambiguità, provenienza e timestamp per dato, audit e revisioni concorrenti; nessuna fixture duplicata. Una sincronizzazione non pubblica automaticamente dati o modifiche se la policy di pubblicazione non lo consente.
 
