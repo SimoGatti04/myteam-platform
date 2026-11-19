@@ -66,3 +66,42 @@ export interface MobileParseResult<T> {
   data: T | null;
   diagnostics: import("../../diagnostics.js").Diagnostic[];
 }
+
+/**
+ * One entry of the observed E02 `giornate_list` object.
+ *
+ * The dynamic key is preserved verbatim: it is an opaque provider key, not a
+ * parsed matchday number. Dates remain raw source strings.
+ */
+export interface MobileMatchdayFacts {
+  sourceSurface: "mobile-api";
+  matchdayKey: string;
+  /** Observed sibling field `INCONTRO_AR`; meaning not attested, kept raw. */
+  matchdayCodeRaw: MobileField<string>;
+  calendarDateRaw: MobileField<string>;
+  matches: MobileField<MobileMatchFacts[]>;
+}
+
+/** Group coordinates carried by an observation; opaque provider identifiers. */
+export interface MobileScopeRef {
+  sourceSurface: "mobile-api";
+  gruppo: string;
+  campionato: string;
+  girone: string;
+  comitato: string;
+}
+
+/**
+ * Partial, provenance-tagged snapshot of the mobile surface.
+ *
+ * It is intentionally *not* `CoreCsiSnapshotV1`: no rank, score, status or
+ * officiality is attested by the observed shapes, so none is produced here.
+ */
+export interface MobileCsiSnapshot {
+  sourceSurface: "mobile-api";
+  scope: MobileScopeRef;
+  fetchedAt: string;
+  matchdays: MobileMatchdayFacts[];
+  standings: MobileStandingRow[];
+  officiality: "unknown";
+}

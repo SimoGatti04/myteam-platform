@@ -1,6 +1,7 @@
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
 import type {
   MobileField,
+  MobileMatchdayFacts,
   MobileMatchFacts,
   MobileParseResult,
   MobileStandingRow,
@@ -259,4 +260,87 @@ export function parseMobileStandingRows(input: unknown): MobileParseResult<Mobil
   }
   if (malformedRow || duplicates.size > 0) return { data: null, diagnostics };
   return { data: parsed, diagnostics };
+}
+
+function parseMatchdayEntry(
+  key: string,
+  value: unknown,
+  path: string,
+  diagnostics: Diagnostic[],
+): MobileMatchdayFacts | null {
+  if (!isRecord(value)) {
+    addDiagnostic(diagnostics, "mobile_matchday_invalid", path, "error");
+    return null;
+  }
+  const matches = parseMatchArray(value, "incontri_list", `${path}.incontri_list`, diagnostics);
+  if (matches.state === "invalid") {
+    addDiagnostic(diagnostics, "mobile_matchday_invalid", `${path}.incontri_list`, "error");
+  }
+  return {
+    sourceSurface: "mobile-api",
+    matchdayKey: key,
+    matchdayCodeRaw: stringField(value, "INCONTRO_AR", `${path}.INCONTRO_AR`, diagnostics),
+    calendarDateRaw: stringField(value, "DATA_CALENDARIO", `${path}.DATA_CALENDARIO`, diagnostics),
+    matches,
+  };
+}
+
+/**
+ * Parse the observed E02 `giornate_list` object.
+ *
+ * The outer collection is an object with dynamic keys, not an array; keys are
+ * preserved verbatim and never interpreted as matchday numbers. A malformed
+ * entry, a malformed match or a duplicated match code fails the whole parse
+ * instead of yielding a plausible-looking partial calendar.
+ */
+export function parseMobileMatchdays(input: unknown): MobileParseResult<MobileMatchdayFacts[]> {
+  const diagnostics: Diagnostic[] = [];
+  const container = isRecord(input) ? input.giornate_list : undefined;
+  if (!isRecord(container)) {
+    addDiagnostic(diagnostics, "mobile_matchdays_shape_invalid", "giornate_list", "error");
+    return { data: null, diagnostics };
+  }
+  const keys = Object.keys(container);
+  if (keys.length > MAX_ROWS) {
+    addDiagnostic(diagnostics, "mobile_array_limit_exceeded", "giornate_list", "error");
+    return { data: null, diagnostics };
+  }
+  if (keys.length === 0) {
+    addDiagnostic(diagnostics, "mobile_matchdays_empty", "giornate_list");
+    return { data: [], diagnostics };
+  }
+
+  const parsed: MobileMatchdayFacts[] = [];
+  const matchCodes = new Map<string, number>();
+  let failed = false;
+  for (const key of keys) {
+    if (key.trim().length === 0) {
+      addDiagnostic(diagnostics, "mobile_matchday_key_invalid", "giornate_list", "error");
+      failed = true;
+      continue;
+    }
+    const entry = parseMatchdayEntry(key, container[key], `giornate_list[${key}]`, diagnostics);
+    if (entry === null) {
+      failed = true;
+      continue;
+    }
+    if (entry.matches.state === "invalid") {
+      failed = true;
+      continue;
+    }
+    if (entry.matches.state === "present") {
+      for (const match of entry.matches.value) {
+        if (match.matchCode.state === "present") {
+          matchCodes.set(match.matchCode.value, (matchCodes.get(match.matchCode.value) ?? 0) + 1);
+        }
+      }
+    }
+    parsed.push(entry);
+  }
+  const duplicates = [...matchCodes].filter(([, count]) => count > 1);
+  if (duplicates.length > 0) {
+    addDiagnostic(diagnostics, "mobile_duplicate_match_code", "giornate_list", "error");
+    failed = true;
+  }
+  return failed ? { data: null, diagnostics } : { data: parsed, diagnostics };
 }
