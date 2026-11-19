@@ -11,6 +11,10 @@ pnpm exec tsx --test tests/api/*.test.ts
 ```
 
 `pnpm check` compila i moduli, esegue typecheck e suite automatica.
+`@myteam/api` risolve `@myteam/contracts` dal pacchetto compilato ignorato in
+`packages/contracts/dist`: dopo una modifica ai contratti eseguire
+`pnpm --filter @myteam/contracts build` prima del typecheck/test API, altrimenti
+si valida una copia obsoleta. La build non modifica i sorgenti versionati.
 Le prove CSI basate su catture HTML reali private vengono saltate con il
 motivo `REAL_FIXTURE_UNAVAILABLE` quando i file locali ignorati non esistono.
 Le fixture sintetiche restano obbligatorie e vengono eseguite.

@@ -2,7 +2,7 @@
 
 ## Checkpoint corrente — 19 novembre 2026
 
-- Inbox amministrativa D2 read-only per le righe di `live_offline_commands`: lista filtrabile per gara con paginazione limitata e dettaglio payload on-demand; nessuna seconda coda, nessuna risoluzione/applicazione e nessun ACK oltre `acceptedForReconciliation`. Typecheck contracts + API source/test e test unit mirati inbox/custody: PASS; integrazione PostgreSQL 0012 della custodia resta NOT RUN dall'agent sandbox e da eseguire dall'owner.
+- Inbox amministrativa D2 read-only per le righe di `live_offline_commands`: lista filtrabile per gara con paginazione limitata e dettaglio payload on-demand; nessuna seconda coda, nessuna risoluzione/applicazione e nessun ACK oltre `acceptedForReconciliation`. Typecheck contracts e API standard (sorgenti+test, dopo rebuild di `packages/contracts/dist`) PASS; 16/16 test unit mirati inbox/custody PASS. Test di integrazione PostgreSQL 16 della custodia e della nuova inbox: **NOT RUN** nel sandbox, da eseguire dall'owner su database dedicato.
 
 - Locali su `main`: B1 Core G2 (`c1e4eb3`), B3 fixture CSI API (`32202be`), B4 archivio storico (`989b8f4`) e B2 parser/mapping (`a0996ed`) sono committati.
 - La verifica Core offline del 19/11 ha superato typecheck contratti/stats/integrazioni/API, 121/121 test API selezionati, test guard DB 2/2, 34/34 stats, 192/192 integrazioni sintetiche e 7/7 mapping Core sintetici. I test che leggono catture private sono stati esclusi; la suite PostgreSQL non è stata eseguita.
