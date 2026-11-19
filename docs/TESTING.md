@@ -23,8 +23,13 @@ Le fixture sintetiche restano obbligatorie e vengono eseguite.
 2. Configurare `TEST_DATABASE_URL` con un hostname loopback e un database
    dedicato il cui nome termina in `_test`. Non usare `DATABASE_URL` di
    sviluppo o produzione come fallback.
-3. Avviare `pnpm test:integration`. La suite deve fallire se manca il
-   database e non può dichiarare una prova riuscita senza eseguirla.
+3. Avviare `pnpm test:integration`. Il comando valida prima di caricare i test
+   che `TEST_DATABASE_URL` sia una URL PostgreSQL verso loopback e un database
+   con suffisso `_test`; non usa `DATABASE_URL` come fallback. Questi controlli
+   sulla forma dell'URL non dimostrano da soli proprietà/isolamento del servizio
+   o versione PostgreSQL: verificare separatamente che sia un'istanza PostgreSQL
+   16 dedicata e sacrificabile. La suite deve fallire se manca il database e non
+   può dichiarare una prova riuscita senza eseguirla.
 4. Verificare migrazioni, isolamenti transazionali, rollback e proiezioni.
 
 I test di autenticazione JWT utilizzano chiavi/JWKS locali; non modificare

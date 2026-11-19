@@ -2,10 +2,10 @@
 
 ## Checkpoint corrente — 19 novembre 2026
 
-- Locali su `main`: B1 Core G2 (`c1e4eb3`), B3 fixture CSI API (`32202be`) e B4 archivio storico (`989b8f4`) sono committati; HEAD corrente è `5d5f9ec`.
-- G2 strutturale è parzialmente consolidato. Le modifiche Provider/B2 restano fuori da questi commit e richiedono verifica/revisione separata; questo checkpoint non ne attesta l'integrazione.
-- G0 resta parziale; G3 non è certificato e G4 non è iniziato. I test mirati e i typecheck registrati sotto sono evidenze circoscritte, non una certificazione completa del backend né del rilascio.
-- Le sezioni successive sono checkpoint storici datati e descrivono lo stato/evidenza disponibile al momento della loro stesura; riferimenti come “G2 non consolidato” non rappresentano lo stato Git successivo a B1/B3/B4.
+- Locali su `main`: B1 Core G2 (`c1e4eb3`), B3 fixture CSI API (`32202be`), B4 archivio storico (`989b8f4`) e B2 parser/mapping (`a0996ed`) sono committati.
+- La verifica Core offline del 19/11 ha superato typecheck contratti/stats/integrazioni/API, 121/121 test API selezionati, test guard DB 2/2, 34/34 stats, 192/192 integrazioni sintetiche e 7/7 mapping Core sintetici. I test che leggono catture private sono stati esclusi; la suite PostgreSQL non è stata eseguita.
+- Aggiunto un guard fail-closed per il comando canonico PostgreSQL integration: verifica protocollo PostgreSQL, host loopback e suffisso `_test` prima di caricare i test. Non prova la proprietà/isolamento del servizio o PostgreSQL 16; serve ancora un'istanza dedicata verificata.
+- G0 resta parziale; G3 non è certificato e G4 non è iniziato. Le sezioni successive sono checkpoint storici datati e descrivono le evidenze disponibili allora; riferimenti come “G2 non consolidato” non rappresentano lo stato Git successivo.
 
 
 ## Architettura G1 — APPROVATA 18/11/2026 (NON implementata)
