@@ -37,21 +37,22 @@ export interface OidcAdminConfig {
 }
 
 /** Default cooldown between two `mobile-api` attempts on the same binding. */
-export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 600;
+export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 21_600;
 const MAX_CSI_MOBILE_COOLDOWN_SECONDS = 86_400;
 
 /**
  * Cooldown policy is configurable instead of a hidden fixed rate: an operator
- * may lower it for a controlled test or raise it to be more conservative.
+ * may raise it to be more conservative, never below the six-hour cadence.
+ * Tests can inject a shorter cooldown through AppOptions, not environment.
  * Absent or empty means the prudent default; anything malformed fails at boot.
  */
 export function loadCsiMobileCooldown(raw: string | undefined): number {
   const value = raw?.trim() ?? "";
   if (value === "") return DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS;
   const seconds = Number(value);
-  if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_CSI_MOBILE_COOLDOWN_SECONDS) {
+  if (!Number.isInteger(seconds) || seconds < DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS || seconds > MAX_CSI_MOBILE_COOLDOWN_SECONDS) {
     throw new Error(
-      `CSI_MOBILE_COOLDOWN_SECONDS must be an integer between 0 and ${MAX_CSI_MOBILE_COOLDOWN_SECONDS}; received: ${value}`,
+      `CSI_MOBILE_COOLDOWN_SECONDS must be an integer between ${DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS} and ${MAX_CSI_MOBILE_COOLDOWN_SECONDS}; received: ${value}`,
     );
   }
   return seconds;
