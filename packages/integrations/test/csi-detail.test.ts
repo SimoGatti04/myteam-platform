@@ -74,6 +74,57 @@ test("a team page without identity publishes nulls plus team_detail_identity_mis
   });
   assert.equal(detail.name, null);
   assert.equal(detail.coverImageUrl, null);
+  assert.equal(detail.crestUrl, null);
+  assert.equal(detail.colours, null);
+  assert.equal(detail.usualSlot, null);
+  assert.equal(detail.championship, null);
+  assert.equal(detail.club, null);
+  assert.equal(detail.venue, null);
+  assert.equal(detail.overview, null);
   assert.equal(detail.csiTeamId, "S724");
   assert.ok(detail.diagnostics.some((item) => item.code === "team_detail_identity_missing"));
+  assert.ok(detail.diagnostics.some((item) => item.code === "team_detail_overview_missing"));
+  assert.ok(detail.diagnostics.some((item) => item.code === "team_detail_venue_missing"));
+});
+
+/**
+ * Contract test for the card block, written against the *shape* of the real
+ * markup (trimmed down). It proves the parser's own rules — verbatim values,
+ * empty rows reported, decimal comma preserved, non-HTTPS crest ignored — but it
+ * is NOT evidence that the live source still has this shape: that proof lives in
+ * `csi-real-replay.test.ts` on unmodified captures.
+ */
+test("team card block: verbatim facts, decimal comma, empty row and unsafe crest are handled", () => {
+  const html = `<html><body>
+    <div class="card-cover"><img src="https://cdn.example/bg.jpg"></div>
+    <div class="cover-container"><h4>Club Example</h4><h6>Lombardia / </h6></div>
+    <div class="pic-shield"><img class="pic-img" src="http://insecure.example/crest.png"></div>
+    <div class="cover-info">
+      <h6><span><b>Colori: </b>Rosso Blu</span></h6>
+      <h6><span><b>Giorno e Ora: </b></span></h6>
+      <h6><span><b>Campionato: </b><a href="/26/x/">Calcio A 5 / Girone A</a></span></h6>
+    </div>
+    <div class="row-score"><div class="score-caption"><span>Gol fatti a partita</span></div><div class="score-b"><span>20,5</span></div></div>
+    <div class="row-score"><div class="score-caption"><span>Matches giocati</span></div><div class="score-b"><span>2</span></div></div>
+    <h6 class="card-title"><b>Campo da gioco</b></h6>
+    <div><a href="/26/x/">C.S. Example, 1</a></div>
+  </body></html>`;
+  const detail = parseTeamDetailPage(html, {
+    baseUrl: "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/S724/",
+    timeZone: "Europe/Rome",
+    referenceDate: "2026-11-14",
+    profile: CSI_TEAM_DETAIL_LIVE_V1,
+  });
+  assert.equal(detail.name, "Club Example");
+  assert.equal(detail.committeeLabel, "Lombardia");
+  assert.equal(detail.colours, "Rosso Blu");
+  assert.equal(detail.usualSlot, null, "an empty labelled row must stay null");
+  assert.equal(detail.championship, "Calcio A 5 / Girone A");
+  assert.equal(detail.club, null);
+  assert.equal(detail.crestUrl, null, "a non-HTTPS crest is ignored");
+  assert.equal(detail.venue, "C.S. Example, 1");
+  assert.equal(detail.overview?.goalsForPerMatch, 20.5, "the Italian decimal comma must not become 205");
+  assert.equal(detail.overview?.played, 2);
+  assert.ok(detail.diagnostics.some((item) => item.code === "team_detail_fact_empty"));
+  assert.ok(detail.diagnostics.some((item) => item.code === "team_detail_crest_ignored"));
 });

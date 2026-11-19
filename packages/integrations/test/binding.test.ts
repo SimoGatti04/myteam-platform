@@ -235,6 +235,7 @@ test("the persisted binding drives the sync: one request, no discovery, same pag
         etag: null,
       };
     },
+    stopReason: () => null,
     clearCache() {},
   };
 

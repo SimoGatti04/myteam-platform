@@ -60,3 +60,12 @@ test("unmatched closing tags are ignored", () => {
   const document = parseHtml("<div><p>testo</div></p><span>fine</span>");
   assert.equal(textContent(document), "testo fine");
 });
+
+test("ordinal indicators survive entity decoding", () => {
+  // The live calendar writes `2&ordf; Andata giornata 1`; without the ordinal the
+  // matchday label loses the phase qualifier.
+  const document = parseHtml("<p>2&ordf; Andata giornata 1 - 1&ordm; turno - &aacute;rbitro</p>");
+  const paragraph = selectOne(document, "p");
+  assert.ok(paragraph !== null);
+  assert.equal(textContent(paragraph), "2ª Andata giornata 1 - 1º turno - árbitro");
+});

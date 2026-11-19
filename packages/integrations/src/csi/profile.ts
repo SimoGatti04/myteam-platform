@@ -66,6 +66,18 @@ export interface CsiExtractionProfile {
     groupLinkSelector: string | null;
     /** Category label (accordion button) owning a group link. */
     groupCategorySelector: string | null;
+    /**
+     * Root of the discipline accordion on a committee page. A committee page
+     * publishes EVERY sport it runs (calcio a 7, pallavolo, …) and their group
+     * links are indistinguishable by URL: only the accordion section says which
+     * discipline a group belongs to. Scoping is therefore mandatory before any
+     * group link is offered to an administrator.
+     */
+    disciplineScopeSelector: string | null;
+    /** One discipline section inside the scope root. */
+    disciplineItemSelector: string | null;
+    /** Element inside a discipline section carrying its label. */
+    disciplineLabelSelector: string | null;
   };
   teams: {
     /** Standalone teams table; null when teams are only published as standings rows. */
@@ -76,6 +88,19 @@ export interface CsiExtractionProfile {
     logoAttribute: string;
     /** Derive the team list from the standings table when no teams table exists. */
     deriveFromStandings: boolean;
+    /**
+     * Participant cards in the sidebar `Squadre iscritte` block. Youth and
+     * final-phase competitions publish no standings table at all, so without this
+     * the page would look like it has zero participants.
+     */
+    participants: {
+      headingSelector: string;
+      headingLabel: string;
+      rowSelector: string;
+      nameSelector: string;
+      logoSelector: string | null;
+      logoAttribute: string;
+    } | null;
   };
   matches: {
     layout: CsiMatchLayout;
@@ -175,6 +200,9 @@ export const CSI_PROFILE_V0: CsiExtractionProfile = {
     committeeSelector: null,
     groupLinkSelector: null,
     groupCategorySelector: null,
+    disciplineScopeSelector: null,
+    disciplineItemSelector: null,
+    disciplineLabelSelector: null,
   },
   teams: {
     rowSelector: "table.squadre tr",
@@ -183,6 +211,7 @@ export const CSI_PROFILE_V0: CsiExtractionProfile = {
     logoSelector: "img.stemma",
     logoAttribute: "src",
     deriveFromStandings: false,
+    participants: null,
   },
   matches: {
     layout: "table-row",
@@ -281,6 +310,9 @@ export const CSI_PROFILE_LIVE_V1: CsiExtractionProfile = {
     committeeSelector: "div.hero-campionato h6",
     groupLinkSelector: "ul.list-gironi a[href]",
     groupCategorySelector: "button",
+    disciplineScopeSelector: "#accordion_level-1",
+    disciplineItemSelector: ".accordion-item",
+    disciplineLabelSelector: "button",
   },
   teams: {
     rowSelector: null,
@@ -289,6 +321,14 @@ export const CSI_PROFILE_LIVE_V1: CsiExtractionProfile = {
     logoSelector: null,
     logoAttribute: "src",
     deriveFromStandings: true,
+    participants: {
+      headingSelector: "h6.card-title",
+      headingLabel: "Squadre iscritte",
+      rowSelector: "li.list-group-item",
+      nameSelector: "a.link-s-to-p b",
+      logoSelector: "span.logo-squadra-32 img",
+      logoAttribute: "src",
+    },
   },
   matches: {
     layout: "card",
@@ -434,20 +474,43 @@ export interface CsiTeamDetailProfile {
   notes: string;
   /** Heading carrying the club name on the team page. */
   nameSelector: string;
+  /** Region/committee line under the club name. */
+  committeeSelector: string;
   /** Cover image of the club card, not necessarily a crest. */
   coverSelector: string;
-  coverAttribute: string;
+  /** Shield block carrying the club crest, when published. */
+  crestSelector: string;
+  /** Repeating row of labelled facts (`Colori:`, `Giorno e Ora:`, ...). */
+  factRowSelector: string;
+  /** Element inside a fact row holding the label text. */
+  factLabelSelector: string;
+  /** Repeating row of the season overview block. */
+  statRowSelector: string;
+  statLabelSelector: string;
+  statValueSelector: string;
+  /** Section heading used to locate a labelled sub-section (home venue). */
+  sectionTitleSelector: string;
+  /** Label identifying the home-venue sub-section. */
+  venueSectionLabel: string;
   teamIdPattern: string;
 }
 
 export const CSI_TEAM_DETAIL_LIVE_V1: CsiTeamDetailProfile = {
   id: "csi-live-team-detail",
-  version: "v1-live",
+  version: "v2-live",
   verifiedAgainstLiveSource: true,
   notes:
-    "Calibrated on real public team pages captured 2026-11-10: club name in `h4`, cover image in `.card-cover`. Crest/roster blocks were not published on every sampled page, so absence is reported, never filled.",
+    "Recalibrated on the real public team pages captured 2026-11-14 (Bergamo C208, Alessandria C36742): club name in `h4`, committee line in the cover `h6`, crest in `div.pic-shield img`, labelled facts in `div.cover-info h6`, overview rows in `div.row-score`, home venue under the `Campo da gioco` heading. Blocks are published inconsistently across committees: a missing row yields null plus a diagnostic, never a placeholder. No roster/staff/player-statistic block was published on any sampled page, so none is modelled.",
   nameSelector: "h4",
+  committeeSelector: "div.cover-container h6",
   coverSelector: ".card-cover img[src]",
-  coverAttribute: "src",
+  crestSelector: "div.pic-shield img[src]",
+  factRowSelector: "div.cover-info h6",
+  factLabelSelector: "b",
+  statRowSelector: "div.row-score",
+  statLabelSelector: "div.score-caption",
+  statValueSelector: "div.score-b",
+  sectionTitleSelector: "h6.card-title",
+  venueSectionLabel: "Campo da gioco",
   teamIdPattern: "S[0-9]+",
 };

@@ -1,6 +1,6 @@
 import { diagnostic, type Diagnostic } from "../diagnostics.js";
 import type { DomElement, DomNode } from "../html/dom.js";
-import { elementChildren, getAttribute, parseHtml, textContent, type DomDocument } from "../html/dom.js";
+import { elementChildren, getAttribute, nextElementSibling, parseHtml, textContent, type DomDocument } from "../html/dom.js";
 import { selectAll, selectOne } from "../html/selector.js";
 import type {
   CsiLocator,
@@ -167,6 +167,93 @@ function parseTeams(document: DomDocument, context: ParseContext, diagnostics: D
     }
   });
 
+  return [...teams.values()];
+}
+
+/** Collapsed, accent/case-insensitive text used to compare published headings. */
+function headingKey(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * Participant cards of the sidebar `Squadre iscritte` block.
+ *
+ * Used only when the page publishes neither a teams table nor a standings table
+ * (youth and final-phase competitions). The block is located by its printed
+ * heading, because the list carries no id of its own; every card is then read
+ * through the configured selectors. A card without a readable name is reported
+ * and skipped, and a missing CSI code stays null: the name alone is never turned
+ * into an identifier.
+ */
+function parseParticipantTeams(document: DomDocument, context: ParseContext, diagnostics: Diagnostic[]): CsiTeamRef[] {
+  const spec = context.profile.teams.participants;
+  if (spec === null) return [];
+  const wanted = headingKey(spec.headingLabel);
+  const heading = selectAll(document, spec.headingSelector).find((element) => headingKey(textContent(element)) === wanted);
+  if (heading === undefined) {
+    diagnostics.push(
+      diagnostic("participants_block_missing", "info", "Page publishes no participant block", { path: spec.headingSelector }),
+    );
+    return [];
+  }
+  const block = nextElementSibling(heading);
+  if (block === null) {
+    diagnostics.push(diagnostic("participants_block_empty", "info", "Participant block has no content"));
+    return [];
+  }
+  const rows = selectAll(block, spec.rowSelector);
+  if (rows.length === 0) {
+    diagnostics.push(diagnostic("participants_block_empty", "info", "Participant block lists no team"));
+    return [];
+  }
+  const teams = new Map<string, CsiTeamRef>();
+  rows.forEach((row, index) => {
+    const nameElement = selectOne(row, spec.nameSelector);
+    const name = (nameElement === null ? "" : textContent(nameElement)).replace(/\s+/g, " ").trim();
+    if (name.length === 0) {
+      diagnostics.push(
+        diagnostic("participant_row_without_name", "warning", "Participant card has no readable team name", {
+          path: `participants[${index}]`,
+        }),
+      );
+      return;
+    }
+    const csiTeamId = readTeamId(row, null, context.profile.patterns.teamId);
+    const logoElement = spec.logoSelector === null ? null : selectOne(row, spec.logoSelector);
+    const logoRaw = logoElement === null ? null : getAttribute(logoElement, spec.logoAttribute);
+    const logoUrl = resolveLogo(logoRaw, context.baseUrl);
+    if (logoRaw !== null && logoUrl === null) {
+      diagnostics.push(
+        diagnostic("team_logo_ignored", "info", "Logo URL is not an absolute HTTPS URL and was ignored", {
+          path: `participants[${index}].logo`,
+          value: logoRaw,
+        }),
+      );
+    }
+    const key = csiTeamId ?? `name:${normalizeTeamName(name)}`;
+    if (teams.has(key)) return;
+    const identifiers = collectIdentifiers(
+      csiTeamId === null ? null : { namespace: "team-slug", value: csiTeamId, confidence: "observed", source: "team-link" },
+      crestIdentifier(logoRaw),
+    );
+    teams.set(key, {
+      csiTeamId,
+      name,
+      logoUrl,
+      ...(csiTeamId === null ? {} : { idSource: "observed" as const }),
+      ...(identifiers.length === 0 ? {} : { identifiers }),
+    });
+  });
+  diagnostics.push(
+    diagnostic("participants_block_used", "info", "Participants read from the published participant block (no standings table)", {
+      value: String(teams.size),
+    }),
+  );
   return [...teams.values()];
 }
 
@@ -439,8 +526,13 @@ export function parseCompetitionPage(html: string, context: ParseContext): Parse
     declaredGroupLabel ??
     (profile.competition.groupLinkSelector === null ? null : resolveGroupLabel(document, context, diagnostics));
 
-  const teamList =
-    teams.length > 0 || !profile.teams.deriveFromStandings ? teams : deriveTeamsFromStandings(standings.rows);
+  let teamList = teams.length > 0 || !profile.teams.deriveFromStandings ? teams : deriveTeamsFromStandings(standings.rows);
+  if (teamList.length === 0) {
+    // Competitions without any standings table still publish their participants
+    // in the sidebar; reading that block is the difference between "no teams
+    // published" and "no teams parsed".
+    teamList = parseParticipantTeams(document, context, diagnostics);
+  }
   if (teamList.length === 0) {
     diagnostics.push(diagnostic("teams_absent", "warning", "No participating teams found on the page"));
   }
@@ -662,6 +754,7 @@ function parseCards(
   let cardsOutsideSections = 0;
   let currentMatchday: number | null = null;
   let currentPhase: CsiMatchPhase | null = null;
+  let currentQualifier: string | null = null;
   let currentLabel: string | null = null;
   let index = 0;
 
@@ -677,10 +770,12 @@ function parseCards(
         );
         currentMatchday = null;
         currentPhase = null;
+        currentQualifier = null;
         return;
       }
       currentMatchday = parsed.matchday;
       currentPhase = parsed.phase;
+      currentQualifier = parsed.qualifier;
       return;
     }
     if (!cardElements.has(element)) return;
@@ -755,7 +850,11 @@ function parseCards(
     const venueRaw = anchor === null ? null : getAttribute(anchor, card.venueAttribute);
     const venue = venueRaw === null ? null : stripMatchIdSuffix(venueRaw, csiMatchId);
 
-    const { status, hints } = deriveCardStatus(element, scoreCells, score !== null, date, context.referenceDate, profile);
+    const { status, hints: derivedHints } = deriveCardStatus(element, scoreCells, score !== null, date, context.referenceDate, profile);
+    // The source numbers a repeated phase from 1 again (`2ª Andata giornata 1`).
+    // The qualifier is carried as a hint so the duplicate numbering stays visible
+    // to the importer instead of being silently merged with the first phase.
+    const hints = currentQualifier === null ? derivedHints : [...derivedHints, `section:${currentQualifier}`];
     if (score !== null && hints.includes("unmarked-score")) {
       diagnostics.push(
         diagnostic("result_status_unknown", "warning", "Result without homologation marker: status left unknown", {

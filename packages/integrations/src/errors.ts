@@ -2,7 +2,9 @@
  * Typed errors for the integrations module.
  *
  * The codes are deliberately coarse: the admin layer maps them to user-facing
- * messages, while `retryable` drives the conservative backoff policy.
+ * messages. `retryable` is descriptive metadata only — **no component retries a
+ * source request automatically**. A rate limit, a block or a transport failure
+ * stops the campaign (`campaign_stopped`) instead of backing off and repeating.
  */
 export type IntegrationErrorCode =
   | "invalid_url"
@@ -18,7 +20,9 @@ export type IntegrationErrorCode =
   | "parse_failure"
   | "missing_required_data"
   | "configuration_invalid"
-  | "concurrent_sync";
+  | "concurrent_sync"
+  /** The campaign was halted by a source restriction signal; nothing else is fetched. */
+  | "campaign_stopped";
 
 export interface IntegrationErrorOptions {
   retryable?: boolean;

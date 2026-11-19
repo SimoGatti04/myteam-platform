@@ -73,20 +73,54 @@ export function seasonLabelFromSegment(
  * heading is something else, so the caller keeps the previous heading rather
  * than inventing a matchday.
  */
-export function parseMatchdayLabel(raw: string): { phase: CsiMatchPhase | null; matchday: number } | null {
+export interface ParsedMatchdayLabel {
+  phase: CsiMatchPhase | null;
+  matchday: number;
+  /**
+   * Ordinal qualifier printed before the phase (`2ª Andata giornata 1`). CSI
+   * reuses the same andata/ritorno numbering for a second phase; the number is
+   * kept as published and the qualifier is reported so the duplicate numbering is
+   * visible instead of silently merged.
+   */
+  qualifier: string | null;
+}
+
+export function parseMatchdayLabel(raw: string): ParsedMatchdayLabel | null {
   const text = normalizeText(raw);
   if (text.length === 0) return null;
   const phased = /^(andata|ritorno)\s+(?:giornata\s+)?(\d{1,3})$/.exec(text);
   if (phased !== null) {
     const matchday = Number.parseInt(phased[2] ?? "", 10);
-    return Number.isFinite(matchday) ? { phase: phased[1] as CsiMatchPhase, matchday } : null;
+    return Number.isFinite(matchday) ? { phase: phased[1] as CsiMatchPhase, matchday, qualifier: null } : null;
+  }
+  const qualified = /^(\d{1,2})\s*[ªº°]?\s+(andata|ritorno)\s+(?:giornata\s+)?(\d{1,3})$/.exec(text);
+  if (qualified !== null) {
+    const matchday = Number.parseInt(qualified[3] ?? "", 10);
+    if (!Number.isFinite(matchday)) return null;
+    return {
+      phase: qualified[2] as CsiMatchPhase,
+      matchday,
+      qualifier: `${qualified[1]}ª`,
+    };
   }
   const plain = /^(?:giornata\s+)?(\d{1,3})$/.exec(text);
   if (plain !== null) {
     const matchday = Number.parseInt(plain[1] ?? "", 10);
-    return Number.isFinite(matchday) ? { phase: null, matchday } : null;
+    return Number.isFinite(matchday) ? { phase: null, matchday, qualifier: null } : null;
   }
   return null;
+}
+
+/**
+ * CSI publishes knockout/bracket rounds whose participants are not known yet as
+ * `1^ Andata`, `7^ Ritorno`: the card is real, the text is the source's own
+ * phase placeholder, not a team name. Recognising it keeps "this side is not
+ * among the published participants" an anomaly instead of background noise.
+ */
+const PHASE_PLACEHOLDER = /^\d{1,2}\s*(?:\^|ª|º|°)?\s*(?:andata|ritorno)$/;
+
+export function isPhasePlaceholderTeamName(raw: string): boolean {
+  return PHASE_PLACEHOLDER.test(normalizeText(raw));
 }
 
 export function parseInteger(raw: string | null): number | null {

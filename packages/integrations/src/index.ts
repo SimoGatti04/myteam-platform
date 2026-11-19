@@ -32,3 +32,9 @@ export type * from "./contracts/admin-csi.js";
 export { CSI_ADMIN_ROUTES } from "./contracts/admin-csi.js";
 export * from "./csi/core-mapping.js";
 export { createCsiDocumentClient, createImpitTransport, csiImpitFetch, type CsiDocumentClientOptions } from "./acquire/impit-transport.js";
+export {
+  resolveDiscoveryCampaignPolicy,
+  type DiscoveryCampaignPolicy,
+  type DiscoveryMode,
+  type DiscoveryPolicyInput,
+} from "./csi/campaign-policy.js";

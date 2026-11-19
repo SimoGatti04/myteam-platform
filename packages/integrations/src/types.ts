@@ -139,13 +139,54 @@ export interface CsiMatchDetail {
   diagnostics: Diagnostic[];
 }
 
-/** Typed identity facts from a dedicated team-detail page. */
+/**
+ * Season overview numbers the team page prints verbatim in its
+ * "Panoramica squadra" block. Each value is `null` when the caption is not
+ * published; nothing is zero-filled or derived from a different source.
+ */
+export interface CsiTeamOverview {
+  points: number | null;
+  position: number | null;
+  played: number | null;
+  won: number | null;
+  drawn: number | null;
+  lost: number | null;
+  goalsFor: number | null;
+  goalsAgainst: number | null;
+  goalsForPerMatch: number | null;
+  goalsAgainstPerMatch: number | null;
+}
+
+/**
+ * Facts from a dedicated team-detail page. Only what the page publishes is
+ * filled. Real captures show the card block is *partially* published: some
+ * committees omit the colours row, some omit the usual kick-off time, some omit
+ * the home venue. Those absences are reported as diagnostics, never filled.
+ * No roster, staff, shirt numbers or player statistics are modelled because the
+ * sampled pages publish none.
+ */
 export interface CsiTeamDetail {
   sourceReference: string;
   csiTeamId: string | null;
   name: string | null;
+  /** Region/committee line printed under the club name, e.g. `Lombardia`. */
+  committeeLabel: string | null;
   /** Cover image published by the page; not asserted to be a crest. */
   coverImageUrl: string | null;
+  /** Club crest from the shield block, when the page publishes one. */
+  crestUrl: string | null;
+  /** "Colori:" row verbatim, e.g. `Rosso Blu`. */
+  colours: string | null;
+  /** "Giorno e Ora:" row verbatim, e.g. `Sabato 15:30`. */
+  usualSlot: string | null;
+  /** "Campionato:" row verbatim, e.g. `Calcio A 5 Maschile / CALCIO A 5 SPECIAL`. */
+  championship: string | null;
+  /** "Società sportiva:" row verbatim. */
+  club: string | null;
+  /** Home venue printed under "Campo da gioco", when published. */
+  venue: string | null;
+  /** Season overview block; `null` when the page does not print it at all. */
+  overview: CsiTeamOverview | null;
   diagnostics: Diagnostic[];
 }
 

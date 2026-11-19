@@ -12,11 +12,18 @@ export const DEFAULT_TEAM_ID_PATTERN = "/(S\\d{1,8})\\b";
 export const DEFAULT_MATCH_ID_PATTERN = "\\b(P\\d{6,24})\\b";
 
 /**
- * Match identifier as printed in the live calendar (`P2026203AA0105`): the
- * provisional pattern alone stops at the first non-digit and never matches.
- * Still treated as opaque, never parsed for semantics.
+ * Match identifier as printed in the live calendar. Real captures publish two
+ * shapes for the same season:
+ *
+ * - `P2026208AA0103` (Bergamo, 2026/27): `P` + season digits + 2 letters + flight digits;
+ * - `P262A1` (Alessandria, 2026/27): a much shorter code with 1 letter.
+ *
+ * One conservative pattern accepts both without accepting arbitrary text:
+ * `P`, 3-10 digits, 1-2 uppercase letters, 1-6 trailing digits. Codes stay
+ * opaque and are never parsed for semantics; a longer shape is preferred when
+ * both would match, because the trailing group is greedy.
  */
-export const LIVE_MATCH_ID_PATTERN = "\\b(P\\d{4,10}[A-Z]{2}\\d{2,6})\\b";
+export const LIVE_MATCH_ID_PATTERN = "\\b(P\\d{3,10}[A-Z]{1,2}\\d{1,6})\\b";
 
 export function extractIdentifier(value: string, pattern: string): string | null {
   let regex: RegExp;
@@ -67,13 +74,19 @@ export function normalizedTeamKey(team: CsiTeamRef): string {
 
 /**
  * Stable within a snapshot. Prefers the observed match id; otherwise falls back
- * to a composite of matchday + team names, which is weaker and is flagged by
+ * to a composite of phase + matchday + teams, which is weaker and is flagged by
  * `idConfidence`.
+ *
+ * `phase` is part of the key: a page that publishes "Andata giornata N" and
+ * "Ritorno giornata N" prints the same pair of teams twice under the same
+ * matchday number, and those are two distinct fixtures (13/11 and 20/02), not a
+ * duplicate. Dropping the phase silently deleted the return leg.
  */
 export function matchKey(match: CsiMatch): string {
   if (match.csiMatchId !== null) return `id:${match.csiMatchId}`;
   return [
     "cmp",
+    match.phase ?? "-",
     match.matchday === null ? "?" : String(match.matchday),
     normalizedTeamKey(match.home),
     normalizedTeamKey(match.away),

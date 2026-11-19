@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { parseCompetitionPage } from "../src/csi/parse.js";
 import { CSI_PROFILE_LIVE_V1, CSI_PROFILE_V0 } from "../src/csi/profile.js";
 import { bindingKey, createTeamMatcher, teamIdentifiers } from "../src/csi/matching.js";
-import { canonicalTeamSlug, normalizedTeamKey } from "../src/csi/ids.js";
+import { canonicalTeamSlug, extractIdentifier, LIVE_MATCH_ID_PATTERN, matchKey, normalizedTeamKey } from "../src/csi/ids.js";
 import { testLocator } from "./helpers.js";
 import { fixture } from "./helpers.js";
 import type { ParseContext } from "../src/csi/parse.js";
@@ -136,4 +136,48 @@ test("a team carrying both slug forms yields one binding hit, not a conflict", (
     ],
   });
   assert.equal(result.status, "matched");
+});
+
+test("the live match-id pattern accepts both published code shapes and nothing looser", () => {
+  // Both shapes were captured on the same 2026/27 season, in two committees.
+  const long = "/26/Calcio-a-5/Lombardia/Bergamo/P2026208AA0103/?j=abc";
+  const short = "/26/Calcio-a-5/Piemonte/Alessandria/P262A1/?j=def";
+  assert.equal(extractIdentifier(long, LIVE_MATCH_ID_PATTERN), "P2026208AA0103");
+  assert.equal(extractIdentifier(short, LIVE_MATCH_ID_PATTERN), "P262A1");
+  // Distinct matchdays must not collapse into a shared prefix.
+  assert.notEqual(
+    extractIdentifier("/x/P262A1/", LIVE_MATCH_ID_PATTERN),
+    extractIdentifier("/x/P262A14/", LIVE_MATCH_ID_PATTERN),
+  );
+  // No digits, no trailing digits, or a lowercase code are not identifiers.
+  assert.equal(extractIdentifier("/x/PA1/", LIVE_MATCH_ID_PATTERN), null);
+  assert.equal(extractIdentifier("/x/P262A/", LIVE_MATCH_ID_PATTERN), null);
+  assert.equal(extractIdentifier("/x/p262a1/", LIVE_MATCH_ID_PATTERN), null);
+});
+
+test("andata and ritorno of the same pair are two fixtures, not one duplicate", () => {
+  // Real shape: a page prints "Andata giornata 2" and "Ritorno giornata 2" with
+  // the same two clubs (different dates). A key without the phase collapsed
+  // them and silently dropped the return leg.
+  const side = (csiTeamId: string, name: string): CsiTeamRef => ({ csiTeamId, name, logoUrl: null });
+  const base = {
+    csiMatchId: null,
+    idConfidence: "derived" as const,
+    matchday: 2,
+    kickoff: null,
+    venue: null,
+    home: side("S573", "Casa"),
+    away: side("S498", "Ospite"),
+    score: null,
+    resultStatus: "scheduled" as const,
+    statusHints: [],
+  };
+  const andata = matchKey({ ...base, phase: "andata" });
+  const ritorno = matchKey({ ...base, phase: "ritorno" });
+  assert.notEqual(andata, ritorno);
+  assert.equal(andata, "cmp|andata|2|S573|S498");
+  assert.equal(ritorno, "cmp|ritorno|2|S573|S498");
+  // A page with no andata/ritorno sections keeps its previous key shape apart
+  // from the explicit empty phase, so identity stays comparable.
+  assert.equal(matchKey({ ...base, phase: null }), "cmp|-|2|S573|S498");
 });

@@ -1,6 +1,7 @@
 /**
  * Detail-page parsers (match and team), calibrated on real public CSI Live
- * markup captured on 2026-11-10.
+ * markup captured on 2026-11-10 and recalibrated on the 2026-11-14 captures
+ * (Bergamo C208, Alessandria C36742; season 2026/27, Calcio a 5).
  *
  * Design rules:
  * - only fields the page actually publishes are filled; anything missing stays
@@ -10,9 +11,9 @@
  * - a crest URL is a published asset, never a team identity.
  */
 import { diagnostic, type Diagnostic } from "../diagnostics.js";
-import { getAttribute, parseHtml, textContent, type DomDocument, type DomNode } from "../html/dom.js";
+import { getAttribute, nextElementSibling, parseHtml, textContent, type DomDocument, type DomElement, type DomNode } from "../html/dom.js";
 import { selectAll, selectOne } from "../html/selector.js";
-import type { CsiDetailTeamRef, CsiMatchDetail, CsiScore, CsiTeamDetail } from "../types.js";
+import type { CsiDetailTeamRef, CsiMatchDetail, CsiScore, CsiTeamDetail, CsiTeamOverview } from "../types.js";
 import { extractIdentifier } from "./ids.js";
 import { buildKickoff, parsePublishedDate, parsePublishedTime } from "./normalize.js";
 import {
@@ -213,7 +214,63 @@ export interface ParseTeamDetailOptions extends CsiDetailContext {
   profile?: CsiTeamDetailProfile;
 }
 
-/** Reads the club identity a team page publishes; missing blocks stay null. */
+/** Strips accents, case and punctuation so published labels compare stably. */
+function normalizeLabel(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+/**
+ * Captions printed in the team "Panoramica squadra" block. Only these captions
+ * are modelled; an unknown caption is reported, never guessed into a field.
+ */
+const OVERVIEW_CAPTIONS: Readonly<Record<string, keyof CsiTeamOverview>> = {
+  punti: "points",
+  "posizione classifica": "position",
+  "matches giocati": "played",
+  vittorie: "won",
+  pareggi: "drawn",
+  sconfitte: "lost",
+  "gol fatti": "goalsFor",
+  "gol subiti": "goalsAgainst",
+  "gol fatti a partita": "goalsForPerMatch",
+  "gol subiti a partita": "goalsAgainstPerMatch",
+};
+
+/**
+ * Numbers are printed in Italian formatting: integers (`6`) and decimals with a
+ * comma (`20,5`). A naive digit filter would turn `20,5` into `205`, so the
+ * decimal separator is normalised before the value is accepted.
+ */
+function parsePublishedNumber(raw: string): number | null {
+  const cleaned = raw.replace(/\s+/g, "").replace(",", ".");
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) return null;
+  const value = Number.parseFloat(cleaned);
+  return Number.isFinite(value) ? value : null;
+}
+
+type TeamFactField = "colours" | "usualSlot" | "championship" | "club";
+
+/** Published card caption -> typed field. Unknown captions are ignored. */
+const FACT_CAPTIONS: Readonly<Record<string, TeamFactField>> = {
+  colori: "colours",
+  "giorno e ora": "usualSlot",
+  campionato: "championship",
+  "societa sportiva": "club",
+};
+
+/**
+ * Reads the facts a team page really publishes, and nothing else.
+ *
+ * Real captures show the card is only *partially* filled per committee: the
+ * Bergamo sample omits no row, the Alessandria one prints `Giorno e Ora:` with
+ * no value and no home venue block. Each absence yields a diagnostic; no value
+ * is invented and no blank is turned into a zero.
+ */
 export function parseTeamDetailPage(html: string, options: ParseTeamDetailOptions): CsiTeamDetail {
   const profile = options.profile ?? CSI_TEAM_DETAIL_LIVE_V1;
   const diagnostics: Diagnostic[] = [];
@@ -226,12 +283,134 @@ export function parseTeamDetailPage(html: string, options: ParseTeamDetailOption
       diagnostic("team_detail_identity_missing", "warning", "Team page publishes no club-name heading", { path: profile.nameSelector }),
     );
   }
+
+  const committeeElement = selectOne(document, profile.committeeSelector);
+  const committeeRaw = committeeElement === null ? "" : textContent(committeeElement).replace(/\s+/g, " ").trim();
+  const committeeLabel = committeeRaw.replace(/[\s/]+$/, "").trim();
+  if (committeeLabel.length === 0) {
+    diagnostics.push(
+      diagnostic("team_detail_committee_missing", "info", "Team page publishes no region/committee line", { path: profile.committeeSelector }),
+    );
+  }
+
   const coverElement = selectOne(document, profile.coverSelector);
-  const coverRaw = coverElement === null ? null : getAttribute(coverElement, profile.coverAttribute);
+  const coverRaw = coverElement === null ? null : getAttribute(coverElement, "src");
   const coverImageUrl = resolveHttpsAsset(coverRaw, options.baseUrl);
   if (coverRaw !== null && coverImageUrl === null) {
     diagnostics.push(diagnostic("team_detail_cover_ignored", "info", "Cover image is not an absolute HTTPS URL and was ignored", { path: profile.coverSelector }));
   }
+
+  const crestElement = selectOne(document, profile.crestSelector);
+  const crestRaw = crestElement === null ? null : getAttribute(crestElement, "src");
+  const crestUrl = resolveHttpsAsset(crestRaw, options.baseUrl);
+  if (crestElement === null) {
+    diagnostics.push(diagnostic("team_detail_crest_missing", "info", "Team page publishes no crest block", { path: profile.crestSelector }));
+  } else if (crestRaw !== null && crestUrl === null) {
+    diagnostics.push(diagnostic("team_detail_crest_ignored", "info", "Crest is not an absolute HTTPS URL and was ignored", { path: profile.crestSelector }));
+  }
+
+  // Labelled card rows (`Colori:`, `Giorno e Ora:`, `Campionato:`, `Società sportiva:`).
+  const facts: Record<TeamFactField, string | null> = {
+    colours: null,
+    usualSlot: null,
+    championship: null,
+    club: null,
+  };
+  const seenFacts = new Set<string>();
+  for (const row of selectAll(document, profile.factRowSelector)) {
+    const labelElement = selectOne(row, profile.factLabelSelector);
+    if (labelElement === null) continue;
+    const labelText = textContent(labelElement);
+    const caption = normalizeLabel(labelText);
+    const field = FACT_CAPTIONS[caption];
+    if (field === undefined) continue;
+    seenFacts.add(caption);
+    const whole = textContent(row);
+    let value = whole;
+    if (labelText.length > 0 && whole.startsWith(labelText)) value = whole.slice(labelText.length);
+    value = value.replace(/^[\s:]+/, "").trim();
+    if (value.length === 0) {
+      diagnostics.push(
+        diagnostic("team_detail_fact_empty", "info", "Labelled card row is published without a value", { path: labelText }),
+      );
+      continue;
+    }
+    facts[field] = value;
+  }
+  for (const [caption, field] of Object.entries(FACT_CAPTIONS)) {
+    if (seenFacts.has(caption) || facts[field] !== null) continue;
+    diagnostics.push(
+      diagnostic("team_detail_fact_missing", "info", "Card row is not published on this page", { path: caption }),
+    );
+  }
+
+  // Season overview block (`Panoramica squadra`).
+  const overview: CsiTeamOverview = {
+    points: null,
+    position: null,
+    played: null,
+    won: null,
+    drawn: null,
+    lost: null,
+    goalsFor: null,
+    goalsAgainst: null,
+    goalsForPerMatch: null,
+    goalsAgainstPerMatch: null,
+  };
+  let overviewRows = 0;
+  for (const row of selectAll(document, profile.statRowSelector)) {
+    const labelElement = selectOne(row, profile.statLabelSelector);
+    const valueElement = selectOne(row, profile.statValueSelector);
+    if (labelElement === null || valueElement === null) continue;
+    const caption = normalizeLabel(textContent(labelElement));
+    const rawValue = textContent(valueElement);
+    const field = OVERVIEW_CAPTIONS[caption];
+    if (field === undefined) {
+      diagnostics.push(
+        diagnostic("team_detail_stat_unknown", "info", "Overview caption is not modelled; value kept out of the typed block", { path: caption }),
+      );
+      continue;
+    }
+    overviewRows += 1;
+    const parsed = parsePublishedNumber(rawValue);
+    if (parsed === null) {
+      diagnostics.push(
+        diagnostic("team_detail_stat_unparsed", "warning", "Overview value is not numeric", { path: caption, value: rawValue }),
+      );
+      continue;
+    }
+    overview[field] = parsed;
+  }
+  if (overviewRows === 0) {
+    diagnostics.push(
+      diagnostic("team_detail_overview_missing", "info", "Team page publishes no season overview block", { path: profile.statRowSelector }),
+    );
+  }
+
+  // Home venue, published as a labelled sub-section (`Campo da gioco`).
+  let venue: string | null = null;
+  let venueSectionSeen = false;
+  const wantedSection = normalizeLabel(profile.venueSectionLabel);
+  for (const title of selectAll(document, profile.sectionTitleSelector)) {
+    if (normalizeLabel(textContent(title)) !== wantedSection) continue;
+    venueSectionSeen = true;
+    const block = nextElementSibling(title);
+    if (block === null) continue;
+    const anchor = block.tag === "a" ? block : selectOne(block, "a[href]");
+    const candidate = (anchor === null ? textContent(block) : textContent(anchor)).replace(/\s+/g, " ").trim();
+    if (candidate.length > 0) {
+      venue = candidate;
+      break;
+    }
+  }
+  if (venue === null) {
+    diagnostics.push(
+      venueSectionSeen
+        ? diagnostic("team_detail_venue_empty", "info", "Venue section is published without a value", { path: profile.venueSectionLabel })
+        : diagnostic("team_detail_venue_missing", "info", "Team page publishes no venue section", { path: profile.venueSectionLabel }),
+    );
+  }
+
   const segment = lastPathSegment(options.baseUrl);
   const csiTeamId = extractIdentifier(segment, profile.teamIdPattern);
   if (csiTeamId === null) {
@@ -242,7 +421,15 @@ export function parseTeamDetailPage(html: string, options: ParseTeamDetailOption
     sourceReference: options.baseUrl,
     csiTeamId,
     name: rawName.length === 0 ? null : rawName,
+    committeeLabel: committeeLabel.length === 0 ? null : committeeLabel,
     coverImageUrl,
+    crestUrl,
+    colours: facts.colours,
+    usualSlot: facts.usualSlot,
+    championship: facts.championship,
+    club: facts.club,
+    venue,
+    overview: overviewRows === 0 ? null : overview,
     diagnostics,
   };
 }

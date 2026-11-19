@@ -26,6 +26,12 @@ const NAMED: Readonly<Record<string, string>> = {
   hellip: "…",
   middot: "·",
   deg: "°",
+  // Ordinal indicators: the live calendar labels a repeated phase as
+  // `2ª Andata giornata 1`. Without these the label keeps its literal entity
+  // and the matchday is silently lost.
+  ordf: "ª",
+  ordm: "º",
+  aacute: "á",
   laquo: "«",
   raquo: "»",
   euro: "€",

@@ -20,6 +20,7 @@ function fixtureClient(name: string, calls: string[] = []): DocumentClient {
         etag: null,
       };
     },
+    stopReason: () => null,
     clearCache() {},
   };
 }

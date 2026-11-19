@@ -111,19 +111,95 @@ test("rejects localhost and private-IP redirect targets before issuing the next 
   }
 });
 
-test("retries transient failures with backoff and gives up eventually", async () => {
-  const flaky = recordingFetch((_url, index) =>
-    index < 2 ? fakeResponse({ status: 503, body: "busy" }) : fakeResponse({ body: "ok" }),
-  );
-  const { instance, clock } = client(flaky);
-  const result = await instance.acquire(BASE);
-  assert.equal(result.body, "ok");
-  assert.equal(flaky.calls.length, 3);
-  assert.ok(clock.slept >= 750);
+const SECOND = "https://live.centrosportivoitaliano.it/25/Calcio-a-5/Lombardia/Bergamo/C204/";
 
-  const alwaysDown = recordingFetch(() => fakeResponse({ status: 503, body: "busy" }));
-  await assert.rejects(client(alwaysDown).instance.acquire(BASE), rejectsWith("http_error"));
-  assert.equal(alwaysDown.calls.length, 3);
+test("a transient-looking 5xx is never retried: one attempt, campaign stopped", async () => {
+  const busy = recordingFetch(() => fakeResponse({ status: 503, body: "busy" }));
+  const { instance, clock } = client(busy);
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(busy.calls.length, 1, "a second attempt means automatic retry");
+  assert.equal(clock.slept, 0, "the client must not wait and repeat");
+  assert.equal(instance.stopReason()?.reason, "http_status");
+});
+
+test("403 is terminal: the next acquisition is refused without touching the network", async () => {
+  const forbidden = recordingFetch(() => fakeResponse({ status: 403, body: "denied" }));
+  const { instance } = client(forbidden);
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(forbidden.calls.length, 1);
+
+  // A different, perfectly valid URL is still refused: the campaign is over.
+  await assert.rejects(instance.acquire(SECOND), rejectsWith("campaign_stopped"));
+  assert.equal(forbidden.calls.length, 1, "the circuit breaker must not allow another fetch");
+});
+
+test("429 and Retry-After stop the campaign instead of retrying", async () => {
+  const limited = recordingFetch(() => fakeResponse({ status: 429, body: "slow down" }));
+  const first = client(limited).instance;
+  await assert.rejects(first.acquire(BASE), rejectsWith("rate_limited"));
+  await assert.rejects(first.acquire(BASE), rejectsWith("campaign_stopped"));
+  assert.equal(limited.calls.length, 1);
+
+  // Retry-After is honoured on any status, including a 200 carrying it.
+  const throttle = recordingFetch(() =>
+    fakeResponse({ status: 200, headers: { "retry-after": "120" }, body: "<html>ok</html>" }),
+  );
+  const second = client(throttle).instance;
+  await assert.rejects(second.acquire(BASE), rejectsWith("rate_limited"));
+  assert.equal(second.stopReason()?.reason, "retry_after");
+  assert.equal(throttle.calls.length, 1);
+});
+
+test("a challenge/block page served with HTTP 200 is not data", async () => {
+  const challenge = recordingFetch(() =>
+    fakeResponse({ body: "<html><head><title>Just a moment...</title></head><body>checking your browser</body></html>" }),
+  );
+  const { instance } = client(challenge);
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(instance.stopReason()?.reason, "challenge_body");
+  assert.equal(challenge.calls.length, 1);
+});
+
+test("an empty or non-HTML answer stops the campaign instead of becoming empty data", async () => {
+  const empty = recordingFetch(() => fakeResponse({ body: "   " }));
+  const { instance } = client(empty);
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(instance.stopReason()?.reason, "empty_body");
+
+  const json = recordingFetch(() => fakeResponse({ headers: { "content-type": "application/json" }, body: "{}" }));
+  const other = client(json).instance;
+  await assert.rejects(other.acquire(BASE), rejectsWith("unsupported_content_type"));
+  assert.equal(other.stopReason()?.reason, "unexpected_content");
+});
+
+test("a transport failure stops the campaign and is not retried", async () => {
+  let calls = 0;
+  const offline: FetchLike = async () => {
+    calls += 1;
+    throw Object.assign(new Error("connect ECONNREFUSED"), { name: "TypeError" });
+  };
+  const { instance } = client(offline);
+  await assert.rejects(instance.acquire(BASE), rejectsWith("http_error"));
+  assert.equal(calls, 1);
+  assert.equal(instance.stopReason()?.reason, "transport_error");
+  await assert.rejects(instance.acquire(SECOND), rejectsWith("campaign_stopped"));
+  assert.equal(calls, 1);
+});
+
+test("onRequest counts the attempts that really left, not the ones blocked by policy", async () => {
+  const fetchImpl = recordingFetch(() => fakeResponse({ body: "<html>ok</html>" }));
+  const seen: string[] = [];
+  const { instance } = client(fetchImpl, { options: { onRequest: (url) => seen.push(url) } });
+
+  await assert.rejects(
+    instance.acquire("https://evil.example/26/Calcio-a-5/"),
+    rejectsWith("blocked_host"),
+  );
+  assert.deepEqual(seen, [], "a URL refused by the policy is not an HTTP attempt");
+
+  await instance.acquire(BASE);
+  assert.deepEqual(seen, [BASE]);
+  assert.equal(fetchImpl.calls.length, 1);
 });
 
 test("times out instead of hanging", async () => {

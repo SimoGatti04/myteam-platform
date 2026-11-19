@@ -343,3 +343,54 @@ test("the documented colour convention is opt-in, never inferred", () => {
   assert.equal(interpreted.matches[0]?.resultStatus, "official");
   assert.ok(interpreted.matches[0]?.statusHints.includes("doc:faq-colour-convention"));
 });
+
+const participantsPage = `
+<html><body>
+  <div class="hero-campionato"><h6>Lombardia / CSI Bergamo</h6></div>
+  <aside class="sidebar">
+    <h6 class="card-title">Squadre iscritte</h6>
+    <ul class="list-group">
+      <li class="list-group-item">
+        <span class="logo-squadra-32"><img src="https://static.centrosportivoitaliano.it/logo/alfa.png" alt=""></span>
+        <a class="link-s-to-p" href="/26/Squadra/1/"><b>Polisportiva  Alfa</b></a>
+      </li>
+      <li class="list-group-item">
+        <span class="logo-squadra-32"><img src="/logo/beta.png" alt=""></span>
+        <a class="link-s-to-p" href="/26/Squadra/2/"><b>Beta Calcio a 5</b></a>
+      </li>
+      <li class="list-group-item"><a class="link-s-to-p" href="/26/Squadra/3/"><b></b></a></li>
+    </ul>
+  </aside>
+</body></html>`;
+
+test("live profile: a competition without standings publishes its squads in a participant block", () => {
+  const parsed = parseCompetitionPage(participantsPage, liveContext());
+
+  // Final phases and youth cups publish no table at all: the squads are still
+  // real published data, so they are read instead of reporting "no teams".
+  assert.equal(parsed.standingsStatus, "absent");
+  assert.deepEqual(
+    parsed.teams.map((team) => team.name),
+    ["Polisportiva Alfa", "Beta Calcio a 5"],
+  );
+  assert.equal(parsed.teams[0]?.logoUrl, "https://static.centrosportivoitaliano.it/logo/alfa.png");
+  assert.equal(parsed.teams[1]?.logoUrl, "https://live.centrosportivoitaliano.it/logo/beta.png");
+  // No CSI code is invented from the link or the name.
+  assert.equal(parsed.teams.every((team) => team.csiTeamId === null), true);
+  const used = parsed.diagnostics.find((entry) => entry.code === "participants_block_used");
+  assert.ok(used);
+  assert.equal(used.value, "2");
+  assert.equal(
+    parsed.diagnostics.some((entry) => entry.code === "participant_row_without_name"),
+    true,
+  );
+  assert.equal(parsed.matches.length, 0);
+});
+
+test("live profile: an absent participant block stays absent, it is never filled in", () => {
+  const parsed = parseCompetitionPage("<html><body><div class=\"hero-campionato\"><h6>CSI X</h6></div></body></html>", liveContext());
+
+  assert.deepEqual(parsed.teams, []);
+  assert.ok(parsed.diagnostics.some((entry) => entry.code === "participants_block_missing"));
+  assert.ok(parsed.diagnostics.some((entry) => entry.code === "teams_absent"));
+});

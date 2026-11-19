@@ -143,6 +143,16 @@ export function elementChildren(node: DomElement | DomDocument): DomElement[] {
   return node.children.filter((child): child is DomElement => child.type === "element");
 }
 
+/** Next element sibling of `node` (skipping text nodes), or null. */
+export function nextElementSibling(node: DomElement): DomElement | null {
+  const parent = node.parent;
+  if (parent === null) return null;
+  const siblings = elementChildren(parent);
+  const index = siblings.indexOf(node);
+  if (index < 0) return null;
+  return siblings[index + 1] ?? null;
+}
+
 /** Collapsed, trimmed text content. */
 export function textContent(node: DomNode | DomDocument): string {
   const parts: string[] = [];

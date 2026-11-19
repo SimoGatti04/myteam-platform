@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  isPhasePlaceholderTeamName,
   normalizeTeamName,
+  parseMatchdayLabel,
   parseInteger,
   parsePublishedDate,
   parsePublishedTime,
@@ -52,4 +54,25 @@ test("team names are compared without legal forms or diacritics", () => {
   assert.equal(normalizeTeamName("Polisportiva Città di Bergamo"), "polisportiva citta di bergamo");
   assert.ok(tokenSimilarity("Squadra Alfa", "Squadra Alfa") === 1);
   assert.ok(tokenSimilarity("Squadra Alfa", "Squadra Beta") < 0.6);
+});
+
+test("matchday labels keep the repeated-phase qualifier instead of collapsing it", () => {
+  // Lecco numbers both phases from 1 and prints `2ª Andata giornata 1`: dropping
+  // the ordinal would merge two different rounds under matchday 1.
+  assert.deepEqual(parseMatchdayLabel("2ª Andata giornata 1"), { phase: "andata", matchday: 1, qualifier: "2ª" });
+  assert.deepEqual(parseMatchdayLabel("1ª Ritorno giornata 12"), { phase: "ritorno", matchday: 12, qualifier: "1ª" });
+  assert.deepEqual(parseMatchdayLabel("Andata giornata 3"), { phase: "andata", matchday: 3, qualifier: null });
+  assert.deepEqual(parseMatchdayLabel("Giornata 9"), { phase: null, matchday: 9, qualifier: null });
+  assert.equal(parseMatchdayLabel("da definire"), null);
+});
+
+test("bracket phase labels are recognised as placeholders, not as team names", () => {
+  // Real page (Carpi, Emilia-Romagna): the bracket round is published with the
+  // source's own labels, so those sides are not "unknown teams".
+  assert.equal(isPhasePlaceholderTeamName("1^ Andata"), true);
+  assert.equal(isPhasePlaceholderTeamName("7^ Ritorno"), true);
+  assert.equal(isPhasePlaceholderTeamName("12^ Andata"), true);
+  assert.equal(isPhasePlaceholderTeamName("1ª Andata"), true);
+  assert.equal(isPhasePlaceholderTeamName("Andata"), false);
+  assert.equal(isPhasePlaceholderTeamName("Mondial Carpi Garpez Futsal"), false);
 });

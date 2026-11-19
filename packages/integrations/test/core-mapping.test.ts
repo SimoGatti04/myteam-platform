@@ -139,8 +139,28 @@ test("real captured group crests and venue survive Core mapping", async (t) => {
     const context = { profile: CSI_PROFILE_LIVE_V1, baseUrl: entry.requestUrl, timeZone: "Europe/Rome", referenceDate: entry.referenceDate, locator: entry.locator };
     const parsed = parseCompetitionPage(readFileSync(`${fixtureDir}${entry.file}`, "utf8"), context);
     const source = createSnapshot(snapshotFromParsed(parsed, context, entry.fetchedAt));
-    const bound = source.teams.find((team) => (team.identifiers ?? []).some((id) => id.namespace === "team-slug") || (team.csiTeamId && team.idSource));
-    assert.ok(bound, `${entry.id}: explicit source team identity needed for mapping`);
+    const identifiedTeams = source.teams.filter(
+      (team) => (team.identifiers ?? []).some((id) => id.namespace === "team-slug") || (team.csiTeamId && team.idSource),
+    );
+    if (identifiedTeams.length === 0) {
+      // Real source limitation, not a parser defect: some committees publish team
+      // pages and rows with no `/Sxxxx/` code at all, so every team is name-only.
+      // The mapper must refuse instead of inventing an identity.
+      const refused = mapCsiSnapshotToCore(source, {
+        season: { id: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`, seasonSegment: entry.locator.seasonSegment! },
+        competition: { id: `22222222-2222-4222-8222-${String(index + 1).padStart(12, "0")}`, competitionSegment: entry.locator.competitionSegment!, groupKey: csiGroupKey(entry.requestUrl), expectedStandingsRows: parsed.standings.length },
+        ourTeam: { namespace: "team-slug", value: "S-absent", confidence: "observed" },
+      });
+      assert.equal(refused.status, "rejected", `${entry.id}: page without published team codes must not be mappable`);
+      assert.ok(
+        refused.diagnostics.some((item) => item.code === "team_identity_missing" && item.severity === "error"),
+        `${entry.id}: refusal must name the missing source identity`,
+      );
+      t.diagnostic(`IDENTITY_NOT_PUBLISHED: ${entry.id} publishes no per-team CSI code; mapper refuses (fail-closed)`);
+      continue;
+    }
+    const bound = identifiedTeams[0]!;
+    assert.ok(source.teams.every((team) => identifiedTeams.includes(team)), `${entry.id}: partially identified roster`);
     const identity = bound.identifiers?.find((id) => id.namespace === "team-slug");
     const identityValue = identity?.value ?? bound.csiTeamId!;
     const identityConfidence = identity?.confidence ?? bound.idSource!;

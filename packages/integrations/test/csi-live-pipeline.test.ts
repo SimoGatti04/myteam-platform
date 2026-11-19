@@ -41,6 +41,7 @@ function client(html: string, calls: string[] = []): DocumentClient {
         etag: null,
       };
     },
+    stopReason: () => null,
     clearCache() {},
   };
 }
@@ -146,6 +147,7 @@ test("live pipeline: an acquisition timeout surfaces as a retryable error, not a
       const { IntegrationError } = await import("../src/errors.js");
       throw new IntegrationError("timeout", "Source did not answer within the timeout", { retryable: true });
     },
+    stopReason: () => null,
     clearCache() {},
   };
   await assert.rejects(
