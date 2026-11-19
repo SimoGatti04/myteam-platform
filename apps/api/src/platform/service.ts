@@ -53,6 +53,7 @@ import {
 import { eligiblePollCandidateIds } from "./poll-eligibility.js";
 import { lockMatchIdentityCandidate } from "./match-identity-lock.js";
 import { assertLiveSportWriteAllowed } from "../persistence/live-session-fence.js";
+import type { LiveSessionOwnership } from "../domain/live-session-ownership.js";
 import {
   MIN_CANDIDATES_TO_OPEN,
   adminCandidateDto,
@@ -834,13 +835,14 @@ export class PlatformService {
     id: string,
     input: MatchSchedulePatchRequest,
     actor: AdminActor,
+    liveProof: LiveSessionOwnership | null = null,
   ): Promise<MatchDto> {
     if (!Object.hasOwn(input, "scheduledAt") && !Object.hasOwn(input, "status")) {
       throw new DomainError(400, "schedule_change_required");
     }
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
-      await assertLiveSportWriteAllowed(client, id);
+      await assertLiveSportWriteAllowed(client, id, liveProof);
       const current = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -891,9 +893,9 @@ export class PlatformService {
     });
   }
 
-  async publishMatch(id: string, actor: AdminActor): Promise<MatchDto> {
+  async publishMatch(id: string, actor: AdminActor, liveProof: LiveSessionOwnership | null = null): Promise<MatchDto> {
     return inTransaction(this.pool, async (client) => {
-      await assertLiveSportWriteAllowed(client, id);
+      await assertLiveSportWriteAllowed(client, id, liveProof);
       const current = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -922,10 +924,11 @@ export class PlatformService {
     matchId: string,
     input: MatchResultUpsertRequest,
     actor: AdminActor,
+    liveProof: LiveSessionOwnership | null = null,
   ): Promise<MatchResultDto> {
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
-      await assertLiveSportWriteAllowed(client, matchId);
+      await assertLiveSportWriteAllowed(client, matchId, liveProof);
       const match = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -1027,12 +1030,13 @@ export class PlatformService {
     matchId: string,
     input: MatchEventCreateRequest,
     actor: AdminActor,
+    liveProof: LiveSessionOwnership | null = null,
   ): Promise<{ event: MatchEventDto; created: boolean }> {
     const { playerId, assistPlayerId } = validateMatchEventCreateInput(input);
     const clientEventId = textOrNull(input.clientEventId);
 
     return inTransaction(this.pool, async (client) => {
-      await assertLiveSportWriteAllowed(client, matchId);
+      await assertLiveSportWriteAllowed(client, matchId, liveProof);
       const match = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,

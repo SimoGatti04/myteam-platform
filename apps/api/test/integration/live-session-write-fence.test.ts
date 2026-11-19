@@ -77,6 +77,10 @@ test("an active LIVE blocks legacy sport writes on its match only, until it is c
     assert.equal((await pool.query("SELECT 1 FROM match_schedule_history WHERE match_id = $1", [liveMatchId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE entity_id = $1::text", [liveMatchId])).rowCount, 0);
 
+    // The same transaction fence admits only the full stored owner tuple.
+    const ownerWrite = await service.updateMatchSchedule(liveMatchId, { status: "postponed" }, actor, requested);
+    assert.equal(ownerWrite.status, "postponed");
+
     // D4: other matches stay writable while this LIVE is active.
     const publishedOther = await service.publishMatch(otherMatchId, actor);
     assert.equal(publishedOther.id, otherMatchId);
@@ -91,8 +95,12 @@ test("an active LIVE blocks legacy sport writes on its match only, until it is c
     };
     assert.equal((await ownership.terminateIfCurrent(requested.sessionId, closed)).terminated, true);
 
-    const postponed = await service.updateMatchSchedule(liveMatchId, { status: "postponed" }, actor);
-    assert.equal(postponed.status, "postponed");
+    await assert.rejects(
+      service.updateMatchSchedule(liveMatchId, { status: "scheduled" }, actor, requested),
+      (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required",
+    );
+    const scheduled = await service.updateMatchSchedule(liveMatchId, { status: "scheduled" }, actor);
+    assert.equal(scheduled.status, "scheduled");
   } finally {
     await pool?.end();
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);

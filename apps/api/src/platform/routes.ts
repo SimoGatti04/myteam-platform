@@ -76,6 +76,7 @@ import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { PlatformService } from "./service.js";
 import { hashVoterKey } from "./polls.js";
 import { parseVoterCookieHeader, serializeVoterCookie } from "./voter-cookie.js";
+import { readLiveWriteProof } from "./live-write-proof.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -283,7 +284,10 @@ export function registerPlatformRoutes(
             response: { 200: MatchSchema, ...errorResponses },
           },
         },
-        async (request) => service.updateMatchSchedule(request.params.id, request.body, requireActor(request)),
+        async (request) => {
+          const actor = requireActor(request);
+          return service.updateMatchSchedule(request.params.id, request.body, actor, readLiveWriteProof(request.headers, actor.subject, request.params.id));
+        },
       );
 
       admin.post<{ Params: { id: string } }>(
@@ -294,7 +298,10 @@ export function registerPlatformRoutes(
             response: { 200: MatchSchema, ...errorResponses },
           },
         },
-        async (request) => service.publishMatch(request.params.id, requireActor(request)),
+        async (request) => {
+          const actor = requireActor(request);
+          return service.publishMatch(request.params.id, actor, readLiveWriteProof(request.headers, actor.subject, request.params.id));
+        },
       );
 
       admin.put<{ Params: { id: string }; Body: MatchResultUpsertRequest }>(
@@ -306,8 +313,10 @@ export function registerPlatformRoutes(
             response: { 200: MatchResultSchema, ...errorResponses },
           },
         },
-        async (request) =>
-          service.upsertMatchResult(request.params.id, request.body, requireActor(request)),
+        async (request) => {
+          const actor = requireActor(request);
+          return service.upsertMatchResult(request.params.id, request.body, actor, readLiveWriteProof(request.headers, actor.subject, request.params.id));
+        },
       );
 
       admin.get<{ Params: { id: string } }>(
@@ -342,10 +351,12 @@ export function registerPlatformRoutes(
           },
         },
         async (request, reply) => {
+          const actor = requireActor(request);
           const outcome = await service.createMatchEvent(
             request.params.id,
             request.body,
-            requireActor(request),
+            actor,
+            readLiveWriteProof(request.headers, actor.subject, request.params.id),
           );
           return reply.code(outcome.created ? 201 : 200).send(outcome.event);
         },

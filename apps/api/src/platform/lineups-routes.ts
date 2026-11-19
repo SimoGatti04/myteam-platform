@@ -14,6 +14,7 @@ import type {
   MatchLineupReplaceRequest,
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
+import { readLiveWriteProof } from "./live-write-proof.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import {
   getMatchLineup,
@@ -121,6 +122,7 @@ export function registerLineupsRoutes(
             // request body or a client-supplied header.
             sourceKind: "admin_entry",
             reason: request.body.reason ?? null,
+            liveProof: readLiveWriteProof(request.headers, requireActor(request).subject, request.params.matchId),
           }),
       );
 

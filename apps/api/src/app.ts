@@ -38,7 +38,12 @@ export interface AppOptions {
 
 export function createApp(options: AppOptions = {}): FastifyInstance {
   const app = Fastify({
-    logger: options.logger ?? true,
+    logger: options.logger === false ? false : {
+      redact: {
+        paths: ["req.headers"],
+        censor: "[Redacted]",
+      },
+    },
     ...(options.trustProxy === undefined ? {} : { trustProxy: options.trustProxy }),
   });
 

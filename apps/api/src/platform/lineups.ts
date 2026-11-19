@@ -8,6 +8,7 @@ import type {
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 import { assertLiveSportWriteAllowed } from "../persistence/live-session-fence.js";
+import type { LiveSessionOwnership } from "../domain/live-session-ownership.js";
 
 /**
  * Match lineups are an independent fact: a player listed for a match is not
@@ -38,6 +39,7 @@ export interface ReplaceMatchLineupInput {
   actor: LineupActor;
   sourceKind?: LineupSourceKind;
   reason?: string | null;
+  liveProof?: LiveSessionOwnership | null;
 }
 
 interface MatchRow extends QueryResultRow {
@@ -234,7 +236,7 @@ export async function replaceMatchLineup(
   return withTransaction(pool, async (client) => {
     // D4: a lineup write to the match owning the active LIVE requires that
     // session's proof; legacy admin routes carry none, so this fails closed.
-    await assertLiveSportWriteAllowed(client, input.matchId);
+    await assertLiveSportWriteAllowed(client, input.matchId, input.liveProof ?? null);
     const match = await client.query<{ id: string }>(
       "SELECT id FROM matches WHERE id = $1 FOR UPDATE",
       [input.matchId],

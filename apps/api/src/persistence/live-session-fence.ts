@@ -6,6 +6,8 @@ import { takeGlobalLiveLock } from "./live-session-lock.js";
 export interface LockedActiveLiveSession {
   sessionId: string;
   matchId: string;
+  ownerSubject: string;
+  clientId: string;
   possessionProofHash: string;
 }
 
@@ -15,15 +17,15 @@ export interface LockedActiveLiveSession {
  */
 export async function readLockedActiveLive(client: PoolClient): Promise<LockedActiveLiveSession | null> {
   await takeGlobalLiveLock(client);
-  const result = await client.query<{ id: string; match_id: string; possession_proof_hash: string }>(
-    "SELECT id, match_id, possession_proof_hash FROM live_sessions WHERE state = 'active'",
+  const result = await client.query<{ id: string; match_id: string; owner_subject: string; client_id: string; possession_proof_hash: string }>(
+    "SELECT id, match_id, owner_subject, client_id, possession_proof_hash FROM live_sessions WHERE state = 'active'",
   );
   if (result.rows.length > 1) {
     throw new Error("Multiple active LIVE sessions violate the global ownership invariant");
   }
   const row = result.rows[0];
   return row
-    ? { sessionId: row.id, matchId: row.match_id, possessionProofHash: row.possession_proof_hash.trim() }
+    ? { sessionId: row.id, matchId: row.match_id, ownerSubject: row.owner_subject, clientId: row.client_id, possessionProofHash: row.possession_proof_hash.trim() }
     : null;
 }
 
@@ -43,15 +45,15 @@ export async function assertLiveSportWriteAllowed(
   proof: LiveSessionOwnership | null = null,
 ): Promise<void> {
   const active = await readLockedActiveLive(client);
-  if (!active || active.matchId !== matchId) return;
-  if (
-    proof &&
-    proof.sessionId === active.sessionId &&
-    proof.matchId === active.matchId &&
-    proof.possessionProofHash === active.possessionProofHash
-  ) {
-    return;
+  if (!proof) {
+    if (!active || active.matchId !== matchId) return;
+    throw new DomainError(409, "live_session_owner_required");
   }
+  if (
+    active && proof.sessionId === active.sessionId && proof.matchId === active.matchId &&
+    proof.matchId === matchId && proof.ownerSubject === active.ownerSubject &&
+    proof.clientId === active.clientId && proof.possessionProofHash === active.possessionProofHash
+  ) return;
   throw new DomainError(409, "live_session_owner_required");
 }
 

@@ -42,7 +42,7 @@ function poolOf(client: ScriptedClient): Pool {
 }
 
 function liveRow(matchId: string) {
-  return { id: "11111111-1111-4111-8111-111111111111", match_id: matchId, possession_proof_hash: HASH };
+  return { id: "11111111-1111-4111-8111-111111111111", match_id: matchId, owner_subject: "admin-a", client_id: "client-1", possession_proof_hash: HASH };
 }
 
 function isLiveRead(sql: string): boolean {
@@ -100,6 +100,8 @@ test("a full matching proof is accepted; a stale hash or another session is refu
     { ...own, possessionProofHash: "c".repeat(64) },
     { ...own, sessionId: "99999999-9999-4999-8999-999999999999" },
     { ...own, matchId: OTHER_MATCH },
+    { ...own, ownerSubject: "admin-b" },
+    { ...own, clientId: "client-2" },
   ]) {
     const stale = new ScriptedClient((sql) => (isLiveRead(sql) ? { rows: [liveRow(MATCH)], rowCount: 1 } : { rows: [], rowCount: 0 }));
     await assert.rejects(
@@ -107,6 +109,21 @@ test("a full matching proof is accepted; a stale hash or another session is refu
       (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required",
     );
   }
+});
+
+test("a presented proof is rejected after termination or on a different match", async () => {
+  const proof: ActiveLiveSession = {
+    sessionId: "11111111-1111-4111-8111-111111111111", matchId: MATCH,
+    ownerSubject: "admin-a", clientId: "client-1", possessionProofHash: HASH,
+    state: "active", startedAt: "2026-11-19T12:00:00.000Z",
+  };
+  const noActive = new ScriptedClient(() => ({ rows: [], rowCount: 0 }));
+  await assert.rejects(assertLiveSportWriteAllowed(noActive as unknown as PoolClient, MATCH, proof),
+    (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required");
+  const wrongMatch = new ScriptedClient((sql) => isLiveRead(sql)
+    ? { rows: [liveRow(MATCH)], rowCount: 1 } : { rows: [], rowCount: 0 });
+  await assert.rejects(assertLiveSportWriteAllowed(wrongMatch as unknown as PoolClient, OTHER_MATCH, proof),
+    (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required");
 });
 
 test("more than one active LIVE row is a hard invariant failure", async () => {

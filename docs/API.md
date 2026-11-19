@@ -148,7 +148,7 @@ All public results are bound to explicit season and competition IDs. Public resp
 
 ## LIVE ownership — prima slice HTTP (19/11/2026)
 
-Stato: **implementato il ciclo di vita del LIVE e il fence transazionale delle scritture sportive**, non ancora il percorso che consente all'owner di firmare una scrittura con la prova di possesso. Persistenza su `live_sessions` (migrazione `0011`), adapter PostgreSQL con lock transazionale globale e indice univoco parziale; l'acquisizione rilegge in transazione lo stato reale della partita (`matches.status`) e non accetta alcun flag di stato dal client. Tutte le rotte richiedono `Authorization: Bearer <access_token>` verificato dal backend; senza verifier configurato rispondono `503 admin_auth_not_configured`.
+Stato: **implementato il ciclo di vita LIVE e il fence transazionale con percorso di scrittura titolare** sulle mutazioni match coperte. Le richieste admin esistenti accettano la prova solo negli header `X-Live-Session-Id`, `X-Live-Client-Id`, `X-Live-Possession-Proof`; l'identità owner è sempre quella verificata dal token, il match è ricavato dal path, la prova grezza viene hashata in memoria. Header parziali/malformati sono rifiutati; proof stale o tuple non corrispondenti ottengono `409 live_session_owner_required`. Gli header LIVE sono redatti dai log Fastify. Senza header LIVE resta il comportamento legacy: nessun LIVE o match differente consentono la scrittura; sul match attivo la scrittura è bloccata. Persistenza su `live_sessions` (migrazione `0011`), adapter PostgreSQL con lock transazionale globale e indice univoco parziale; l'acquisizione rilegge in transazione lo stato reale della partita (`matches.status`) e non accetta alcun flag di stato dal client. Tutte le rotte richiedono `Authorization: Bearer <access_token>` verificato dal backend; senza verifier configurato rispondono `503 admin_auth_not_configured`.
 
 | Metodo e percorso | Operazione |
 | --- | --- |
@@ -188,7 +188,6 @@ Non coperto / non modificato (esplicitamente fuori dal fence, perché non muta d
 
 Gap residui (nessuna dichiarazione di conformità D4/W9 completa):
 
-- Nessuna rotta sportiva accetta la prova di possesso: durante un LIVE **tutte** le scritture sportive sulla partita del LIVE vengono rifiutate. Per questo `/acquire` è disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`).
-- Ripristino della stessa sessione dopo riapertura, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione.
+- Restore automatico della stessa sessione, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione non sono implementati; `/acquire` resta disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`) fino a verifica end-to-end dei flussi client e dei gate PG16.
 - Nessuna esposizione pubblica del LIVE e nessun aggiornamento live delle viste pubbliche.
 - Test PostgreSQL 16 del fence e dell'ownership presenti come test d'integrazione ma **non eseguiti** nel sandbox dell'agente (socket loopback negato): restano gate owner.
