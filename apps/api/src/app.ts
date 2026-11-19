@@ -12,6 +12,8 @@ import { registerLiveCommandRoutes } from "./platform/live-command-routes.js";
 import { registerLiveSessionRoutes } from "./platform/live-session-routes.js";
 import { registerOfflineCommandRoutes } from "./platform/offline-command-routes.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
+import { PostgresMediaPhotoService } from "./platform/media-photos.js";
+import { registerMediaPhotoRoutes } from "./platform/media-photo-routes.js";
 import { registerCsiIngestionRoutes } from "./platform/csi-ingestion.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
 import { registerPublicStatsRoutes } from "./platform/stats-routes.js";
@@ -76,6 +78,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
     });
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
+    registerMediaPhotoRoutes(app, new PostgresMediaPhotoService(options.pool), options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);
     registerStandingsRoutes(app, options.pool, options.verifyAdminToken);
     registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient);

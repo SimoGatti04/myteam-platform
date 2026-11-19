@@ -226,14 +226,14 @@ interface PublicMatchRow extends QueryResultRow {
   status: MatchStatus;
 }
 
-interface AuditChange {
+export interface AuditChange {
   before: unknown;
   after: unknown;
 }
 
-type AuditChanges = Record<string, AuditChange>;
+export type AuditChanges = Record<string, AuditChange>;
 
-async function inTransaction<T>(pool: Pool, operation: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function inTransaction<T>(pool: Pool, operation: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -335,7 +335,7 @@ function changesBetween(before: Record<string, unknown>, after: Record<string, u
   return changes;
 }
 
-async function appendAudit(
+export async function appendAudit(
   client: PoolClient,
   actor: AdminActor,
   entityType: string,
@@ -1941,6 +1941,33 @@ export class PlatformService {
         }
       }
 
+      const removedCandidatePhotos = await client.query<{
+        resource_id: string;
+        content_type: string;
+        byte_size: number;
+        sha256: string;
+      }>(
+        `DELETE FROM current_media_photos m
+         USING poll_candidates c
+         WHERE m.resource_type = 'poll_candidate'
+           AND m.resource_id = c.id
+           AND c.poll_id = $1
+         RETURNING m.resource_id, m.content_type, m.byte_size, m.sha256`,
+        [pollId],
+      );
+      if ((removedCandidatePhotos.rowCount ?? 0) > 0) {
+        await appendAudit(client, actor, "poll", pollId, "poll_candidate_photos_removed", {
+          photos: {
+            before: removedCandidatePhotos.rows.map((photo) => ({
+              candidateId: photo.resource_id,
+              contentType: photo.content_type,
+              byteSize: photo.byte_size,
+              sha256: photo.sha256.trim(),
+            })),
+            after: null,
+          },
+        });
+      }
       await client.query("DELETE FROM poll_candidates WHERE poll_id = $1", [pollId]);
       for (let index = 0; index < ids.length; index += 1) {
         await client.query(
