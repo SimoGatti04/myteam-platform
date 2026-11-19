@@ -9,8 +9,7 @@ import type {
   LiveSessionOwnershipPort,
   TerminateLiveSessionPortResult,
 } from "../application/live-session-ownership-service.js";
-
-const GLOBAL_LIVE_LOCK = "myteam-platform:live-session:global";
+import { takeGlobalLiveLock } from "./live-session-lock.js";
 
 interface LiveSessionRow {
   id: string;
@@ -50,7 +49,7 @@ export class PostgresLiveSessionOwnershipPort implements LiveSessionOwnershipPor
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [GLOBAL_LIVE_LOCK]);
+      await takeGlobalLiveLock(client);
 
       const match = await client.query<MatchStatusRow>("SELECT status FROM matches WHERE id = $1 FOR SHARE", [session.matchId]);
       if (!match.rows[0]) {
@@ -102,7 +101,7 @@ export class PostgresLiveSessionOwnershipPort implements LiveSessionOwnershipPor
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [GLOBAL_LIVE_LOCK]);
+      await takeGlobalLiveLock(client);
       const currentResult = await client.query<LiveSessionRow>(
         `SELECT id, match_id, owner_subject, client_id, possession_proof_hash,
                 state, started_at, ended_at, ended_by, termination, reason

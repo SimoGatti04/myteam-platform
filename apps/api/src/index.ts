@@ -16,6 +16,7 @@ const verifyAdminToken = logtoConfig ? await createLogtoAdminTokenVerifier(logto
 const app = createApp({
   pool,
   csiIngestionEnabled: config.csiIngestionEnabled,
+  liveAcquireEnabled: config.liveAcquireEnabled,
   trustProxy,
   ...(verifyAdminToken ? { verifyAdminToken } : {}),
 });

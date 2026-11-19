@@ -52,6 +52,7 @@ import {
 } from "../domain/roster-membership-validation.js";
 import { eligiblePollCandidateIds } from "./poll-eligibility.js";
 import { lockMatchIdentityCandidate } from "./match-identity-lock.js";
+import { assertLiveSportWriteAllowed } from "../persistence/live-session-fence.js";
 import {
   MIN_CANDIDATES_TO_OPEN,
   adminCandidateDto,
@@ -839,6 +840,7 @@ export class PlatformService {
     }
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, id);
       const current = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -891,6 +893,7 @@ export class PlatformService {
 
   async publishMatch(id: string, actor: AdminActor): Promise<MatchDto> {
     return inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, id);
       const current = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -922,6 +925,7 @@ export class PlatformService {
   ): Promise<MatchResultDto> {
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, matchId);
       const match = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
@@ -1028,6 +1032,7 @@ export class PlatformService {
     const clientEventId = textOrNull(input.clientEventId);
 
     return inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, matchId);
       const match = (await client.query<MatchRow>(
         `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,

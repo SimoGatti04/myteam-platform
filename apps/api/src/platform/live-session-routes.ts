@@ -45,6 +45,11 @@ const actors = new WeakMap<FastifyRequest, AdminActor>();
 export interface LiveSessionRouteDependencies {
   ownership: LiveSessionOwnershipPort;
   verifyAdminToken?: AdminTokenVerifier;
+  /**
+   * D4/W9 gate: acquisition stays off unless the deployment explicitly enables
+   * it. Status and emergency termination remain available.
+   */
+  acquireEnabled?: boolean;
 }
 
 /** Raw proofs are stored hashed only: lowercase SHA-256 hex, matching the DB check. */
@@ -92,6 +97,7 @@ export function registerLiveSessionRoutes(app: FastifyInstance, deps: LiveSessio
       },
     },
     async (request, reply) => {
+      if (deps.acquireEnabled !== true) throw new DomainError(503, "live_acquire_disabled");
       const actor = actors.get(request)!;
       const rawProof = generatePossessionProof();
       const requested: ActiveLiveSession = {

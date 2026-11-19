@@ -148,12 +148,12 @@ All public results are bound to explicit season and competition IDs. Public resp
 
 ## LIVE ownership — prima slice HTTP (19/11/2026)
 
-Stato: **implementata solo la gestione del ciclo di vita del LIVE**, non il gate delle scritture sportive. Persistenza su `live_sessions` (migrazione `0011`), adapter PostgreSQL con lock transazionale globale e indice univoco parziale; l'acquisizione rilegge in transazione lo stato reale della partita (`matches.status`) e non accetta alcun flag di stato dal client. Tutte le rotte richiedono `Authorization: Bearer <access_token>` verificato dal backend; senza verifier configurato rispondono `503 admin_auth_not_configured`.
+Stato: **implementato il ciclo di vita del LIVE e il fence transazionale delle scritture sportive**, non ancora il percorso che consente all'owner di firmare una scrittura con la prova di possesso. Persistenza su `live_sessions` (migrazione `0011`), adapter PostgreSQL con lock transazionale globale e indice univoco parziale; l'acquisizione rilegge in transazione lo stato reale della partita (`matches.status`) e non accetta alcun flag di stato dal client. Tutte le rotte richiedono `Authorization: Bearer <access_token>` verificato dal backend; senza verifier configurato rispondono `503 admin_auth_not_configured`.
 
 | Metodo e percorso | Operazione |
 | --- | --- |
 | `GET /api/v1/admin/live` | Stato del LIVE attivo: `{ session: { sessionId, matchId, clientId, startedAt } \| null }` |
-| `POST /api/v1/admin/live/acquire` | Body `{ matchId, clientId }`; `201` con `{ sessionId, matchId, clientId, startedAt, possessionProof }` |
+| `POST /api/v1/admin/live/acquire` | Body `{ matchId, clientId }`; `201` con `{ sessionId, matchId, clientId, startedAt, possessionProof }`; `503 live_acquire_disabled` salvo `LIVE_ACQUIRE_ENABLED=true` |
 | `POST /api/v1/admin/live/close` | Body `{ matchId, sessionId, clientId, possessionProof }`; chiusura proprietaria |
 | `POST /api/v1/admin/live/emergency-terminate` | Body `{ reason }`; terminazione forzata da admin D2 con motivo obbligatorio |
 
@@ -166,9 +166,29 @@ Vincoli implementati:
 - La terminazione d'emergenza richiede un motivo non vuoto (`400 emergency_reason_required`), registra `endedBy` e il motivo in `live_sessions` e in `audit_events` nella stessa transazione della chiusura. Nessun dato sportivo (risultato, eventi, distinta, storico) viene modificato o cancellato.
 - Timestamp di inizio/fine generati dal server.
 
-Non implementato in questa slice (gap espliciti, nessuna dichiarazione di conformità D4/W9 completa):
+### Fence transazionale delle scritture sportive
 
-- Il gate atomico admin+ownership sulle **mutazioni sportive**: le rotte partita esistenti non verificano ancora il LIVE e non sono LIVE-safe; il controllo deve avvenire nella stessa transazione della scrittura protetta.
+`assertLiveSportWriteAllowed` (`apps/api/src/persistence/live-session-fence.ts`) è chiamato **dentro la stessa transazione** della scrittura, prima di ogni mutazione, e prende lo stesso advisory lock globale (`myteam-platform:live-session:global`, `hashtextextended`) usato da acquisizione e chiusura. Se esiste un LIVE attivo:
+
+- scrittura sulla **partita del LIVE** senza prova di possesso valida → `409 live_session_owner_required`, rollback, nessuna scrittura;
+- scritture su **altre partite** → consentite (D4).
+
+Percorsi coperti (verificati nel codice):
+
+| Percorso | File |
+| --- | --- |
+| `PATCH` schedule partita (`updateMatchSchedule`) | `apps/api/src/platform/service.ts` |
+| `POST` pubblicazione partita (`publishMatch`) | `apps/api/src/platform/service.ts` |
+| `PUT` risultato partita (`upsertMatchResult`) | `apps/api/src/platform/service.ts` |
+| `POST` evento partita (`createMatchEvent`) | `apps/api/src/platform/service.ts` |
+| `PUT` distinta (`replaceMatchLineup`) | `apps/api/src/platform/lineups.ts` |
+| apply import provider (`reconcileTrustedCsiPreview`) | `apps/api/src/platform/csi-reconcile.ts` — rifiuto dell'intero import (nessun commit parziale) se un match selezionato è quello del LIVE |
+
+Non coperto / non modificato (esplicitamente fuori dal fence, perché non muta dati di partita): scritture roster/squadra/stagioni/competizioni, creazione di nuove partite (`createMatch`, UUID nuovo che non può essere il match del LIVE), metadati `csi_field_authority` di override (non cambiano schedule/risultato), letture pubbliche e admin.
+
+Gap residui (nessuna dichiarazione di conformità D4/W9 completa):
+
+- Nessuna rotta sportiva accetta la prova di possesso: durante un LIVE **tutte** le scritture sportive sulla partita del LIVE vengono rifiutate. Per questo `/acquire` è disabilitato di default (`LIVE_ACQUIRE_ENABLED=false`, `503 live_acquire_disabled`).
 - Ripristino della stessa sessione dopo riapertura, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione.
 - Nessuna esposizione pubblica del LIVE e nessun aggiornamento live delle viste pubbliche.
-- Test PostgreSQL 16 di concorrenza e rollback presenti come test d'integrazione ma **non eseguiti** (il sandbox dell'agente non può aprire socket loopback): la suite reale resta un gate aperto.
+- Test PostgreSQL 16 del fence e dell'ownership presenti come test d'integrazione ma **non eseguiti** nel sandbox dell'agente (socket loopback negato): restano gate owner.

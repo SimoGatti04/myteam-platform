@@ -26,6 +26,8 @@ export interface AppOptions {
    * over `pool`. Never supplied by an HTTP request.
    */
   liveSessionOwnership?: LiveSessionOwnershipPort;
+  /** D4/W9: LIVE acquisition is opt-in; disabled returns 503 from `/acquire`. */
+  liveAcquireEnabled?: boolean;
   /**
    * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
    * safe default: `X-Forwarded-For`/`X-Forwarded-Proto` are ignored and
@@ -47,6 +49,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
   if (options.pool) {
     registerLiveSessionRoutes(app, {
       ownership: options.liveSessionOwnership ?? new PostgresLiveSessionOwnershipPort(options.pool),
+      acquireEnabled: options.liveAcquireEnabled === true,
       ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
     });
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);

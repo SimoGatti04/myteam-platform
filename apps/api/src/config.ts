@@ -4,6 +4,12 @@ export interface ServerConfig {
   host: string;
   port: number;
   csiIngestionEnabled: boolean;
+  /**
+   * D4/W9: LIVE acquisition stays disabled unless explicitly enabled. Legacy
+   * sport writes are fenced fail-closed, but the owner-facing flow that can
+   * present possession proof does not exist yet.
+   */
+  liveAcquireEnabled: boolean;
 }
 
 export interface LogtoAdminConfig {
@@ -25,7 +31,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("HOST must not be empty");
   }
 
-  return { host, port, csiIngestionEnabled: env.CSI_INGESTION_ENABLED === "true" };
+  return {
+    host,
+    port,
+    csiIngestionEnabled: env.CSI_INGESTION_ENABLED === "true",
+    liveAcquireEnabled: env.LIVE_ACQUIRE_ENABLED === "true",
+  };
 }
 
 /**

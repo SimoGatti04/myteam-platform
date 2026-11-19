@@ -3,6 +3,7 @@ import type { CsiApplyRequest, CsiSnapshot } from "@myteam/contracts";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import type { AdminActor } from "./auth.js";
 import { DomainError } from "./errors.js";
+import { assertCsiApplyTargetsLiveAllowed } from "../persistence/live-session-fence.js";
 import { lockMatchIdentityCandidate } from "./match-identity-lock.js";
 import { isSafeCsiCrestUrl, CSI_SOURCE_POLICY, validateSourceUrl } from "@myteam/integrations";
 
@@ -296,6 +297,14 @@ export async function reconcileTrustedCsiPreview(
     const sourceBinding = binding.rows[0];
     if (!sourceBinding?.enabled) throw new DomainError(409, "csi_source_binding_disabled");
     if (sourceBinding.canonical_source_url !== snapshot.sourceReference) throw new DomainError(409, "csi_preview_binding_mismatch");
+
+    // D4: a provider merge must never race the active LIVE. Refuse the whole
+    // import (no partial commit) when it targets the LIVE match.
+    await assertCsiApplyTargetsLiveAllowed(client, {
+      seasonId: snapshot.seasonId,
+      competitionId: snapshot.competitionId,
+      externalMatchIds: [...safeExternalIds],
+    });
 
     const scope = await client.query<{ is_official: boolean }>("SELECT is_official FROM competitions WHERE id=$1", [snapshot.competitionId]);
     if (!scope.rows[0]) throw new DomainError(404, "competition_not_found");

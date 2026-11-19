@@ -7,6 +7,7 @@ import type {
   MatchLineupDto,
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
+import { assertLiveSportWriteAllowed } from "../persistence/live-session-fence.js";
 
 /**
  * Match lineups are an independent fact: a player listed for a match is not
@@ -231,6 +232,9 @@ export async function replaceMatchLineup(
   if (reason !== null && reason.length > 500) throw new DomainError(400, "lineup_reason_too_long");
 
   return withTransaction(pool, async (client) => {
+    // D4: a lineup write to the match owning the active LIVE requires that
+    // session's proof; legacy admin routes carry none, so this fails closed.
+    await assertLiveSportWriteAllowed(client, input.matchId);
     const match = await client.query<{ id: string }>(
       "SELECT id FROM matches WHERE id = $1 FOR UPDATE",
       [input.matchId],

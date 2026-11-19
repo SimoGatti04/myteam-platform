@@ -53,6 +53,7 @@ function buildApp(overrides: Partial<AppOptions> = {}) {
     pool: {} as Pool,
     liveSessionOwnership: new FakePort(),
     verifyAdminToken: verifier,
+    liveAcquireEnabled: true,
     ...overrides,
   });
 }
@@ -200,6 +201,19 @@ test("emergency termination is admin-audited and requires a non-blank reason", a
   const empty = await app.inject({ method: "POST", url: "/api/v1/admin/live/emergency-terminate", headers: admin, payload: { reason: "again" } });
   assert.equal(empty.statusCode, 409);
   assert.deepEqual(empty.json(), { error: "no_active_live" });
+});
+
+test("LIVE acquisition stays disabled by default and fails closed with 503", async (t) => {
+  const port = new FakePort();
+  const app = createApp({ logger: false, pool: {} as Pool, liveSessionOwnership: port, verifyAdminToken: verifier });
+  t.after(() => app.close());
+  const response = await app.inject({ method: "POST", url: "/api/v1/admin/live/acquire", headers: admin, payload: { matchId: MATCH, clientId: "c" } });
+  assert.equal(response.statusCode, 503);
+  assert.deepEqual(response.json(), { error: "live_acquire_disabled" });
+  assert.equal(port.active, null);
+
+  const status = await app.inject({ method: "GET", url: "/api/v1/admin/live", headers: admin });
+  assert.equal(status.statusCode, 200);
 });
 
 test("an insufficient-scope admin is refused by the verifier, not by local flags", async (t) => {
