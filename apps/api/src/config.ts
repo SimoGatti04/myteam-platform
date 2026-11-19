@@ -16,10 +16,13 @@ export interface ServerConfig {
   csiHtmlNetworkEnabled: boolean;
   /**
    * `mobile-api` acquisition transport. Off by default; enabling it only arms
-   * the serial cooldown guard, it never bypasses the per-attempt budget.
+   * the persistent global guard (single in-flight, minimum gap, durable stop).
    */
   csiMobileNetworkEnabled: boolean;
-  /** Prudent, configurable cooldown between network attempts on one binding. */
+  /**
+   * Configurable minimum gap between consecutive acquisitions across every
+   * binding (global and persisted, not per binding).
+   */
   csiMobileCooldownSeconds: number;
   /**
    * D4/W9: LIVE acquisition stays disabled unless explicitly enabled. Legacy
