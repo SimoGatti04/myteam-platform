@@ -62,7 +62,7 @@ test("CSI trusted preview applies atomically, idempotently, and never promotes o
   try {
     const appliedMigrations = await applyMigrations(pool);
     assert.deepEqual(appliedMigrations, expectedMigrations(), "fresh schema applies the complete current migration chain");
-    assert.equal(appliedMigrations.at(-1), "0010-remove-admin-color-palette.sql");
+    assert.ok(appliedMigrations.includes("0010-remove-admin-color-palette.sql"), "the approved palette removal stays in the applied chain");
     const seasonId = randomUUID();
     const competitionId = randomUUID();
     const sourceUrl = "https://live.centrosportivoitaliano.it/26/Calcio-a-5/Lombardia/Bergamo/C203/?j=FIXTUREGROUP";

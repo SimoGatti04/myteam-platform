@@ -125,7 +125,7 @@ test("REAL captures: safe schedules import while unmarked scores remain deferred
   try {
     const applied = await applyMigrations(pool);
     assert.deepEqual(applied, expectedMigrations(), "fresh schema applies the complete current migration chain");
-    assert.equal(applied.at(-1), "0010-remove-admin-color-palette.sql");
+    assert.ok(applied.includes("0010-remove-admin-color-palette.sql"), "the approved palette removal stays in the applied chain");
     const assetColumns = await pool.query<{ table_name: string; column_name: string }>(
       `SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema = current_schema() AND ((table_name='opponents' AND column_name='crest_url') OR (table_name='matches' AND column_name='venue'))`,
