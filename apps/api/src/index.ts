@@ -16,6 +16,9 @@ const verifyAdminToken = oidcConfig ? await createOidcAdminTokenVerifier(oidcCon
 const app = createApp({
   pool,
   csiIngestionEnabled: config.csiIngestionEnabled,
+  csiHtmlNetworkEnabled: config.csiHtmlNetworkEnabled,
+  csiMobileNetworkEnabled: config.csiMobileNetworkEnabled,
+  csiMobileCooldownSeconds: config.csiMobileCooldownSeconds,
   liveAcquireEnabled: config.liveAcquireEnabled,
   trustProxy,
   ...(verifyAdminToken ? { verifyAdminToken } : {}),

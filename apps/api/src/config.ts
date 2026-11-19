@@ -3,7 +3,24 @@ import { isIP } from "node:net";
 export interface ServerConfig {
   host: string;
   port: number;
+  /**
+   * Admin/config plane for the single logical CSI provider: enables the
+   * binding/discovery/preview routes. It is never proof of network permission.
+   */
   csiIngestionEnabled: boolean;
+  /**
+   * `web-html` acquisition transport. Permanently blocked by default: the live
+   * website stays on HOLD until an explicit future authorisation. Off means the
+   * server never constructs or uses the real HTML transport.
+   */
+  csiHtmlNetworkEnabled: boolean;
+  /**
+   * `mobile-api` acquisition transport. Off by default; enabling it only arms
+   * the serial cooldown guard, it never bypasses the per-attempt budget.
+   */
+  csiMobileNetworkEnabled: boolean;
+  /** Prudent, configurable cooldown between network attempts on one binding. */
+  csiMobileCooldownSeconds: number;
   /**
    * D4/W9: LIVE acquisition stays disabled unless explicitly enabled. Legacy
    * sport writes are fenced fail-closed, but the owner-facing flow that can
@@ -17,6 +34,27 @@ export interface OidcAdminConfig {
   audience: string;
   requiredScope: string;
   jwksUrl?: string;
+}
+
+/** Default cooldown between two `mobile-api` attempts on the same binding. */
+export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 600;
+const MAX_CSI_MOBILE_COOLDOWN_SECONDS = 86_400;
+
+/**
+ * Cooldown policy is configurable instead of a hidden fixed rate: an operator
+ * may lower it for a controlled test or raise it to be more conservative.
+ * Absent or empty means the prudent default; anything malformed fails at boot.
+ */
+export function loadCsiMobileCooldown(raw: string | undefined): number {
+  const value = raw?.trim() ?? "";
+  if (value === "") return DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS;
+  const seconds = Number(value);
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > MAX_CSI_MOBILE_COOLDOWN_SECONDS) {
+    throw new Error(
+      `CSI_MOBILE_COOLDOWN_SECONDS must be an integer between 0 and ${MAX_CSI_MOBILE_COOLDOWN_SECONDS}; received: ${value}`,
+    );
+  }
+  return seconds;
 }
 
 /** @deprecated Use OidcAdminConfig. */
@@ -38,6 +76,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     host,
     port,
     csiIngestionEnabled: env.CSI_INGESTION_ENABLED === "true",
+    csiHtmlNetworkEnabled: env.CSI_HTML_NETWORK_ENABLED === "true",
+    csiMobileNetworkEnabled: env.CSI_MOBILE_NETWORK_ENABLED === "true",
+    csiMobileCooldownSeconds: loadCsiMobileCooldown(env.CSI_MOBILE_COOLDOWN_SECONDS),
     liveAcquireEnabled: env.LIVE_ACQUIRE_ENABLED === "true",
   };
 }

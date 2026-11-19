@@ -162,6 +162,7 @@ test("REAL captures: safe schedules import while unmarked scores remain deferred
       logger: false,
       pool,
       csiIngestionEnabled: true,
+      csiHtmlNetworkEnabled: true,
       csiDocumentClient,
       verifyAdminToken: async (header) => {
         if (header !== "Bearer test-admin") throw new DomainError(401, "authentication_required");

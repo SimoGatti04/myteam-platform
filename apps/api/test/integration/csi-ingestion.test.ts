@@ -51,6 +51,7 @@ test("CSI trusted preview applies atomically, idempotently, and never promotes o
     logger: false,
     pool,
     csiIngestionEnabled: true,
+    csiHtmlNetworkEnabled: true,
     csiDocumentClient,
     verifyAdminToken: async (header) => {
       if (header === "Bearer forbidden") throw new DomainError(403, "admin_authorization_required");
