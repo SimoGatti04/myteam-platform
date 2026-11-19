@@ -6,9 +6,12 @@ import {
   LiveMatchEventCommandSchema,
   LiveMatchScoreAckSchema,
   LiveMatchScoreCommandSchema,
+  LiveMatchClockAckSchema,
+  LiveMatchClockCommandSchema,
   LiveMatchStateSchema,
   type LiveMatchEventCommand,
   type LiveMatchScoreCommand,
+  type LiveMatchClockCommand,
 } from "@myteam/contracts";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
@@ -38,6 +41,7 @@ const errorResponses = {
 const commandKeys = new Set(["commandId", "matchId", "kind", "payload"]);
 const payloadKeys = new Set(["kind", "side", "period", "minute", "playerId", "assistPlayerId"]);
 const scoreCommandKeys = new Set(["commandId", "matchId", "teamScore", "opponentScore"]);
+const clockCommandKeys = new Set(["commandId", "matchId", "expectedPreviousCommandId", "period", "elapsedSeconds", "running"]);
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 
@@ -110,6 +114,31 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
     },
   );
 
+  app.post<{ Body: LiveMatchClockCommand }>(
+    "/api/v1/admin/live/commands/match-clock",
+    {
+      preValidation: async (request) => rejectUnknownClockCommandKeys(request.body),
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveMatchClockCommandSchema,
+        response: { 200: LiveMatchClockAckSchema, 201: LiveMatchClockAckSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const proof = readLiveWriteProof(request.headers, actor.subject, request.body.matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+
+      const outcome = await service.applyLiveMatchClockCommand(
+        request.body.matchId,
+        request.body,
+        actor,
+        proof,
+      );
+      return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
+    },
+  );
+
   app.post<{ Body: LiveMatchScoreCommand }>(
     "/api/v1/admin/live/commands/match-score",
     {
@@ -145,6 +174,14 @@ function rejectUnknownCommandKeys(body: unknown): void {
   const payload = (body as { payload?: unknown }).payload;
   if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return;
   if (Object.keys(payload).some((key) => !payloadKeys.has(key))) {
+    throw new DomainError(400, "request_validation_failed");
+  }
+}
+
+/** Strict pre-Ajv guard for the flat clock checkpoint body. */
+function rejectUnknownClockCommandKeys(body: unknown): void {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+  if (Object.keys(body).some((key) => !clockCommandKeys.has(key))) {
     throw new DomainError(400, "request_validation_failed");
   }
 }

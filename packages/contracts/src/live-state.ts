@@ -40,6 +40,40 @@ export const LiveMatchScoreCommandSchema = Type.Object({
   opponentScore: Score,
 }, { additionalProperties: false });
 
+export const LiveMatchClockCommandSchema = Type.Object({
+  commandId: Uuid,
+  matchId: Uuid,
+  /** Compare-and-set head prevents stale offline checkpoints overwriting newer state. */
+  expectedPreviousCommandId: Type.Union([Uuid, Type.Null()]),
+  period: MatchPeriodSchema,
+  elapsedSeconds: Type.Integer({ minimum: 0, maximum: 86400 }),
+  /** This increment persists paused checkpoints only; a running clock is not yet supported. */
+  running: Type.Literal(false),
+}, { additionalProperties: false });
+
+export const LiveMatchClockAckSchema = Type.Object({
+  receiptId: Uuid,
+  commandId: Uuid,
+  sessionId: Uuid,
+  matchId: Uuid,
+  clientId: Type.String(),
+  kind: Type.Literal("match.clock"),
+  status: Type.Literal("applied"),
+  recordedAt: DateTime,
+  period: MatchPeriodSchema,
+  elapsedSeconds: Type.Integer({ minimum: 0, maximum: 86400 }),
+  running: Type.Literal(false),
+}, { additionalProperties: false });
+
+export const LiveMatchClockSchema = Type.Object({
+  sessionId: Uuid,
+  commandId: Uuid,
+  period: MatchPeriodSchema,
+  elapsedSeconds: Type.Integer({ minimum: 0, maximum: 86400 }),
+  running: Type.Literal(false),
+  recordedAt: DateTime,
+}, { additionalProperties: false });
+
 export const LiveMatchScoreAckSchema = Type.Object({
   receiptId: Uuid,
   commandId: Uuid,
@@ -83,13 +117,16 @@ export const LiveMatchStateSchema = Type.Object({
   match: Type.Union([MatchSchema, Type.Null()]),
   recordedResult: Type.Union([MatchResultSchema, Type.Null()]),
   score: Type.Union([LiveMatchScoreSchema, Type.Null()]),
+  clock: Type.Union([LiveMatchClockSchema, Type.Null()]),
   events: Type.Array(LiveMatchStateEventSchema),
-  clock: Type.Null(),
 }, { additionalProperties: false });
 
 export type LiveMatchStateSession = Static<typeof LiveMatchStateSessionSchema>;
 export type LiveMatchStateEvent = Static<typeof LiveMatchStateEventSchema>;
 export type LiveMatchState = Static<typeof LiveMatchStateSchema>;
 export type LiveMatchScore = Static<typeof LiveMatchScoreSchema>;
+export type LiveMatchClock = Static<typeof LiveMatchClockSchema>;
+export type LiveMatchClockCommand = Static<typeof LiveMatchClockCommandSchema>;
+export type LiveMatchClockAck = Static<typeof LiveMatchClockAckSchema>;
 export type LiveMatchScoreCommand = Static<typeof LiveMatchScoreCommandSchema>;
 export type LiveMatchScoreAck = Static<typeof LiveMatchScoreAckSchema>;

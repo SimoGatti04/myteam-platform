@@ -16,6 +16,9 @@ const CREATED_AT = new Date("2026-11-19T12:34:56.789Z");
 const SCORE_COMMAND = "88888888-8888-4888-8888-888888888888";
 const SCORE_RECEIPT = "99999999-9999-4999-8999-999999999999";
 const SCORE_APPLIED_AT = new Date("2026-11-19T12:40:00.000Z");
+const CLOCK_COMMAND = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const CLOCK_RECEIPT = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const CLOCK_RECORDED_AT = new Date("2026-11-19T12:45:00.000Z");
 
 interface StoredEvent {
   id: string;
@@ -40,6 +43,26 @@ interface StoredScore {
   updated_at: Date;
   source_kind: string;
   live_command_id: string | null;
+}
+
+interface StoredClock {
+  match_id?: string;
+  client_id?: string;
+  owner_subject?: string;
+  session_id: string;
+  command_id: string;
+  period: number;
+  elapsed_seconds: number;
+  running: boolean;
+  recorded_at: Date;
+}
+
+interface StoredClockCommand extends StoredClock {
+  receipt_id: string;
+  match_id: string;
+  client_id: string;
+  owner_subject: string;
+  expected_previous_command_id: string | null;
 }
 
 interface StoredScoreCommand {
@@ -80,6 +103,8 @@ class ScriptedClient {
   };
   scores = new Map<string, StoredScore>();
   scoreCommands = new Map<string, StoredScoreCommand>();
+  clockState = new Map<string, StoredClock>();
+  clockCommands = new Map<string, StoredClockCommand>();
   /** Simulates a concurrent winning insert: hide the row, fail INSERT once, then reveal it. */
   race: { hideExisting: boolean; failInsert: boolean } | null = null;
 
@@ -111,6 +136,49 @@ class ScriptedClient {
         published_at: null,
       };
       return rows([match] as unknown as T[]);
+    }
+    if (normalized.includes("FROM live_match_clock_state WHERE match_id = $1")) {
+      const state = this.clockState.get(String(params[0]));
+      return rows(state ? [state] as unknown as T[] : []);
+    }
+    if (normalized.includes("FROM live_match_clock_commands WHERE command_id = $1")) {
+      const command = this.clockCommands.get(String(params[0]));
+      return rows(command ? [command] as unknown as T[] : []);
+    }
+    if (normalized.startsWith("INSERT INTO live_match_clock_commands")) {
+      const command: StoredClockCommand = {
+        command_id: String(params[0]),
+        receipt_id: String(params[1]),
+        match_id: String(params[2]),
+        session_id: String(params[3]),
+        client_id: String(params[4]),
+        owner_subject: String(params[5]),
+        expected_previous_command_id: params[6] === null ? null : String(params[6]),
+        period: Number(params[7]),
+        elapsed_seconds: Number(params[8]),
+        running: false,
+        recorded_at: CLOCK_RECORDED_AT,
+      };
+      if (this.clockCommands.has(command.command_id)) {
+        throw Object.assign(new Error("duplicate key value violates unique constraint"), { code: "23505" });
+      }
+      this.clockCommands.set(command.command_id, command);
+      return rows([command] as unknown as T[]);
+    }
+    if (normalized.startsWith("INSERT INTO live_match_clock_state")) {
+      const state: StoredClock = {
+        match_id: String(params[0]),
+        session_id: String(params[1]),
+        client_id: String(params[2]),
+        owner_subject: String(params[3]),
+        command_id: String(params[4]),
+        period: Number(params[5]),
+        elapsed_seconds: Number(params[6]),
+        running: false,
+        recorded_at: params[7] as Date,
+      } as StoredClock;
+      this.clockState.set(String(params[0]), state);
+      return rows<T>([]);
     }
     if (normalized.includes("SELECT team_score, opponent_score, updated_at, source_kind, live_command_id")) {
       const score = this.scores.get(String(params[0]));
@@ -658,4 +726,124 @@ test("a concurrent score-command loser replays the committed receipt", async (t)
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(response.json<{ receiptId: string }>().receiptId, SCORE_RECEIPT);
   assert.equal(response.json<{ receivedAt: string }>().receivedAt, SCORE_APPLIED_AT.toISOString());
+});
+
+function clockPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    commandId: CLOCK_COMMAND,
+    matchId: MATCH,
+    expectedPreviousCommandId: null,
+    period: 1,
+    elapsedSeconds: 742,
+    running: false,
+    ...overrides,
+  };
+}
+
+test("an owner clock checkpoint is paused, idempotent and visible after reload", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock",
+    headers: { ...validHeaders, "x-admin-subject": "forged" },
+    payload: clockPayload(),
+  });
+  assert.equal(response.statusCode, 201, response.body);
+  const ack = response.json<Record<string, unknown>>();
+  assert.deepEqual(Object.keys(ack).sort(), [
+    "clientId", "commandId", "elapsedSeconds", "kind", "matchId", "period",
+    "receiptId", "recordedAt", "running", "sessionId", "status",
+  ]);
+  assert.equal(ack.commandId, CLOCK_COMMAND);
+  assert.equal(ack.sessionId, SESSION);
+  assert.equal(ack.matchId, MATCH);
+  assert.equal(ack.clientId, CLIENT_ID);
+  assert.equal(ack.kind, "match.clock");
+  assert.equal(ack.status, "applied");
+  assert.equal(ack.period, 1);
+  assert.equal(ack.elapsedSeconds, 742);
+  assert.equal(ack.running, false);
+  assert.equal(ack.recordedAt, CLOCK_RECORDED_AT.toISOString());
+  assert.equal(response.body.includes(RAW_PROOF), false);
+  assert.equal(response.body.includes(HASH), false);
+  assert.equal(client.clockCommands.get(CLOCK_COMMAND)?.owner_subject, "admin-a");
+  assert.deepEqual(client.audits, [{ entityId: MATCH, actor: "admin-a" }]);
+
+  const state = await app.inject({
+    method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer admin-a" },
+  });
+  assert.equal(state.statusCode, 200, state.body);
+  assert.deepEqual(state.json<{ clock: Record<string, unknown> }>().clock, {
+    sessionId: SESSION,
+    commandId: CLOCK_COMMAND,
+    period: 1,
+    elapsedSeconds: 742,
+    running: false,
+    recordedAt: CLOCK_RECORDED_AT.toISOString(),
+  });
+});
+
+test("clock command retry is stable; stale head and conflicting command payload do not overwrite it", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const first = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock", headers: validHeaders, payload: clockPayload(),
+  });
+  assert.equal(first.statusCode, 201, first.body);
+  const retry = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock", headers: validHeaders, payload: clockPayload(),
+  });
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json(), first.json());
+
+  const conflict = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock", headers: validHeaders,
+    payload: clockPayload({ elapsedSeconds: 900 }),
+  });
+  assert.equal(conflict.statusCode, 409);
+  assert.deepEqual(conflict.json(), { error: "idempotency_key_conflict" });
+
+  const staleHead = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock", headers: validHeaders,
+    payload: clockPayload({ commandId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc", elapsedSeconds: 700 }),
+  });
+  assert.equal(staleHead.statusCode, 409);
+  assert.deepEqual(staleHead.json(), { error: "live_clock_checkpoint_stale" });
+  assert.equal(client.clockState.get(MATCH)?.elapsed_seconds, 742);
+  assert.equal(client.clockCommands.size, 1);
+  assert.equal(client.audits.length, 1);
+});
+
+test("clock checkpoints reject unsupported running state, foreign proof and closed ownership", async (t) => {
+  const client = new ScriptedClient();
+  const app = buildApp(client);
+  t.after(() => app.close());
+
+  const running = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock", headers: validHeaders,
+    payload: clockPayload({ running: true }),
+  });
+  assert.equal(running.statusCode, 400);
+
+  const foreignAdmin = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock",
+    headers: { ...validHeaders, authorization: "Bearer admin-b" }, payload: clockPayload(),
+  });
+  assert.equal(foreignAdmin.statusCode, 409);
+  const wrongClient = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock",
+    headers: { ...validHeaders, "x-live-client-id": "other-device" }, payload: clockPayload(),
+  });
+  assert.equal(wrongClient.statusCode, 409);
+  const wrongProof = await app.inject({
+    method: "POST", url: "/api/v1/admin/live/commands/match-clock",
+    headers: { ...validHeaders, "x-live-possession-proof": "C".repeat(43) }, payload: clockPayload(),
+  });
+  assert.equal(wrongProof.statusCode, 409);
+  assert.equal(client.clockCommands.size, 0);
+  assert.equal(client.audits.length, 0);
 });

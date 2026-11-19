@@ -13,6 +13,9 @@ import type {
   LiveMatchScore,
   LiveMatchScoreAck,
   LiveMatchScoreCommand,
+  LiveMatchClock,
+  LiveMatchClockAck,
+  LiveMatchClockCommand,
   MatchEventKind,
   MatchEventSide,
   MatchResultDto,
@@ -149,6 +152,29 @@ interface LiveScoreRow extends QueryResultRow {
   updated_at: Date | string;
   source_kind: string;
   live_command_id: string | null;
+}
+
+interface LiveClockRow extends QueryResultRow {
+  session_id: string;
+  command_id: string;
+  period: number;
+  elapsed_seconds: number;
+  running: boolean;
+  recorded_at: Date | string;
+}
+
+interface LiveClockCommandRow extends QueryResultRow {
+  command_id: string;
+  receipt_id: string;
+  match_id: string;
+  session_id: string;
+  client_id: string;
+  owner_subject: string;
+  expected_previous_command_id: string | null;
+  period: number;
+  elapsed_seconds: number;
+  running: boolean;
+  recorded_at: Date | string;
 }
 
 interface LiveScoreCommandRow extends QueryResultRow {
@@ -408,6 +434,51 @@ function liveMatchScore(row: LiveScoreRow, matchStatus: MatchStatus): LiveMatchS
     isFinal: matchStatus === "completed",
     provenance,
     commandId: row.live_command_id,
+  };
+}
+
+function liveMatchClock(row: LiveClockRow): LiveMatchClock {
+  return {
+    sessionId: row.session_id,
+    commandId: row.command_id,
+    period: row.period as 1 | 2,
+    elapsedSeconds: row.elapsed_seconds,
+    running: false,
+    recordedAt: toDateTime(row.recorded_at)!,
+  };
+}
+
+function sameClockCommand(
+  row: LiveClockCommandRow,
+  matchId: string,
+  input: LiveMatchClockCommand,
+  actor: AdminActor,
+  proof: LiveSessionOwnership,
+): boolean {
+  return row.match_id === matchId
+    && row.command_id === input.commandId
+    && row.expected_previous_command_id === input.expectedPreviousCommandId
+    && row.period === input.period
+    && row.elapsed_seconds === input.elapsedSeconds
+    && row.running === input.running
+    && row.owner_subject === actor.subject
+    && row.session_id === proof.sessionId
+    && row.client_id === proof.clientId;
+}
+
+function liveClockAck(row: LiveClockCommandRow): LiveMatchClockAck {
+  return {
+    receiptId: row.receipt_id,
+    commandId: row.command_id,
+    sessionId: row.session_id,
+    matchId: row.match_id,
+    clientId: row.client_id,
+    kind: "match.clock",
+    status: "applied",
+    recordedAt: toDateTime(row.recorded_at)!,
+    period: row.period as 1 | 2,
+    elapsedSeconds: row.elapsed_seconds,
+    running: false,
   };
 }
 
@@ -1119,6 +1190,114 @@ export class PlatformService {
    * Goal auto-increment is intentionally not implemented: the approved decision
    * allows an explicit administrative score set independent of goal events.
    */
+  /**
+   * Persist an owner-submitted paused clock checkpoint. `elapsedSeconds` comes
+   * from the client monotonic clock while connected/offline; the server stores
+   * it exactly and timestamps receipt. This endpoint never starts, resumes or
+   * extrapolates a running clock from wall time.
+   */
+  async applyLiveMatchClockCommand(
+    matchId: string,
+    input: LiveMatchClockCommand,
+    actor: AdminActor,
+    liveProof: LiveSessionOwnership,
+  ): Promise<{ ack: LiveMatchClockAck; created: boolean }> {
+    try {
+      return await inTransaction(this.pool, async (client) => {
+        await assertLiveSportWriteAllowed(client, matchId, liveProof);
+        const match = (await client.query<MatchRow>(
+          `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
+           FROM matches WHERE id = $1 FOR UPDATE`,
+          [matchId],
+        )).rows[0];
+        if (!match) throw new DomainError(404, "match_not_found");
+        if (match.status === "cancelled") {
+          throw new DomainError(409, "cancelled_match_clock_not_allowed");
+        }
+
+        const existing = (await client.query<LiveClockCommandRow>(
+          `SELECT command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                  expected_previous_command_id, period, elapsed_seconds, running, recorded_at
+           FROM live_match_clock_commands WHERE command_id = $1`,
+          [input.commandId],
+        )).rows[0];
+        if (existing) {
+          if (!sameClockCommand(existing, matchId, input, actor, liveProof)) {
+            throw new DomainError(409, "idempotency_key_conflict");
+          }
+          return { ack: liveClockAck(existing), created: false };
+        }
+
+        const current = (await client.query<LiveClockRow>(
+          `SELECT session_id, command_id, period, elapsed_seconds, running, recorded_at
+           FROM live_match_clock_state WHERE match_id = $1 FOR UPDATE`,
+          [matchId],
+        )).rows[0];
+        const currentCommandId = current?.command_id ?? null;
+        if (currentCommandId !== input.expectedPreviousCommandId) {
+          throw new DomainError(409, "live_clock_checkpoint_stale");
+        }
+
+        const inserted = (await client.query<LiveClockCommandRow>(
+          `INSERT INTO live_match_clock_commands
+             (command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+              expected_previous_command_id, period, elapsed_seconds, running)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false)
+           RETURNING command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                     expected_previous_command_id, period, elapsed_seconds, running, recorded_at`,
+          [input.commandId, randomUUID(), matchId, liveProof.sessionId, liveProof.clientId,
+            actor.subject, input.expectedPreviousCommandId, input.period, input.elapsedSeconds],
+        )).rows[0]!;
+
+        await client.query(
+          `INSERT INTO live_match_clock_state
+             (match_id, session_id, client_id, owner_subject, command_id, period, elapsed_seconds, running, recorded_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, false, $8)
+           ON CONFLICT (match_id) DO UPDATE
+             SET session_id = EXCLUDED.session_id,
+                 client_id = EXCLUDED.client_id,
+                 owner_subject = EXCLUDED.owner_subject,
+                 command_id = EXCLUDED.command_id,
+                 period = EXCLUDED.period,
+                 elapsed_seconds = EXCLUDED.elapsed_seconds,
+                 running = false,
+                 recorded_at = EXCLUDED.recorded_at`,
+          [matchId, liveProof.sessionId, liveProof.clientId, actor.subject, input.commandId,
+            input.period, input.elapsedSeconds, inserted.recorded_at],
+        );
+
+        const changes = {
+          period: { before: current?.period ?? null, after: inserted.period },
+          elapsedSeconds: { before: current?.elapsed_seconds ?? null, after: inserted.elapsed_seconds },
+          running: { before: current?.running ?? null, after: false },
+        };
+        await appendAudit(
+          client,
+          actor,
+          "match_clock",
+          matchId,
+          current ? "update" : "create",
+          changes,
+          `live_clock_checkpoint:${input.commandId}`,
+        );
+        return { ack: liveClockAck(inserted), created: true };
+      });
+    } catch (error) {
+      if (!isPostgresErrorCode(error, "23505")) throw error;
+      const existing = (await this.pool.query<LiveClockCommandRow>(
+        `SELECT command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+                expected_previous_command_id, period, elapsed_seconds, running, recorded_at
+         FROM live_match_clock_commands WHERE command_id = $1`,
+        [input.commandId],
+      )).rows[0];
+      if (!existing) throw error;
+      if (!sameClockCommand(existing, matchId, input, actor, liveProof)) {
+        throw new DomainError(409, "idempotency_key_conflict");
+      }
+      return { ack: liveClockAck(existing), created: false };
+    }
+  }
+
   async applyLiveMatchScoreCommand(
     matchId: string,
     input: LiveMatchScoreCommand,
@@ -1248,6 +1427,11 @@ export class PlatformService {
          FROM match_results WHERE match_id = $1`,
         [match.id],
       )).rows[0];
+      const clockRow = (await client.query<LiveClockRow>(
+        `SELECT session_id, command_id, period, elapsed_seconds, running, recorded_at
+         FROM live_match_clock_state WHERE match_id = $1`,
+        [match.id],
+      )).rows[0];
       const eventRows = (await client.query<MatchEventRow>(
         `SELECT ${MATCH_EVENT_COLUMNS}
          ${MATCH_EVENT_JOINS}
@@ -1286,7 +1470,7 @@ export class PlatformService {
         })),
         // No persisted server clock exists in the current schema. Never infer
         // elapsed match time from client clocks or the session start timestamp.
-        clock: null,
+        clock: clockRow ? liveMatchClock(clockRow) : null,
       };
     });
   }

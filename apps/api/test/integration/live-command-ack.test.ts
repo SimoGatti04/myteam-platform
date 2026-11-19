@@ -110,6 +110,13 @@ test("the authenticated LIVE command route acks an applied event only after the 
         headers: { authorization: "Bearer integration-admin-a", ...headers },
         payload,
       });
+    const postClock = (payload: Record<string, unknown>, headers: Record<string, string> = {}) =>
+      app!.inject({
+        method: "POST",
+        url: "/api/v1/admin/live/commands/match-clock",
+        headers: { authorization: "Bearer integration-admin-a", ...headers },
+        payload,
+      });
 
     // The acquisition gate stays closed: this slice must not create new LIVE sessions.
     const acquire = await app.inject({
@@ -305,6 +312,97 @@ test("the authenticated LIVE command route acks an applied event only after the 
     assert.equal(foreignScore.statusCode, 409, foreignScore.body);
     assert.equal((await scoreRows()).length, 1);
 
+    // Only paused monotonic-clock checkpoints are persisted: no ticking or
+    // wall-clock extrapolation. The receipt and snapshot must survive retries,
+    // process reloads, and session termination without resetting elapsed time.
+    const clockCommandId = randomUUID();
+    const clockPayload = {
+      commandId: clockCommandId,
+      matchId: liveMatchId,
+      expectedPreviousCommandId: null,
+      period: 2,
+      elapsedSeconds: 1437,
+      running: false,
+    };
+    const clockApplied = await postClock(clockPayload, proofHeaders);
+    assert.equal(clockApplied.statusCode, 201, clockApplied.body);
+    const clockAck = clockApplied.json<Record<string, unknown>>();
+    assert.equal(clockAck.commandId, clockCommandId);
+    assert.equal(clockAck.sessionId, session.sessionId);
+    assert.equal(clockAck.matchId, liveMatchId);
+    assert.equal(clockAck.clientId, session.clientId);
+    assert.equal(clockAck.kind, "match.clock");
+    assert.equal(clockAck.status, "applied");
+    assert.equal(clockAck.period, 2);
+    assert.equal(clockAck.elapsedSeconds, 1437);
+    assert.equal(clockAck.running, false);
+    assert.equal(clockApplied.body.includes(rawProof), false);
+    assert.equal(clockApplied.body.includes(session.possessionProofHash), false);
+    const persistedClock = await pool.query<{
+      command_id: string; receipt_id: string; match_id: string; session_id: string;
+      client_id: string; owner_subject: string; period: number; elapsed_seconds: number;
+      running: boolean; recorded_at: Date;
+    }>(
+      `SELECT command_id, receipt_id, match_id, session_id, client_id, owner_subject,
+              period, elapsed_seconds, running, recorded_at
+       FROM live_match_clock_commands WHERE command_id = $1`,
+      [clockCommandId],
+    );
+    assert.equal(persistedClock.rowCount, 1);
+    assert.equal(persistedClock.rows[0]?.receipt_id, clockAck.receiptId);
+    assert.equal(persistedClock.rows[0]?.owner_subject, "verified-admin-a");
+    assert.equal(persistedClock.rows[0]?.recorded_at.toISOString(), clockAck.recordedAt);
+    const clockStateRows = () => pool!.query<{
+      session_id: string; command_id: string; period: number; elapsed_seconds: number;
+      running: boolean; recorded_at: Date;
+    }>(
+      `SELECT session_id, command_id, period, elapsed_seconds, running, recorded_at
+       FROM live_match_clock_state WHERE match_id = $1`,
+      [liveMatchId],
+    );
+    const clockAuditRows = async () => (await pool!.query<{
+      entity_id: string; actor_subject: string; operation: string;
+    }>(
+      "SELECT entity_id, actor_subject, operation FROM audit_events WHERE entity_type = 'match_clock' ORDER BY recorded_at, id",
+    )).rows;
+    const clockRetry = await postClock(clockPayload, proofHeaders);
+    assert.equal(clockRetry.statusCode, 200, clockRetry.body);
+    assert.deepEqual(clockRetry.json(), clockAck);
+    const clockConflict = await postClock({ ...clockPayload, elapsedSeconds: 1500 }, proofHeaders);
+    assert.equal(clockConflict.statusCode, 409, clockConflict.body);
+    assert.deepEqual(clockConflict.json(), { error: "idempotency_key_conflict" });
+    const staleClockHead = await postClock({
+      ...clockPayload, commandId: randomUUID(), elapsedSeconds: 1200,
+    }, proofHeaders);
+    assert.equal(staleClockHead.statusCode, 409, staleClockHead.body);
+    assert.deepEqual(staleClockHead.json(), { error: "live_clock_checkpoint_stale" });
+    const foreignClockOwner = await postClock(
+      { ...clockPayload, commandId: randomUUID(), expectedPreviousCommandId: clockCommandId },
+      { ...proofHeaders, authorization: "Bearer integration-admin-b" },
+    );
+    assert.equal(foreignClockOwner.statusCode, 409, foreignClockOwner.body);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM live_match_clock_commands")).rows[0]?.n, 1);
+    assert.equal((await clockStateRows()).rows.length, 1);
+    assert.deepEqual(await clockAuditRows(), [
+      { entity_id: liveMatchId, actor_subject: "verified-admin-a", operation: "create" },
+    ]);
+    const clockSnapshot = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
+    });
+    assert.equal(clockSnapshot.statusCode, 200, clockSnapshot.body);
+    const clockState = clockSnapshot.json<{
+      clock: { sessionId: string; commandId: string; period: number; elapsedSeconds: number;
+        running: boolean; recordedAt: string } | null;
+    }>().clock;
+    assert.deepEqual(clockState, {
+      sessionId: session.sessionId,
+      commandId: clockCommandId,
+      period: 2,
+      elapsedSeconds: 1437,
+      running: false,
+      recordedAt: clockAck.recordedAt,
+    });
+
     // Emergency termination revokes the proof; the generic legacy route becomes usable again.
     const terminated = await app.inject({
       method: "POST", url: "/api/v1/admin/live/emergency-terminate",
@@ -315,11 +413,26 @@ test("the authenticated LIVE command route acks an applied event only after the 
     const stateAfterStop = await app.inject({
       method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
     });
-    const stoppedSnapshot = stateAfterStop.json<{ session: { sessionId: string; state: string; endedAt: string | null }; events: unknown[] }>();
+    const stoppedSnapshot = stateAfterStop.json<{
+      session: { sessionId: string; state: string; endedAt: string | null };
+      events: unknown[];
+      clock: { sessionId: string; commandId: string; period: number; elapsedSeconds: number;
+        running: boolean; recordedAt: string } | null;
+    }>();
     assert.equal(stoppedSnapshot.session.sessionId, session.sessionId);
     assert.equal(stoppedSnapshot.session.state, "terminated");
     assert.ok(stoppedSnapshot.session.endedAt);
     assert.equal(stoppedSnapshot.events.length, 2);
+    assert.deepEqual(stoppedSnapshot.clock, {
+      sessionId: session.sessionId,
+      commandId: clockCommandId,
+      period: 2,
+      elapsedSeconds: 1437,
+      running: false,
+      recordedAt: clockAck.recordedAt,
+    });
+    assert.equal((await clockStateRows()).rows[0]?.elapsed_seconds, 1437);
+    assert.equal((await clockStateRows()).rows[0]?.running, false);
     const stale = await postCommand(eventCommand(randomUUID()), proofHeaders);
     assert.equal(stale.statusCode, 409, stale.body);
     assert.equal((await eventRows()).length, 2);
