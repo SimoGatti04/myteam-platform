@@ -3,7 +3,10 @@ import type { Pool } from "pg";
 import type { DocumentClient } from "@myteam/integrations";
 import { registerHttpErrorHandlers } from "./http/error-handlers.js";
 import { registerStatusRoutes } from "./http/status-routes.js";
+import type { LiveSessionOwnershipPort } from "./application/live-session-ownership-service.js";
+import { PostgresLiveSessionOwnershipPort } from "./persistence/live-session-ownership-postgres.js";
 import type { AdminTokenVerifier } from "./platform/auth.js";
+import { registerLiveSessionRoutes } from "./platform/live-session-routes.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
 import { registerCsiIngestionRoutes } from "./platform/csi-ingestion.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
@@ -18,6 +21,11 @@ export interface AppOptions {
   /** Server-side acquisition dependency; never supplied by an HTTP request. */
   csiDocumentClient?: DocumentClient;
   verifyAdminToken?: AdminTokenVerifier;
+  /**
+   * Server-side LIVE ownership persistence; defaults to the PostgreSQL adapter
+   * over `pool`. Never supplied by an HTTP request.
+   */
+  liveSessionOwnership?: LiveSessionOwnershipPort;
   /**
    * Trusted reverse-proxy hops. Left undefined nothing is trusted, which is the
    * safe default: `X-Forwarded-For`/`X-Forwarded-Proto` are ignored and
@@ -37,6 +45,10 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
   registerStatusRoutes(app, options.pool, options.readinessTimeoutMs);
 
   if (options.pool) {
+    registerLiveSessionRoutes(app, {
+      ownership: options.liveSessionOwnership ?? new PostgresLiveSessionOwnershipPort(options.pool),
+      ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
+    });
     registerPlatformRoutes(app, options.pool, options.verifyAdminToken);
     registerLineupsRoutes(app, options.pool, options.verifyAdminToken);
     registerPublicStatsRoutes(app, options.pool);

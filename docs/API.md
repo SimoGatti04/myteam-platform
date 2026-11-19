@@ -145,3 +145,30 @@ Manual standings are stored as immutable revisions scoped by `(seasonId, competi
 - `GET /public/v1/standings/positions?seasonId=…&competitionId=…&scope=stats` — only our row.
 
 All public results are bound to explicit season and competition IDs. Public responses omit revisions' actor, audit and unpublished-management state. Missing or ambiguous standings return 404 rather than synthesized values.
+
+## LIVE ownership — prima slice HTTP (19/11/2026)
+
+Stato: **implementata solo la gestione del ciclo di vita del LIVE**, non il gate delle scritture sportive. Persistenza su `live_sessions` (migrazione `0011`), adapter PostgreSQL con lock transazionale globale e indice univoco parziale; l'acquisizione rilegge in transazione lo stato reale della partita (`matches.status`) e non accetta alcun flag di stato dal client. Tutte le rotte richiedono `Authorization: Bearer <access_token>` verificato dal backend; senza verifier configurato rispondono `503 admin_auth_not_configured`.
+
+| Metodo e percorso | Operazione |
+| --- | --- |
+| `GET /api/v1/admin/live` | Stato del LIVE attivo: `{ session: { sessionId, matchId, clientId, startedAt } \| null }` |
+| `POST /api/v1/admin/live/acquire` | Body `{ matchId, clientId }`; `201` con `{ sessionId, matchId, clientId, startedAt, possessionProof }` |
+| `POST /api/v1/admin/live/close` | Body `{ matchId, sessionId, clientId, possessionProof }`; chiusura proprietaria |
+| `POST /api/v1/admin/live/emergency-terminate` | Body `{ reason }`; terminazione forzata da admin D2 con motivo obbligatorio |
+
+Vincoli implementati:
+
+- Il server genera `sessionId` e la prova di possesso (`possessionProof`) al primo acquisto; al client è restituita **una sola volta** nella risposta `201`. Il database conserva solo lo SHA-256 lowercase; stato, chiusura, audit ed errori non contengono né la prova grezza né il suo hash.
+- `ownerSubject` e l'attore audit derivano esclusivamente dal token verificato; sono rifiutati con `400 request_validation_failed` campi aggiuntivi nel body (es. `ownerSubject`, `authorizedAdmin`, `possessionProofHash`).
+- Un solo LIVE globale: secondo acquisto → `409 live_already_active`; partita inesistente → `404 match_not_found`; partita sportivamente conclusa → `409 match_sportingly_concluded`.
+- La chiusura proprietaria richiede sessione, partita, client, admin e prova tutti corrispondenti: altrimenti `403 session_owner_mismatch`. Nessun LIVE attivo o stato già cambiato → `409 no_active_live` / `409 live_session_changed`.
+- La terminazione d'emergenza richiede un motivo non vuoto (`400 emergency_reason_required`), registra `endedBy` e il motivo in `live_sessions` e in `audit_events` nella stessa transazione della chiusura. Nessun dato sportivo (risultato, eventi, distinta, storico) viene modificato o cancellato.
+- Timestamp di inizio/fine generati dal server.
+
+Non implementato in questa slice (gap espliciti, nessuna dichiarazione di conformità D4/W9 completa):
+
+- Il gate atomico admin+ownership sulle **mutazioni sportive**: le rotte partita esistenti non verificano ancora il LIVE e non sono LIVE-safe; il controllo deve avvenire nella stessa transazione della scrittura protetta.
+- Ripristino della stessa sessione dopo riapertura, trasferimento volontario, ack offline iOS, lease/scadenze automatiche e code di riconciliazione.
+- Nessuna esposizione pubblica del LIVE e nessun aggiornamento live delle viste pubbliche.
+- Test PostgreSQL 16 di concorrenza e rollback presenti come test d'integrazione ma **non eseguiti** (il sandbox dell'agente non può aprire socket loopback): la suite reale resta un gate aperto.
