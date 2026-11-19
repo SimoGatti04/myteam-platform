@@ -12,12 +12,15 @@ export interface ServerConfig {
   liveAcquireEnabled: boolean;
 }
 
-export interface LogtoAdminConfig {
+export interface OidcAdminConfig {
   issuer: string;
   audience: string;
   requiredScope: string;
   jwksUrl?: string;
 }
+
+/** @deprecated Use OidcAdminConfig. */
+export type LogtoAdminConfig = OidcAdminConfig;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const rawPort = env.PORT ?? "3000";
@@ -95,12 +98,19 @@ function parseTrustedProxyEntry(entry: string): string {
   return entry;
 }
 
-export function loadLogtoAdminConfig(env: NodeJS.ProcessEnv = process.env): LogtoAdminConfig | undefined {
-  const issuer = env.LOGTO_ISSUER?.trim() ?? "";
-  const audience = env.LOGTO_AUDIENCE?.trim() ?? "";
-  const jwksUrl = env.LOGTO_JWKS_URL?.trim() ?? "";
+/**
+ * Loads the generic OIDC admin verifier configuration. Legacy `LOGTO_*`
+ * environment names remain accepted so existing deployments can migrate
+ * without a flag day; generic `OIDC_*` names are preferred. When both spellings
+ * are present they must agree, otherwise boot fails closed instead of choosing
+ * one provider silently.
+ */
+export function loadOidcAdminConfig(env: NodeJS.ProcessEnv = process.env): OidcAdminConfig | undefined {
+  const issuer = readAliasedEnv(env, "OIDC_ISSUER", "LOGTO_ISSUER");
+  const audience = readAliasedEnv(env, "OIDC_AUDIENCE", "LOGTO_AUDIENCE");
+  const jwksUrl = readAliasedEnv(env, "OIDC_JWKS_URL", "LOGTO_JWKS_URL");
   if (!issuer && !audience && !jwksUrl) return undefined;
-  if (!issuer || !audience) throw new Error("LOGTO_ISSUER and LOGTO_AUDIENCE must be configured together");
+  if (!issuer || !audience) throw new Error("OIDC_ISSUER and OIDC_AUDIENCE must be configured together");
 
   const issuerUrl = new URL(issuer);
   const jwksUri = jwksUrl ? new URL(jwksUrl) : undefined;
@@ -108,13 +118,26 @@ export function loadLogtoAdminConfig(env: NodeJS.ProcessEnv = process.env): Logt
     issuerUrl.protocol !== "https:" || issuerUrl.username || issuerUrl.password || issuerUrl.search || issuerUrl.hash ||
     (jwksUri && (jwksUri.protocol !== "https:" || jwksUri.username || jwksUri.password || jwksUri.search || jwksUri.hash))
   ) {
-    throw new Error("Logto issuer and JWKS URL must be clean HTTPS URLs");
+    throw new Error("OIDC issuer and JWKS URL must be clean HTTPS URLs");
   }
 
+  const configuredScope = readAliasedEnv(env, "OIDC_ADMIN_SCOPE", "LOGTO_ADMIN_SCOPE");
   return {
     issuer: issuerUrl.toString(),
     audience,
-    requiredScope: env.LOGTO_ADMIN_SCOPE?.trim() || "platform:admin",
+    requiredScope: configuredScope || "platform:admin",
     ...(jwksUri ? { jwksUrl: jwksUri.toString() } : {}),
   };
+}
+
+/** @deprecated Use loadOidcAdminConfig. */
+export const loadLogtoAdminConfig = loadOidcAdminConfig;
+
+function readAliasedEnv(env: NodeJS.ProcessEnv, preferred: string, legacy: string): string {
+  const preferredValue = env[preferred]?.trim() ?? "";
+  const legacyValue = env[legacy]?.trim() ?? "";
+  if (preferredValue && legacyValue && preferredValue !== legacyValue) {
+    throw new Error(`${preferred} and ${legacy} must not conflict`);
+  }
+  return preferredValue || legacyValue;
 }

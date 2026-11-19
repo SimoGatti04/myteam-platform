@@ -4,9 +4,9 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { DomainError } from "../../src/platform/errors.js";
-import { createLogtoAdminTokenVerifier } from "../../src/platform/auth.js";
+import { createOidcAdminTokenVerifier } from "../../src/platform/auth.js";
 
-test("Logto verifier accepts a correctly signed admin access token", async (t) => {
+test("OIDC verifier accepts a correctly signed admin access token", async (t) => {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const publicJwk = { ...(await exportJWK(publicKey)), kid: "test-key", alg: "RS256", use: "sig" };
   const server = createServer((request, response) => {
@@ -22,7 +22,7 @@ test("Logto verifier accepts a correctly signed admin access token", async (t) =
 
   const address = server.address() as AddressInfo;
   const issuer = `http://127.0.0.1:${address.port}/oidc`;
-  const verifier = await createLogtoAdminTokenVerifier({
+  const verifier = await createOidcAdminTokenVerifier({
     issuer,
     audience: "https://api.example.test",
     requiredScope: "platform:admin",

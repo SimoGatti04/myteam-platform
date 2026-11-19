@@ -12,7 +12,7 @@ Il database di test è separato (`myteam_platform_test`). Non usare `docker comp
 
 ## Autenticazione
 
-**Configurazione legacy del codice, non contratto funzionale:** le variabili attualmente denominate `LOGTO_ISSUER`, `LOGTO_AUDIENCE`, `LOGTO_JWKS_URL` e `LOGTO_ADMIN_SCOPE` configurano la validazione dei token nell'implementazione esistente. Il discovery OIDC recupera il `jwks_uri` quando non è definito esplicitamente e ne controlla l'issuer; lo scope d'esempio `platform:admin` non è una scelta di prodotto. Se la configurazione richiesta manca, le rotte admin devono fallire chiuse. **Target architetturale D2:** sostituire la dipendenza nominale con configurazione di provider **OIDC/OAuth2 generico** e garantire controlli backend su letture e scritture amministrative. La migrazione delle variabili e il collaudo sono ancora da eseguire.
+Le variabili preferite sono `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` e `OIDC_ADMIN_SCOPE`: configurano un provider **OIDC/OAuth2 generico** e la validazione backend di firma/JWKS, issuer, audience, scadenza e permesso amministrativo. Il discovery recupera il `jwks_uri` quando non è definito esplicitamente e verifica che l'issuer dichiarato coincida. I nomi legacy `LOGTO_*` restano accettati per compatibilità; se lo stesso valore compare in entrambe le forme con contenuti diversi, l'avvio fallisce chiuso. `OIDC_ADMIN_SCOPE` è obbligatorio di fatto per autorizzare gli admin e il valore d'esempio `platform:admin` non è una scelta di prodotto. Se issuer/audience mancano, le rotte admin rispondono `503 admin_auth_not_configured`. **La configurazione con un provider reale e la prova di un access token reale restano un gate ambiente, non automatizzabile nel repository.**
 
 ## Reverse proxy e identità del client
 
@@ -39,7 +39,7 @@ Regole portabili da rispettare in qualsiasi ambiente:
 
 Questa procedura vale **solo per un ambiente preview isolato**. Non abilitare l'acquisizione LIVE in produzione finché tutti i gate client e PG16 non sono chiusi.
 
-1. Configurare l'API preview con `DATABASE_URL` del database preview e con i valori effettivi del provider OIDC/OAuth2: `LOGTO_ISSUER` (issuer), `LOGTO_AUDIENCE` (audience/API resource) e, quando usato, `LOGTO_JWKS_URL`; `LOGTO_ADMIN_SCOPE` deve corrispondere al permesso realmente assegnato al ruolo amministrativo. Non usare token o claim forzati. Se la configurazione manca, le rotte admin devono fallire chiuse.
+1. Configurare l'API preview con `DATABASE_URL` del database preview e con i valori effettivi del provider OIDC/OAuth2: `OIDC_ISSUER` (issuer), `OIDC_AUDIENCE` (audience/API resource) e, quando usato, `OIDC_JWKS_URL`; `OIDC_ADMIN_SCOPE` deve corrispondere al permesso realmente assegnato al ruolo amministrativo. I nomi legacy `LOGTO_*` sono equivalenti finché non configurati in conflitto. Non usare token o claim forzati. Se la configurazione manca, le rotte admin devono fallire chiuse.
 2. Abilitare `LIVE_ACQUIRE_ENABLED=true` **solo nel preview** e riavviare il processo API. In produzione il valore resta `false`.
 3. Ottenere un access token dal provider configurato per un utente con il ruolo/permesso amministrativo e usarlo come `Authorization: Bearer <access_token>`.
 4. Selezionare la partita: `GET /api/v1/admin/matches?seasonId=<season_uuid>` e prendere l'`id` UUID esatto della partita `scheduled`. Gli stessi UUID `seasonId`, `matchId` e, per gli eventi, `playerId`/`assistPlayerId` sono i Core match/player ID da usare in iOS; non introdurre mapping alternativi lato client.

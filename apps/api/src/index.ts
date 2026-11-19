@@ -1,7 +1,7 @@
 import { createApp } from "./app.js";
-import { loadConfig, loadLogtoAdminConfig, loadTrustProxy } from "./config.js";
+import { loadConfig, loadOidcAdminConfig, loadTrustProxy } from "./config.js";
 import { createDatabasePool } from "./persistence/pool.js";
-import { createLogtoAdminTokenVerifier } from "./platform/auth.js";
+import { createOidcAdminTokenVerifier } from "./platform/auth.js";
 
 const config = loadConfig();
 // Throws at boot on a trust-all or malformed value instead of trusting a header.
@@ -11,8 +11,8 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required to start the API");
 const pool = createDatabasePool(databaseUrl);
 if (!pool) throw new Error("Unable to create PostgreSQL connection pool");
 
-const logtoConfig = loadLogtoAdminConfig();
-const verifyAdminToken = logtoConfig ? await createLogtoAdminTokenVerifier(logtoConfig) : undefined;
+const oidcConfig = loadOidcAdminConfig();
+const verifyAdminToken = oidcConfig ? await createOidcAdminTokenVerifier(oidcConfig) : undefined;
 const app = createApp({
   pool,
   csiIngestionEnabled: config.csiIngestionEnabled,
@@ -24,8 +24,8 @@ app.addHook("onClose", async () => pool.end());
 if (trustProxy === false) {
   app.log.warn("TRUST_PROXY is not configured; X-Forwarded-* headers are ignored");
 }
-if (!logtoConfig) {
-  app.log.warn("Logto admin auth is not configured; admin writes will return 503");
+if (!oidcConfig) {
+  app.log.warn("OIDC admin auth is not configured; admin requests will return 503");
 }
 
 try {

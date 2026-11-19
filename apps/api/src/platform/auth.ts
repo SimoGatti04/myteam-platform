@@ -16,7 +16,7 @@ export type AdminTokenVerifier = (authorizationHeader: string | undefined) => Pr
 
 const ID_TOKEN_ONLY_CLAIMS = ["nonce", "at_hash"] as const;
 
-export async function createLogtoAdminTokenVerifier(config: AdminTokenVerifierConfig): Promise<AdminTokenVerifier> {
+export async function createOidcAdminTokenVerifier(config: AdminTokenVerifierConfig): Promise<AdminTokenVerifier> {
   const issuer = config.issuer;
   const jwksUrl = config.jwksUrl ?? (await discoverJwksUrl(issuer));
   const jwks = createRemoteJWKSet(new URL(jwksUrl));
@@ -66,18 +66,21 @@ async function discoverJwksUrl(issuer: string): Promise<string> {
   const issuerBase = issuer.endsWith("/") ? issuer : `${issuer}/`;
   const discoveryUrl = new URL(".well-known/openid-configuration", issuerBase);
   const response = await fetch(discoveryUrl, { signal: AbortSignal.timeout(5_000) });
-  if (!response.ok) throw new Error(`Logto OIDC discovery returned HTTP ${response.status}`);
+  if (!response.ok) throw new Error(`OIDC discovery returned HTTP ${response.status}`);
 
   const metadata: unknown = await response.json();
   if (typeof metadata !== "object" || metadata === null || !("issuer" in metadata) || !("jwks_uri" in metadata)) {
-    throw new Error("Logto OIDC discovery is missing issuer or jwks_uri");
+    throw new Error("OIDC discovery is missing issuer or jwks_uri");
   }
   const issuerValue = metadata.issuer;
   const jwksValue = metadata.jwks_uri;
   if (issuerValue !== issuer || typeof jwksValue !== "string") {
-    throw new Error("Logto OIDC discovery issuer does not match configured issuer");
+    throw new Error("OIDC discovery issuer does not match configured issuer");
   }
   const jwksUrl = new URL(jwksValue);
-  if (jwksUrl.protocol !== "https:") throw new Error("Logto JWKS URI must use HTTPS");
+  if (jwksUrl.protocol !== "https:") throw new Error("OIDC JWKS URI must use HTTPS");
   return jwksUrl.toString();
 }
+
+/** @deprecated Use createOidcAdminTokenVerifier. */
+export const createLogtoAdminTokenVerifier = createOidcAdminTokenVerifier;
