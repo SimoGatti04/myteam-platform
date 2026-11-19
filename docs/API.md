@@ -1,6 +1,6 @@
 # API Core C1.2 — contratti preliminari
 
-**Stato:** API v1 iniziale implementata sul branch `codex/core-persistent-flow`; la slice C2 aggiunge risultati e eventi gara sul branch `core/c2-match-results-events`. Tutti gli schemi TypeBox in `packages/contracts/src/platform.ts` sono **preliminari** e soggetti a coordinamento con Web, QA, iOS e Integrations; non sono ancora contratti di prodotto congelati né il completamento dell'MVP. Le liste restituite dalle rotte admin sono array JSON dei DTO di risorsa già definiti, senza involucro di paginazione.
+**Stato:** documentazione di **endpoint preliminari implementati**, non della specifica funzionale completa. L'API v1 iniziale proviene da `codex/core-persistent-flow` e la slice C2 da `core/c2-match-results-events`; gli schemi TypeBox in `packages/contracts/src/platform.ts` non sono contratti congelati. Il **target approvato D1–D7/W9–W11** è un backend generico per **API pubbliche e amministrative**, senza implementazioni consumer o identity provider nominali. **Quanto descritto sotto può divergere dalle decisioni successive** (ad esempio pubblicazione LIVE immediata, appartenenze rosa e autenticazione): verificare il codice e programmare adeguamenti separatamente; questa nota non dichiara endpoint nuovi già implementati. Le liste restituite dalle rotte admin sono array JSON dei DTO di risorsa già definiti, senza involucro di paginazione.
 
 ## Letture pubbliche
 
@@ -16,7 +16,7 @@ Queste rotte non richiedono token. Una squadra non ancora pubblicata produce `40
 
 ## Letture amministrative
 
-Tutte le rotte admin, incluse le letture, richiedono `Authorization: Bearer <access_token>` con issuer, firma/JWKS, audience API, scadenza e scope admin validi. `platform:admin` resta una permission proposta da associare alla configurazione Logto reale.
+Tutte le rotte admin, **incluse le letture**, richiedono `Authorization: Bearer <access_token>` e validazione backend di issuer, firma/JWKS, audience, scadenza e permessi. `platform:admin` è uno **scope provvisorio del codice attuale**, non un requisito del provider d'identità; il target è **OIDC/OAuth2 configurabile** per installazione. Non considerare il controllo di accesso della presentazione un'alternativa all'autorizzazione server-side.
 
 | Metodo e percorso | Risultato |
 | --- | --- |
@@ -30,9 +30,25 @@ Tutte le rotte admin, incluse le letture, richiedono `Authorization: Bearer <acc
 | `GET /api/v1/admin/matches/{id}/result` | `MatchResultDto`; `404 match_result_not_found` se assente |
 | `GET /api/v1/admin/matches/{id}/events` | Array di `MatchEventDto`, ordinato per periodo, minuto, creazione e id |
 
-Le query sconosciute o gli UUID non validi sono rifiutati con `400 request_validation_failed`. Le liste non hanno ancora paginazione: sono previste per il primo pannello e dataset iniziali.
+Le query sconosciute o gli UUID non validi sono rifiutati con `400 request_validation_failed`. Le liste non hanno ancora paginazione: è una limitazione dell'implementazione preliminare, non una decisione di prodotto sul contratto definitivo.
 
 ## Scritture amministrative
+
+**D4/W9 — Ripresa della stessa gara non conclusa con nuova sessione LIVE (18/11/2026; API NON implementata):** con precedente sessione conclusa, gara non sportivamente conclusa e nessun altro LIVE attivo, l'admin D2 può chiedere **esplicitamente e con motivazione** un nuovo LIVE sulla **stessa partita**. Acquisizione atomica di una **nuova sessione/prova di possesso**, senza riattivare la precedente. La chiusura LIVE manuale/automatica/forzata non implica automaticamente conclusione sportiva; la fine automatica da durata chiude soltanto la sessione. Stato, risultato, eventi, distinta, presenze e audit rimangono conservati. Il cronometro non avanza fra le sessioni e riprende dal tempo sportivo congelato alla precedente chiusura; le azioni offline vecchie sono soltanto materiale per riconciliazione. Gara conclusa: negare nuovo LIVE ordinario, consentendo normali correzioni admin. DTO, stati separati, idempotenza, audit, lock e gestione temporale sono contratti tecnici da implementare/testare; gli endpoint legacy non ne attestano la conformità.
+
+
+
+**D4/W9 — Trasferimento volontario LIVE (APPROVATO 18/11/2026; API NON implementate):** prevedere richiesta **dal proprietario**, accettazione del destinatario autenticato D2 e verifica che **ogni comando locale sorgente pendente o in volo sia già sincronizzato, applicato e confermato dal backend**. In difetto nessuna modifica di proprietà. Commit **atomico** sulla medesima sessione senza pausa/riavvio e senza alterare dati. Fino al commit solo il vecchio client scrive; dopo solo il nuovo e le vecchie prove/retry sono respinte. Audit di richiesta/accettazione/esito. Sorgente indisponibile: stop d'emergenza, non takeover. DTO, endpoint, binding e fencing da definire e testare.
+
+
+
+**D4/W9 — Ripristino del medesimo LIVE/client dopo riapertura (REQUISITO 18/11/2026, NON IMPLEMENTATO):** le API dovranno consentire al client iOS/PWA originario di recuperare **la sessione LIVE attiva già esistente** mediante prova di possesso della sessione/client **oltre al ruolo amministrativo D2**. Stesso account OIDC su dispositivo diverso non basta. Nessuna nuova sessione o reset di cronometro/dati: si legge stato autorevole e si sincronizzano eventuali operazioni offline iOS solo con ownership ancora valida. Se LIVE chiuso o revocato, rifiutare riacquisizione e replay sportivo; restano le API per caricamento a riconciliazione. La semplice disconnessione non rilascia ownership, ferma la fine LIVE automatica già configurata. Formato credenziale, protezione, endpoint/DTO, errori e test da progettare.
+
+**D4/W9 — Nuovo contratto offline iOS da progettare (18/11/2026; NON implementato):** ogni risposta/riscontro correlabile a un ID di comando idempotente deve distinguere (a) **azione applicata e persistita** alla partita, (b) azione **accettata in modo durevole solo nella coda di riconciliazione amministrativa** perché LIVE cessato, (c) **nessuna conferma/azione rifiutata**. Solo (a) e (b) autorizzano **quarantena della copia locale per 48 ore dalla conferma** e successiva eliminazione automatica; con (c) non avviare alcun TTL. (b) **non modifica la partita**. Il codice iOS può richiedere **automaticamente** il recupero dalla quarantena prima della pulizia, sospendendola, senza bypassare il blocco LIVE. DTO, endpoint, ack transazionali e strategie retry/recovery ancora da progettare e testare; **le rotte legacy elencate sotto non sono evidenza di implementazione**.
+
+**D4/W9 — Requisito nuovo non implementato (18/11/2026):** operazione admin D2 per **terminazione forzata del LIVE anche da parte di un non proprietario**, con motivo obbligatorio, audit, chiusura e rilascio del lock atomici/idempotenti. **Nessuna cancellazione o reset dei dati già confermati dal backend** (tempi, punteggi, eventi, presenze, distinta, storico); le normali scritture amministrative si sbloccano solo dopo la terminazione. Le vecchie richieste della sessione revocata devono essere respinte; operazioni soltanto offline non sono presumibili registrate. Una disconnessione semplice non libera il lock. Nome rotta, DTO, codici errore, modello di recovery e **nuova sessione sulla gara non conclusa approvata funzionalmente (LIVE 3/3)**, contratto tecnico della ripartenza ancora da progettare; le rotte legacy sotto non ne attestano l'esistenza.
+
+**REQUISITO FUTURO APPROVATO D4/W9 — LIVE esclusivo, 18/11/2026:** nelle stesse API protette un solo LIVE può essere attivo per installazione; durante il LIVE **soltanto la sessione titolare** può scrivere sulla partita (stato, cronometro, eventi, risultati, distinte, presenze, sostituzioni, correzioni). Ogni endpoint di modifica deve verificare **admin D2 + ownership LIVE** prima di scrivere, e non bastano le sole credenziali admin. Anche i merge provider sulla gara sono differiti fino al rilascio; letture admin/pubbliche consentite secondo D2/D6. Dopo il termine del LIVE tutti gli admin D2 possono correggere di nuovo. Ripristino automatico della stessa sessione/client **ora approvato**, ma identificatori/prove di possesso, eventuali lease e codici errore ancora da progettare; **trasferimento volontario APPROVATO**, protocollo non implementato; nessun takeover implicito. **Le rotte descritte sotto sono legacy e non provano l'esistenza del controllo esclusivo.**
 
 | Metodo e percorso | Operazione |
 | --- | --- |
@@ -73,7 +89,7 @@ Contratto versionato in `packages/contracts/src/platform.ts`; specifica e decisi
 - La proiezione pubblica è separata: `PublicMatchDto` resta invariato. `GET /api/v1/public/matches/{id}/scoreboard` risponde solo se squadra e partita sono pubblicate, la partita è `completed` e il risultato esiste; altrimenti `404 public_match_scoreboard_not_found`. Non espone `recordedBy`, `sourceKind`, `clientEventId`, audit o stato amministrativo.
 - Il punteggio è autorevole e non viene derivato dagli eventi. Gli eventi registrati possono essere parziali: non vengono inventati marcatori, minuti, presenze o statistiche.
 
-Distinte/partecipazione effettiva, correzioni multi-fonte e override, sincronizzazione iOS, statistiche aggregate, votazioni e contenuti restano fuori da questa slice. Cfr. `docs/platform/BACKEND-DATA.md`, `docs/platform/MVP-HANDOFF.md` e `docs/decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md`.
+Distinte/partecipazione effettiva, correzioni multi-fonte e override, sincronizzazione iOS, statistiche aggregate, votazioni e contenuti restano fuori da questa slice. Per il contesto storico originale (non normativo dopo il refactor), cfr. `docs/archive/pre-refactor-platform/BACKEND-DATA.md` e `docs/archive/pre-refactor-platform/MVP-HANDOFF.md`; per lo snapshot tecnico iOS, `docs/decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md`. I requisiti attuali devono essere riconfermati dall'owner.
 
 ## Motore votazioni (slice additiva)
 

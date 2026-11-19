@@ -1,6 +1,6 @@
 # @myteam/stats — Modulo Statistiche Pure
 
-Modulo TypeScript puro e isolato per l'aggregazione statistica di squadra e giocatori in conformità alle specifiche di dominio di `myteam-platform` (`docs/platform/PUBLIC-WEB.md`, `ADMIN-WEB.md`, `BACKEND-DATA.md`).
+Modulo TypeScript puro e isolato per l'aggregazione statistica di squadra e giocatori. Le precedenti specifiche di dominio (`docs/archive/pre-refactor-platform/PUBLIC-WEB.md`, `ADMIN-WEB.md`, `BACKEND-DATA.md`) sono ora **archivio storico non normativo**. L'implementazione e i suoi test descrivono lo stato del codice; le nuove decisioni di dominio devono essere esplicitamente approvate dall'owner prima di essere tradotte in modifiche al modulo.
 
 ## Caratteristiche e Regole di Dominio
 

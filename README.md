@@ -1,8 +1,9 @@
 # myteam-platform — Backend
 
-Repository pubblico autonomo dell'API MyTeam Platform per MAPI GROUP.
+Repository pubblico autonomo del backend/API **generico MyTeam Platform**, indipendente da una squadra specifica.
+Le applicazioni consumatrici sono esterne al servizio e non determinano dominio, autorizzazioni o contratti del backend.
 Contiene l'API Fastify, i contratti TypeBox e i moduli di dominio/persistenza
-PostgreSQL 16. Non contiene il frontend Web/PWA né l'app iOS, sviluppati
+PostgreSQL 16. Non include applicazioni di presentazione, sviluppate
 in repository indipendenti. Non rappresenta ancora l'MVP completo.
 
 ## Moduli
@@ -17,7 +18,7 @@ in repository indipendenti. Non rappresenta ancora l'MVP completo.
 - `tests/`: test API, contratti, autenticazione e persistenza.
 - `deploy/docker/Dockerfile.api`: packaging della sola API.
 
-I Dockerfile del Web e i suoi test risiedono nel relativo progetto autonomo.
+Il servizio distribuisce soltanto la propria API; eventuali applicazioni esterne hanno ciclo di sviluppo e test autonomo.
 Manifest K3s, routing, storage, secret e gestione dei deploy sono responsabilità
 dell'infrastruttura operativa, fuori da questo repository pubblico.
 
@@ -37,7 +38,7 @@ pnpm dev
 L'API è disponibile normalmente su `127.0.0.1:3000`.
 `GET /health` è una probe di liveness, `GET /ready` verifica PostgreSQL.
 Le migrazioni sono esplicite e non partono automaticamente con l'API.
-Senza configurazione OIDC valida, le scritture admin restano bloccate.
+Senza configurazione OIDC valida, le **API amministrative, incluse le letture**, non devono consentire accessi; la conformità del runtime va verificata con test.
 
 ```sh
 pnpm check
@@ -55,8 +56,7 @@ mancanti sono riportate come prove non eseguite, mai come prove passate.
 - [API](docs/API.md)
 - [Test](docs/TESTING.md)
 - [Operatività](docs/OPERATIONS.md)
-- [Specifiche di prodotto](docs/platform/README.md)
+- [Archivio storico delle specifiche pre-refactor (non normativo)](docs/archive/README.md)
 - [Regole per agenti](AGENTS.md)
 
-Le specifiche di prodotto e gli ADR iOS conservati qui sono riferimenti
-di contratto e dominio, non copie dell'implementazione degli altri client.
+Il dossier di prodotto precedente al refactor è conservato **soltanto come archivio storico, non come specifica vigente**. I requisiti funzionali aggiornati vengono approvati dall'owner e forniti nel brief della supervisione prima di modifiche applicative; non inferire feature dall'archivio o dal codice. Gli ADR di integrazioni esterne qui conservati sono materiale storico e non determinano il contratto del backend.
