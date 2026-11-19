@@ -6,22 +6,20 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { Pool } from "pg";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") {
   throw new Error("TEST_DATABASE_URL is required");
 }
 
-const migrationNames = [
+const initialMigrationNames = [
   "0001-platform-core.sql",
   "0002-match-results-and-events.sql",
   "0003-voting-polls.sql",
   "0004-match-lineups.sql",
-  "0005-competition-standings.sql",
-  "0006-csi-ingestion.sql",
-  "0007-csi-source-bindings.sql",
-  "0008-csi-preview-provenance.sql",
 ];
+const migrationNames = expectedMigrationNames();
 const retainedTables = [
   "seasons", "team_profile", "players", "season_roster_memberships", "opponents",
   "competitions", "matches", "match_schedule_history", "audit_events", "match_results",
@@ -29,10 +27,26 @@ const retainedTables = [
   "match_lineups", "match_lineup_entries",
 ];
 
+// Columns added by migrations after 0004 or retired by 0010. They are excluded
+// from the data snapshot because that schema evolution is approved and intended;
+// the data that existed before the upgrade must still be byte-identical.
+const schemaEvolvedColumns: Record<string, string[]> = {
+  matches: ["venue"],
+  match_results: ["source_reference", "observed_at"],
+  opponents: ["crest_url"],
+  team_profile: ["primary_color", "secondary_color"],
+};
+
+function snapshotProjection(table: string): string {
+  const excluded = schemaEvolvedColumns[table];
+  if (!excluded) return "to_jsonb(t)";
+  return `to_jsonb(t) - ARRAY[${excluded.map((column) => `'${column}'`).join(", ")}]::text[]`;
+}
+
 async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
   const result: Record<string, unknown> = {};
   for (const table of retainedTables) {
-    const rowData = table === "match_results" ? "to_jsonb(t) - ARRAY['source_reference','observed_at']::text[]" : "to_jsonb(t)";
+    const rowData = snapshotProjection(table);
     const rows = await pool.query<{ rows: unknown }>(`
       SELECT COALESCE(jsonb_agg(row_data ORDER BY row_data::text), '[]'::jsonb) AS rows
       FROM (SELECT ${rowData} AS row_data FROM ${table} AS t) AS captured
@@ -42,7 +56,7 @@ async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
   return result;
 }
 
-test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
+test("migrations after 0004 upgrade a populated 0001-0004 schema without changing existing data", { skip: !databaseUrl }, async () => {
   const url = new URL(databaseUrl!);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname), "TEST_DATABASE_URL must use loopback");
   assert.ok(url.pathname.endsWith("_test"), "TEST_DATABASE_URL database name must end in _test");
@@ -53,6 +67,8 @@ test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing
   const migrationDirectory = await mkdtemp(join(fileURLToPath(new URL(".", import.meta.url)), ".migration-upgrade-"));
 
   try {
+    assert.deepEqual(migrationNames.slice(0, 4), initialMigrationNames, "migrations 0001-0004 must stay the approved initial schema");
+    assert.ok(migrationNames.length > 4, "the upgrade suffix must contain at least one migration");
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     const sourceDirectory = fileURLToPath(new URL("../../../../db/migrations/", import.meta.url));
     for (const name of migrationNames.slice(0, 4)) {
@@ -60,6 +76,16 @@ test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing
     }
 
     assert.deepEqual(await applyMigrations(pool, migrationDirectory), migrationNames.slice(0, 4));
+    assert.equal(
+      (await pool.query(
+        `SELECT count(*)::int AS count FROM information_schema.columns
+         WHERE table_schema = $1 AND table_name = 'team_profile'
+           AND column_name IN ('primary_color', 'secondary_color')`,
+        [schema],
+      )).rows[0]?.count,
+      2,
+      "the 0001-0004 schema still carries the palette columns retired by 0010",
+    );
 
     const seasonId = randomUUID();
     const playerId = randomUUID();
@@ -146,6 +172,32 @@ test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing
       preUpgradeVisibility.rows,
     );
 
+    const evolvedColumns = await pool.query<{ table_name: string; column_name: string }>(
+      `SELECT table_name, column_name FROM information_schema.columns
+       WHERE table_schema = $1 AND table_name = ANY($2::text[])`,
+      [schema, Object.keys(schemaEvolvedColumns)],
+    );
+    const presentColumns = new Set(evolvedColumns.rows.map((row) => `${row.table_name}.${row.column_name}`));
+    for (const [table, columns] of Object.entries(schemaEvolvedColumns)) {
+      for (const column of columns) {
+        const qualified = `${table}.${column}`;
+        assert.equal(
+          presentColumns.has(qualified),
+          table !== "team_profile",
+          table === "team_profile"
+            ? `0010 must retire ${qualified} while preserving the team profile row`
+            : `${qualified} must be added by the migrations after 0004`,
+        );
+      }
+    }
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM opponents WHERE crest_url IS NOT NULL")).rows[0]?.count, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM matches WHERE venue IS NOT NULL")).rows[0]?.count, 0);
+    assert.equal(
+      (await pool.query("SELECT count(*)::int AS count FROM match_results WHERE source_reference IS NOT NULL OR observed_at IS NOT NULL")).rows[0]?.count,
+      0,
+      "new provenance columns must stay empty for rows recorded before the upgrade",
+    );
+
     for (const table of ["competition_standings", "competition_standing_rows", "csi_import_previews", "csi_import_runs", "csi_external_ids", "csi_field_authority"]) {
       const exists = await pool.query("SELECT to_regclass($1) IS NOT NULL AS exists", [`${schema}.${table}`]);
       assert.equal(exists.rows[0]?.exists, true, `${table} must be created by migration 0005 or 0006`);
@@ -153,7 +205,7 @@ test("migrations 0005-0008 upgrade a populated 0001-0004 schema without changing
       assert.equal(rows.rows[0]?.count, 0, `${table} must start empty`);
     }
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, migrationNames.length);
-    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying migrations 0005-0008");
+    assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying the migrations after 0004");
   } finally {
     await pool.end();
     try {

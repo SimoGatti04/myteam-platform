@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import { createApp } from "../../src/app.js";
 import { createLogtoAdminTokenVerifier } from "../../src/platform/auth.js";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { registerLineupsRoutes } from "../../src/platform/lineups-routes.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -83,16 +84,7 @@ async function withHarness(
   try {
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     pool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
-    assert.deepEqual(await applyMigrations(pool), [
-      "0001-platform-core.sql",
-      "0002-match-results-and-events.sql",
-      "0003-voting-polls.sql",
-      "0004-match-lineups.sql",
-      "0005-competition-standings.sql",
-        "0006-csi-ingestion.sql",
-        "0007-csi-source-bindings.sql",
-        "0008-csi-preview-provenance.sql",
-    ]);
+    assert.deepEqual(await applyMigrations(pool), expectedMigrationNames());
     app = createApp({ logger: false, pool, verifyAdminToken: jwks.verifier });
     await app.ready();
 

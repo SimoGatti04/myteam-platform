@@ -30,7 +30,13 @@ Le fixture sintetiche restano obbligatorie e vengono eseguite.
    o versione PostgreSQL: verificare separatamente che sia un'istanza PostgreSQL
    16 dedicata e sacrificabile. La suite deve fallire se manca il database e non
    può dichiarare una prova riuscita senza eseguirla.
-4. Verificare migrazioni, isolamenti transazionali, rollback e proiezioni.
+4. Verificare migrazioni, isolamenti transazionali, rollback e proiezioni. Le
+   attese dei test sulla catena di migrazioni derivano da `db/migrations/`
+   (`apps/api/test/helpers/expected-migrations.ts`): una migrazione approvata
+   aggiorna l'attesa senza modificare i test, mentre l'asserzione continua a
+   confrontare l'intero elenco ordinato, quindi migrazioni saltate o riordinate
+   restano un fallimento. Il test di upgrade verifica inoltre che 0001-0004
+   restino lo schema iniziale approvato.
 
 I test di autenticazione JWT utilizzano chiavi/JWKS locali; non modificare
 Logto reale per completarli. `/health` controlla il processo;

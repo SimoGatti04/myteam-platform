@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Pool } from "pg";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { createApp } from "../../src/app.js";
 import { DomainError } from "../../src/platform/errors.js";
 import { getPublishedStandings, publishStandings, saveStandings } from "../../src/platform/standings.js";
@@ -20,7 +21,7 @@ test("persistent standing revisions are additive, hidden until publish, and stal
   const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
   try {
     const applied = await applyMigrations(pool);
-    assert.equal(applied.at(-1), "0008-csi-preview-provenance.sql");
+    assert.deepEqual(applied, expectedMigrationNames());
     const seasonId = randomUUID(), competitionId = randomUUID(), opponentId = randomUUID();
     await pool.query("INSERT INTO seasons(id,label,starts_on,ends_on) VALUES ($1,'2026-27','2026-07-01','2027-06-30')", [seasonId]);
     await pool.query("INSERT INTO team_profile(id,name) VALUES (1,'MyTeam')");

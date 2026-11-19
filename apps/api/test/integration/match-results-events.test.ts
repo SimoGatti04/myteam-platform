@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Pool } from "pg";
 import { createApp } from "../../src/app.js";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { DomainError } from "../../src/platform/errors.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -31,16 +32,7 @@ test(
     try {
       await adminPool.query(`CREATE SCHEMA "${schema}"`);
       scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
-      assert.deepEqual(await applyMigrations(scopedPool), [
-        "0001-platform-core.sql",
-        "0002-match-results-and-events.sql",
-        "0003-voting-polls.sql",
-        "0004-match-lineups.sql",
-      "0005-competition-standings.sql",
-        "0006-csi-ingestion.sql",
-        "0007-csi-source-bindings.sql",
-        "0008-csi-preview-provenance.sql",
-      ]);
+      assert.deepEqual(await applyMigrations(scopedPool), expectedMigrationNames());
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
       app = createApp({

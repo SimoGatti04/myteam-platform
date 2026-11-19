@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Pool } from "pg";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { DomainError } from "../../src/platform/errors.js";
 import {
   getMatchLineup,
@@ -36,16 +37,7 @@ async function withPg(run: (context: PgContext) => Promise<void>): Promise<void>
   try {
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     pool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
-    assert.deepEqual(await applyMigrations(pool), [
-      "0001-platform-core.sql",
-      "0002-match-results-and-events.sql",
-      "0003-voting-polls.sql",
-      "0004-match-lineups.sql",
-      "0005-competition-standings.sql",
-        "0006-csi-ingestion.sql",
-        "0007-csi-source-bindings.sql",
-        "0008-csi-preview-provenance.sql",
-    ]);
+    assert.deepEqual(await applyMigrations(pool), expectedMigrationNames());
     await run({ pool, cleanup: async () => {} });
   } finally {
     await pool?.end();
