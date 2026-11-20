@@ -1,0 +1,167 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { test } from "node:test";
+import { Pool } from "pg";
+import { createApp } from "../../src/app.js";
+import { applyMigrations } from "../../src/persistence/migrate.js";
+import { DomainError } from "../../src/platform/errors.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
+import { assertSafeIntegrationDatabaseUrl } from "../helpers/integration-database-safety.js";
+
+const enabled = process.env.REQUIRE_POSTGRES_INTEGRATION === "1";
+const url = process.env.TEST_DATABASE_URL;
+if (enabled) assertSafeIntegrationDatabaseUrl(url);
+
+test("PostgreSQL server-authoritative LIVE clock advances, pauses, changes period and survives API restart", {
+  skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
+}, async () => {
+  const admin = new Pool({ connectionString: url });
+  const schema = `test_${randomUUID().replaceAll("-", "")}`;
+  let app: ReturnType<typeof createApp> | undefined;
+  let pool: Pool | undefined;
+  try {
+    const version = Number((await admin.query<{ server_version_num: string }>("SHOW server_version_num")).rows[0]!.server_version_num);
+    assert.ok(version >= 160000 && version < 170000);
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new Pool({ connectionString: url, options: `-c search_path=${schema}` });
+    await applyMigrations(pool);
+    const verifyAdminToken = async (auth: string | undefined) => {
+      if (auth === "Bearer clock-admin") return { subject: "clock-admin" };
+      throw new DomainError(401, "invalid_access_token");
+    };
+    const startApp = async () => {
+      const instance = createApp({ logger: false, pool: pool!, liveAcquireEnabled: true, verifyAdminToken });
+      await instance.ready();
+      return instance;
+    };
+    app = await startApp();
+    const headers = { authorization: "Bearer clock-admin" };
+    const post = async (path: string, payload: object) => {
+      const response = await app!.inject({ method: "POST", url: path, headers, payload });
+      assert.ok(response.statusCode >= 200 && response.statusCode < 300, `${path}: ${response.statusCode} ${response.body}`);
+      return response.json<Record<string, any>>();
+    };
+    const season = await post("/api/v1/admin/seasons", { label: "Clock season", startsOn: "2026-07-01", endsOn: "2027-06-30" });
+    const competition = await post("/api/v1/admin/competitions", {
+      seasonId: season.id, name: "Clock competition", category: "league", isOfficial: true,
+      participants: [{ ref: "home", displayName: "Home" }, { ref: "away", displayName: "Away" }], ourParticipantRef: "home",
+    });
+    assert.equal(competition.numberOfPeriods, null);
+    const settings = await app.inject({ method: "PUT", url: `/api/v1/admin/competitions/${competition.id}/clock-settings`, headers,
+      payload: { numberOfPeriods: 2, periodDurationSeconds: 1200 } });
+    assert.equal(settings.statusCode, 200, settings.body);
+    const participants = await app.inject({ method: "GET", url: `/api/v1/admin/competitions/${competition.id}/participants`, headers });
+    const ids = participants.json<{ participants: Array<{ id: string; displayName: string }> }>().participants;
+    const home = ids.find((row) => row.displayName === "Home")!.id;
+    const away = ids.find((row) => row.displayName === "Away")!.id;
+    const match = await post("/api/v1/admin/matches", {
+      seasonId: season.id, competitionId: competition.id, homeParticipantId: home, awayParticipantId: away,
+      isOfficial: true, status: "scheduled", scheduledAt: "2026-11-20T18:00:00.000Z",
+    });
+    const starterPlayerId = randomUUID();
+    const benchPlayerId = randomUUID();
+    const starterSubjectId = randomUUID();
+    const benchSubjectId = randomUUID();
+    const lineupId = randomUUID();
+    await pool.query("INSERT INTO players (id, display_name) VALUES ($1, 'Clock starter'), ($2, 'Clock bench')", [starterPlayerId, benchPlayerId]);
+    await pool.query(
+      "INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason) VALUES ($1,$2,1,'admin_entry','clock-admin','clock fixture')",
+      [lineupId, match.id],
+    );
+    await pool.query(
+      "INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1,$3,$4),($2,$3,$5)",
+      [starterSubjectId, benchSubjectId, match.id, starterPlayerId, benchPlayerId],
+    );
+    await pool.query(
+      "INSERT INTO match_lineup_entries (lineup_id, match_id, player_id, subject_id, sort_order, present, starter) VALUES ($1,$2,$3,$4,0,true,true),($1,$2,$5,$6,1,true,false)",
+      [lineupId, match.id, starterPlayerId, starterSubjectId, benchPlayerId, benchSubjectId],
+    );
+    await pool.query("INSERT INTO team_profile (id, name, published_at) VALUES (1, 'Clock team', clock_timestamp())");
+    await pool.query("UPDATE matches SET published_at = clock_timestamp() WHERE id = $1", [match.id]);
+    const acquired = await post("/api/v1/admin/live/acquire", { matchId: match.id, clientId: "clock-browser" });
+    const liveHeaders = { ...headers, "x-live-session-id": acquired.sessionId,
+      "x-live-client-id": acquired.clientId, "x-live-possession-proof": acquired.possessionProof };
+    const send = async (command: Record<string, unknown>) => {
+      const response = await app!.inject({ method: "POST", url: "/api/v1/admin/live/commands/sport-clock", headers: liveHeaders, payload: command });
+      assert.ok(response.statusCode === 200 || response.statusCode === 201, `${response.statusCode}: ${response.body}`);
+      return response.json<Record<string, any>>();
+    };
+    const startCommand = { commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId,
+      clientId: acquired.clientId, expectedClockRevision: 0, kind: "start", periodIndex: 1 };
+    const acquiredParticipation = await pool.query<{ count: number }>(
+      "SELECT count(*)::int AS count FROM match_participation_intervals WHERE match_id = $1", [match.id],
+    );
+    assert.equal(acquiredParticipation.rows[0]!.count, 0, "acquiring LIVE alone must not create participation");
+    const start = await send(startCommand);
+    assert.equal(start.running, true);
+    const openedIntervals = await pool.query<{ lineup_subject_id: string; entered_at_total_ms: number; source_kind: string; source_command_id: string }>(
+      "SELECT lineup_subject_id, entered_at_total_ms::int, source_kind, source_command_id FROM match_participation_intervals WHERE match_id = $1 ORDER BY entered_at_total_ms, lineup_subject_id",
+      [match.id],
+    );
+    assert.deepEqual(openedIntervals.rows, [{
+      lineup_subject_id: starterSubjectId,
+      entered_at_total_ms: 0,
+      source_kind: "live_command",
+      source_command_id: startCommand.commandId,
+    }], "the first sport start opens only current starters on the total-ms axis");
+    const publicScoreboard = await app.inject({ method: "GET", url: `/api/v1/public/matches/${match.id}/scoreboard` });
+    assert.equal(publicScoreboard.statusCode, 200, publicScoreboard.body);
+    const publicClock = publicScoreboard.json<{ status: string; clock: { running: boolean; periodIndex: number } | null }>();
+    assert.equal(publicClock.status, "live");
+    assert.equal(publicClock.clock?.running, true);
+    assert.equal(publicClock.clock?.periodIndex, 1);
+    const startRetry = await send(startCommand);
+    assert.equal(startRetry.receiptId, start.receiptId);
+    assert.equal(startRetry.appliedAt, start.appliedAt);
+    const stale = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/sport-clock", headers: liveHeaders,
+      payload: { commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId, clientId: acquired.clientId,
+        expectedClockRevision: 0, kind: "pause" } });
+    assert.equal(stale.statusCode, 409);
+    assert.equal(stale.json<{ error: string }>().error, "command_revision_conflict");
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    let state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
+    assert.equal(state.statusCode, 200, state.body);
+    assert.ok(state.json<{ clock: { elapsedPeriodMs: number } }>().clock.elapsedPeriodMs >= 20);
+    const pause = await send({ commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId,
+      clientId: acquired.clientId, expectedClockRevision: 1, kind: "pause" });
+    assert.equal(pause.running, false);
+    const pausedElapsed = pause.elapsedPeriodMs as number;
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
+    assert.equal(state.json<{ clock: { elapsedPeriodMs: number } }>().clock.elapsedPeriodMs, pausedElapsed);
+    const next = await send({ commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId,
+      clientId: acquired.clientId, expectedClockRevision: 2, kind: "next_period" });
+    assert.equal(next.periodIndex, 2);
+    assert.equal(next.elapsedPeriodMs, 0);
+    const beyond = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/sport-clock", headers: liveHeaders,
+      payload: { commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId, clientId: acquired.clientId,
+        expectedClockRevision: 3, kind: "next_period" } });
+    assert.equal(beyond.statusCode, 409);
+    assert.equal(beyond.json<{ error: string }>().error, "live_clock_period_limit_reached");
+    await app.close(); app = undefined;
+    app = await startApp();
+    state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
+    assert.equal(state.statusCode, 200, state.body);
+    assert.equal(state.json<{ clock: { periodIndex: number } }>().clock.periodIndex, 2);
+
+    const resumed = await send({ commandId: randomUUID(), matchId: match.id, sessionId: acquired.sessionId,
+      clientId: acquired.clientId, expectedClockRevision: 3, kind: "resume" });
+    assert.equal(resumed.running, true);
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    const close = await app.inject({ method: "POST", url: "/api/v1/admin/live/close", headers,
+      payload: { matchId: match.id, sessionId: acquired.sessionId, clientId: acquired.clientId,
+        possessionProof: acquired.possessionProof } });
+    assert.equal(close.statusCode, 200, close.body);
+    state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
+    const frozen = state.json<{ clock: { running: boolean; elapsedTotalMs: number } }>().clock;
+    assert.equal(frozen.running, false);
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
+    assert.equal(state.json<{ clock: { elapsedTotalMs: number } }>().clock.elapsedTotalMs, frozen.elapsedTotalMs);
+  } finally {
+    await app?.close();
+    await pool?.end();
+    await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await admin.end();
+  }
+});
