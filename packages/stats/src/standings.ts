@@ -62,6 +62,10 @@ export function calculateCompetitionStandings(
   const pointsDraw = rules.pointsDraw ?? 1;
   const pointsLoss = rules.pointsLoss ?? 0;
   const priority = rules.tiebreakPriority ?? DEFAULT_TIEBREAK_PRIORITY;
+  const allowedTiebreaks = new Set<StandingsTiebreak>(["goal_difference", "goals_for", "wins", "head_to_head"]);
+  if (priority.some((item) => !allowedTiebreaks.has(item)) || new Set(priority).size !== priority.length) {
+    throw new Error("standings_tiebreak_priority_invalid");
+  }
   const participantById = new Map<string, StandingsParticipant>();
   for (const participant of participants) {
     if (participantById.has(participant.participantId)) throw new Error("duplicate_standings_participant");

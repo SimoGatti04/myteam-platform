@@ -52,6 +52,33 @@ test("equal places retain sports rank while point adjustments and custom rules a
   ]);
 });
 
+test("head-to-head resolves only a fully compared group after configured overall criteria", () => {
+  const four = [
+    ...participants,
+    { participantId: "d", teamName: "D", isOurTeam: false },
+  ];
+  const result = calculateCompetitionStandings(four, [
+    match("a", "b", 1, 0), match("a", "c", 1, 0), match("b", "c", 1, 0),
+    match("b", "d", 1, 0), match("b", "d", 0, 1),
+    match("a", "d", 0, 1), match("a", "d", 0, 1),
+    match("c", "d", 1, 0), match("c", "d", 1, 0),
+  ]);
+  assert.deepEqual(result.rows.filter(({ participantId }) => ["a", "b", "c"].includes(participantId))
+    .map(({ participantId, points, goalDifference, goalsFor, wins, rank }) =>
+      [participantId, points, goalDifference, goalsFor, wins, rank]), [
+      ["a", 6, 0, 2, 2, 2], ["b", 6, 0, 2, 2, 3], ["c", 6, 0, 2, 2, 4],
+    ]);
+});
+
+test("invalid standings criteria fail closed", () => {
+  assert.throws(() => calculateCompetitionStandings(participants, [], {
+    tiebreakPriority: ["wins", "wins"],
+  }), /standings_tiebreak_priority_invalid/);
+  assert.throws(() => calculateCompetitionStandings(participants, [], {
+    tiebreakPriority: ["unknown"] as never,
+  }), /standings_tiebreak_priority_invalid/);
+});
+
 test("invalid participant mappings fail closed", () => {
   assert.throws(() => calculateCompetitionStandings(participants, [match("a", "missing", 1, 0)]),
     /standings_match_participant_not_found/);
