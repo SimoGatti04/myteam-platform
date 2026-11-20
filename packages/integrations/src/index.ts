@@ -91,3 +91,6 @@ export {
   csiMobileCommitteeBootstrapView,
   findCsiMobileCommittee,
 } from "./csi/mobile/index.js";
+
+export * from "./contracts/provider.js";
+export * from "./provider-registry.js";
