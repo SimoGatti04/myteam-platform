@@ -83,7 +83,6 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
     providerRegistry: createBootProviderRegistry({ pool, campaign: budgetCampaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
     verifyAdminToken: verifier(),
   });
-
   try {
     const requestId = () => randomUUID();
     const parentRef = encodeCsiMobileRef({ kind: "committee", code: scope.committeeCode });
@@ -290,6 +289,14 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     providerRegistry: registry,
     verifyAdminToken: verifier(),
   });
+  const discoveryOnlyApplication = createApp({
+    logger: false,
+    pool,
+    providerNetworkEnabled: false,
+    csiMobileCampaignPolicy: { ...snapshotCampaign, campaignId: `${snapshotCampaign.campaignId}-discovery-only`, operations: ["discover"] },
+    providerRegistry: registry,
+    verifyAdminToken: verifier(),
+  });
   const groupRef = (groupCode: string) => encodeCsiMobileRef({
     kind: "group", code: groupCode,
     parent: { kind: "competition", code: scope.competitionCode,
@@ -307,6 +314,12 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     url: "/api/v1/admin/integrations/providers/csi-mobile/discover",
     ...(authorization === null ? {} : { headers: { authorization } }),
     payload: { parentRef: encodeCsiMobileRef({ kind: "committee", code: scope.committeeCode }), requestId: randomUUID() },
+  });
+  const postSnapshotWithDiscoveryOnlyPolicy = () => discoveryOnlyApplication.inject({
+    method: "POST",
+    url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
+    headers: adminHeaders,
+    payload: { scopeRef: groupRef(scope.groupCode), requestId: randomUUID() },
   });
 
   try {
@@ -335,7 +348,13 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     const forbidden = await postSnapshot(groupRef(scope.groupCode), "Bearer forbidden");
     assert.equal(forbidden.statusCode, 403, forbidden.payload);
     assert.deepEqual(snapshotContexts, ["admin:provider-transport-test"], "D2-denied requests never reach the adapter");
+
+    const snapshotDenied = await postSnapshotWithDiscoveryOnlyPolicy();
+    assert.equal(snapshotDenied.statusCode, 503, snapshotDenied.payload);
+    assert.equal(snapshotDenied.json<{ error: string }>().error, "provider_access_hold");
+    assert.deepEqual(snapshotContexts, ["admin:provider-transport-test"], "a discover-only campaign cannot authorize snapshot or reach the adapter");
   } finally {
+    await discoveryOnlyApplication.close();
     await application.close();
     await pool.end();
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
