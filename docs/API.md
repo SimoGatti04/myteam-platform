@@ -56,6 +56,7 @@ Le tabelle seguenti documentano **solo rotte che risultano registrate nel codice
 | `POST /api/v1/admin/seasons` | Crea una stagione |
 | `POST /api/v1/admin/players` | Crea un giocatore con nome e cognome strutturati |
 | `PATCH /api/v1/admin/players/{id}` | Corregge nome/cognome conservando l'ID e registrando motivo/audit |
+| `DELETE /api/v1/admin/players/{id}` | Elimina un'anagrafica mai referenziata; `409 player_in_use` se esistono collegamenti a rose, partite, votazioni, riconoscimenti, foto o altri dati di dominio; `404 player_not_found` se assente. Nessuna cancellazione a cascata. |
 | `POST /api/v1/admin/seasons/{seasonId}/roster/initialize` | Inizializza una volta la rosa vuota o copia una selezione dalla stagione precedente |
 | `POST /api/v1/admin/roster-memberships` | Aggiunge un giocatore alla rosa già inizializzata |
 | `DELETE /api/v1/admin/roster-memberships/{id}` | Correzione motivata; rifiutata se la membership è referenziata da dati sportivi |
@@ -64,6 +65,8 @@ Le tabelle seguenti documentano **solo rotte che risultano registrate nel codice
 | `GET /api/v1/admin/matches/{matchId}/lineup` | Legge la revisione corrente con soggetti, presenza, titolare e numeri |
 | `PATCH /api/v1/admin/matches/{matchId}/lineup` | Registra una revisione con modifiche di distinta o nuovi extra gara |
 | `POST /api/v1/admin/opponents` | Crea un'avversaria |
+| `PATCH /api/v1/admin/opponents/{id}` | Corregge il nome mantenendo l'identità e registrando l'audit solo se l'anagrafica non è referenziata; `409 opponent_in_use` se usata da partite o classifiche, `404 opponent_not_found` se assente. |
+| `DELETE /api/v1/admin/opponents/{id}` | Elimina un'anagrafica non usata; `409 opponent_in_use` se riferita da una partita o altra risorsa, `404 opponent_not_found` se assente. Nessuna cancellazione a cascata. |
 | `POST /api/v1/admin/competitions` | Crea competizione e partecipanti con selezione esplicita della squadra interna |
 | `POST /api/v1/admin/matches` | Crea una gara legacy team/opponent oppure una gara W10 casa/trasferta non pubblicata |
 | `PATCH /api/v1/admin/matches/{id}/schedule` | Riprogramma o aggiorna lo stato, conservando lo storico; rifiuta le partite già completate |
@@ -83,7 +86,7 @@ Creazione risorsa risponde `201`; validazione `400`; token mancante/non valido `
 - Le distinte mantengono soggetti stabili fra revisioni. L'inizializzazione copia la rosa stagionale; gli extra restano limitati alla gara. Numero suggerito e numero effettivo sono distinti, e i numeri effettivi duplicati nella stessa revisione vengono rifiutati. La presenza in distinta non prova una partecipazione reale né genera minuti.
 - La stagione di una partita è un'attribuzione, non un vincolo rigido sulla data programmata: al momento la API non rifiuta date fuori dall'intervallo stagione, così da non impedire rinvii o competizioni prolungate. È una policy tecnica preliminare, non una decisione di prodotto definitiva; una futura policy di avviso/verifica richiede coordinamento.
 - Ogni partita nuova resta non pubblicata e inizia `scheduled` con data oppure `to_be_scheduled` senza data. Le modifiche di calendario/stato conservano lo stesso ID e registrano lo storico.
-- Le correzioni anagrafiche conservano l'identità giocatore e registrano audit. Non sono introdotte modifiche/eliminazioni generiche per avversarie/competizioni o correzioni arbitrarie dei legami stagione/partecipanti della gara.
+- Le correzioni anagrafiche di giocatori e avversarie conservano l'identità e registrano audit. Un'avversaria è eliminabile solo se non è usata da altre risorse; le competizioni e i legami stagione/partecipanti non hanno modifiche/eliminazioni generiche.
 - Dopo la pubblicazione, le proiezioni pubbliche includono solo squadra e partite pubblicate. La pubblicazione è esplicita; aggiornare il calendario di una partita pubblicata aggiorna la proiezione conservandone lo storico.
 
 Gli upload foto accettano `contentType` e `contentBase64`. Il Core verifica JPEG, PNG o WebP con decodifica completa, fino a 3 MiB, 4096 px per lato e 16 megapixel. Il replace è atomico e l’audit conserva tipo, lunghezza e SHA-256 senza duplicare i byte.
@@ -152,6 +155,12 @@ Un sondaggio `open` la cui finestra `closes_at` è trascorsa viene presentato co
 - La proiezione pubblica segue `resultVisibility`: durante `open` e prima della prima pubblicazione non espone conteggi/risultati; dopo la chiusura l'Admin può scegliere `hidden`, `full` oppure `winners` se un vincitore è designato. `full` può pubblicare anche un sondaggio con zero voti e nessun vincitore. Il passaggio a `hidden` successivo non cancella l'istante storico della prima pubblicazione e non autorizza riapertura/annullamento.
 
 POTM e Player of the Month usano ora suggerimenti amministrativi di idoneità **non bloccanti** da `poll-eligibility.ts`: per partita da dati di gioco disponibili, per periodo da gare con `played_on` effettivo, con avviso di informazioni incomplete. Il Core NON deve inventare presenze e NON può impedire la scelta espressa dall'Admin sulla sola assenza dei dati; l'eligibility definitiva richiede D5 actual participation. La copertura effettiva delle presenze dipende dal dominio delle distinte e dagli eventi di partecipazione; vedere `archive/2026-11-20-current-source-reconciliation/CORE-LINEUPS-ELIGIBILITY-L1.md` come storia tecnica, non come vincolo di idoneità.
+
+## Provider snapshot acquisition
+
+`POST /api/v1/admin/integrations/providers/{providerId}/snapshots` requires D2 and accepts `{ scopeRef, requestId }`. Its summary includes the snapshot ID, acquisition validity, participant candidates and metadata requirements, officiality, status, optional `acquiredAt`, `expiresAt` and safe diagnostics. The browser never contacts the provider directly.
+
+For an authorized CSI mobile campaign, the Core may reuse the latest unbound `provider_snapshots` row only when it is valid and available, its scope and campaign match, its normalization version is current and its campaign expiry is still in the future. A reused summary keeps the same snapshot ID and original acquisition timestamp and includes the `snapshot_cached` diagnostic; the normalized data is already stored in PostgreSQL, with no raw response cache. Expired, incomplete, other-scope or other-version rows are not reused. A request without a valid reusable row performs an explicit guarded acquisition. Binding `sync-now` remains a fresh acquisition through the same guard. In scoped campaign mode, only an explicit Admin `sync-now` starts that run in the background; no periodic provider worker is enabled.
 
 ## Competition standings — derived current table with legacy snapshots
 
@@ -301,7 +310,7 @@ Le API riconoscimenti manuali si trovano su `/admin/v1/recognitions`, con lettur
 ## Capability parziali e TARGET ancora da integrare (non confondere stato locale, API registrate e preview)
 
 - **A2.5a auto-close:** policy D2, deadline per sessione e dispatcher/guard presenti localmente con `0038`. Per lo stato delle prove e il residuo vedere [STATUS](STATUS.md).
-- **A4 mobile:** summary partecipanti e FK home/away già verificati offline; discovery guardata opt-in parziale, default HOLD. Snapshot mobile importabile full-group, verifiche complete della guard e acquisizione reale controllata ancora non certificati. Nessun fallback HTML.
+- **A4 mobile:** import provider atomico e binding esplicita; `POST /api/v1/admin/competitions/import` accetta `timeZone?` IANA D2 facoltativo, validato e auditato (nessun default). Snapshot mobile E02 calendario + E06 partecipanti è collegato sotto lease PostgreSQL distinte e applica STOP su incongruenze. Percorso offline browser import→sync/apply/Public e test PG16 route-level passano localmente; preflight guard e acquisizione controllata reale restano non certificati. Nessun fallback HTML.
 - **Live transfer consumer e prove reali**: richiesta e accept Core presenti, mentre **A1–A3 sono decisioni già approvate e i relativi contratti da implementare** (accept con proof pre-generata/retry idempotente, cancel manuale pending senza TTL, codice invito temporaneo); collaudi Web/iPhone reali manuali dell'owner e preview ancora non certificati. Il traffico Web/HTML resta HOLD; i micro-test API mobile restano autorizzati solo nei limiti B1/A4-M e non sono dichiarati eseguiti da questo documento.
 
 Il contratto effettivo dei percorsi implementati resta in TypeBox e nei route registrar. Per lo stato delle prove [STATUS](STATUS.md), residuo [ROADMAP](ROADMAP.md). Non pubblicare credenziali, URL privati o dati grezzi dei provider in questo catalogo.

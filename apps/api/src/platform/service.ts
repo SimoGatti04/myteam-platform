@@ -48,6 +48,7 @@ import type {
   MatchStatusResponse,
   PublicMatchScoreboardDto,
   OpponentCreateRequest,
+  OpponentCorrectionRequest,
   OpponentDto,
   PlayerCreateRequest,
   PlayerCorrectionRequest,
@@ -1830,6 +1831,56 @@ export class PlatformService {
         name: { before: null, after: row.name },
       });
       return { id: row.id, name: row.name };
+    });
+  }
+
+  async correctOpponent(id: string, input: OpponentCorrectionRequest, actor: AdminActor): Promise<OpponentDto> {
+    const name = input.name.trim();
+    if (!name) throw new DomainError(400, "opponent_name_required");
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<OpponentRow>(
+        "SELECT id, name FROM opponents WHERE id = $1 FOR UPDATE",
+        [id],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "opponent_not_found");
+      if (current.name === name) return { id: current.id, name: current.name };
+
+      const usage = (await client.query<{ in_use: boolean }>(
+        `SELECT EXISTS (SELECT 1 FROM matches WHERE opponent_id = $1)
+             OR EXISTS (SELECT 1 FROM competition_standing_rows WHERE opponent_id = $1) AS in_use`,
+        [id],
+      )).rows[0];
+      if (usage?.in_use) throw new DomainError(409, "opponent_in_use");
+
+      const updated = (await client.query<OpponentRow>(
+        `UPDATE opponents SET name = $2, updated_at = now()
+         WHERE id = $1 RETURNING id, name`,
+        [id, name],
+      )).rows[0];
+      if (!updated) throw new Error("Opponent update returned no row");
+      await appendAudit(client, actor, "opponent", id, "correct", {
+        name: { before: current.name, after: updated.name },
+      });
+      return { id: updated.id, name: updated.name };
+    });
+  }
+
+  async deleteOpponent(id: string, actor: AdminActor): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const current = (await client.query<OpponentRow>(
+        "SELECT id, name FROM opponents WHERE id = $1 FOR UPDATE",
+        [id],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "opponent_not_found");
+      try {
+        await client.query("DELETE FROM opponents WHERE id = $1", [id]);
+      } catch (error) {
+        if (isPostgresErrorCode(error, "23503")) throw new DomainError(409, "opponent_in_use");
+        throw error;
+      }
+      await appendAudit(client, actor, "opponent", id, "delete", {
+        name: { before: current.name, after: null },
+      });
     });
   }
 

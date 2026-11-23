@@ -237,8 +237,15 @@ export const OpponentCreateRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const OpponentCorrectionRequestSchema = OpponentCreateRequestSchema;
+
 export const OpponentSchema = Type.Object(
   { id: UuidSchema, name: Type.String() },
+  { additionalProperties: false },
+);
+
+export const OpponentDeleteResponseSchema = Type.Object(
+  { deleted: Type.Literal(true) },
   { additionalProperties: false },
 );
 
@@ -651,7 +658,9 @@ export type RosterMembershipEndRequest = Static<typeof RosterMembershipEndReques
 export type PublicRosterDto = Static<typeof PublicRosterSchema>;
 export type PublicRosterQuery = Static<typeof PublicRosterQuerySchema>;
 export type OpponentCreateRequest = Static<typeof OpponentCreateRequestSchema>;
+export type OpponentCorrectionRequest = Static<typeof OpponentCorrectionRequestSchema>;
 export type OpponentDto = Static<typeof OpponentSchema>;
+export type OpponentDeleteResponse = Static<typeof OpponentDeleteResponseSchema>;
 export type AdminOpponentsDto = Static<typeof AdminOpponentsSchema>;
 export type CompetitionCreateRequest = Static<typeof CompetitionCreateRequestSchema>;
 export type CompetitionParticipantDto = Static<typeof CompetitionParticipantSchema>;

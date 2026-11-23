@@ -28,6 +28,8 @@ import {
   MatchRescheduleRequestSchema,
   MatchSchema,
   OpponentCreateRequestSchema,
+  OpponentCorrectionRequestSchema,
+  OpponentDeleteResponseSchema,
   OpponentSchema,
   AdminPollSchema,
   AdminPollsSchema,
@@ -76,6 +78,7 @@ import type {
   MatchSchedulePatchRequest,
   MatchRescheduleRequest,
   OpponentCreateRequest,
+  OpponentCorrectionRequest,
   PlayerCreateRequest,
   PlayerCorrectionRequest,
   PublicRosterQuery,
@@ -341,6 +344,32 @@ export function registerPlatformRoutes(
           },
         },
         async (request, reply) => reply.code(201).send(await service.createOpponent(request.body, requireActor(request))),
+      );
+
+      admin.patch<{ Params: { id: string }; Body: OpponentCorrectionRequest }>(
+        "/opponents/:id",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } }, additionalProperties: false },
+            body: OpponentCorrectionRequestSchema,
+            response: { 200: OpponentSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.correctOpponent(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.delete<{ Params: { id: string } }>(
+        "/opponents/:id",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } }, additionalProperties: false },
+            response: { 200: OpponentDeleteResponseSchema, ...errorResponses },
+          },
+        },
+        async (request) => {
+          await service.deleteOpponent(request.params.id, requireActor(request));
+          return { deleted: true as const };
+        },
       );
 
       admin.get(
