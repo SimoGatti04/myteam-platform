@@ -62,6 +62,13 @@ export function createFixtureProviderAdapter(): ProviderAdapter {
           { ref: "m2", homeRef: "team-b", awayRef: "team-c" },
         ],
         officiality: { byMatch: { m1: "confirmed" } },
+        facts: [{
+          matchRef: "m1",
+          playedAtUtc: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+          officiality: "confirmed",
+          score: { team: 2, opponent: 1 },
+          manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
+        }],
       },
     }),
   };

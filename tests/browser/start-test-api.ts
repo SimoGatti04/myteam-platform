@@ -149,6 +149,13 @@ async function createHarnessContext(databaseUrl: string, database: string): Prom
     await withTimeout("QA schema create", adminPool.query(`CREATE SCHEMA "${schema}"`), 5_000);
     scopedPool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}`, connectionTimeoutMillis: 4_000 }) as any;
     await withTimeout("QA schema migrations", applyMigrations(scopedPool), 15_000);
+    if (USE_PROVIDER_FIXTURE) {
+      await withTimeout(
+        "QA provider fixture public profile seed",
+        scopedPool.query("INSERT INTO team_profile (id,name,published_at) VALUES (1,'QA Fixture Team',now())"),
+        5_000,
+      );
+    }
   } catch (error) {
     // Keep the marker until cleanup has independently succeeded. Fail closed if
     // either pool cannot close or the exact schema cannot be dropped/verified.
@@ -200,6 +207,9 @@ async function main(): Promise<void> {
   let ctx: HarnessContext | null = null;
   let markerContent: string | null = null;
   let app: ReturnType<typeof createApp> | null = null;
+  let providerService: { executeSyncRun: (actorSubject: string, runId: string) => Promise<unknown> } | null = null;
+  let fixtureSyncPoller: ReturnType<typeof setInterval> | null = null;
+  let fixtureSyncPollInFlight = false;
 
   try {
     const setup = await createHarnessContext(databaseUrl, database);
@@ -211,6 +221,7 @@ async function main(): Promise<void> {
       // Mirror the production boot composition: the provider registry is static
       // code wiring, and csi-mobile is registered with the HOLD transport.
       providerRegistry: USE_PROVIDER_FIXTURE ? createFixtureProviderRegistry() : createBootProviderRegistry(),
+      ...(USE_PROVIDER_FIXTURE ? { providerServiceCreated: (service) => { providerService = service; } } : {}),
       // The fixture adapter is network-free by construction; marking it as an
       // offline provider is what lets the Admin plane acquire its static snapshot.
       providerOfflineProviderIds: USE_PROVIDER_FIXTURE ? [FIXTURE_PROVIDER_ID] : [],
@@ -238,6 +249,20 @@ async function main(): Promise<void> {
 
     const address = await app.listen({ host: "127.0.0.1", port: API_PORT });
     console.log("FASTIFY_API_READY at", address, USE_PROVIDER_FIXTURE ? "PROVIDER_FIXTURE=stub-mobile" : "PROVIDER_FIXTURE=off");
+    if (USE_PROVIDER_FIXTURE) {
+      fixtureSyncPoller = setInterval(() => {
+        if (fixtureSyncPollInFlight) return;
+        fixtureSyncPollInFlight = true;
+        void (async () => {
+          if (!ctx || !providerService) return;
+          const pending = await ctx.scopedPool.query("SELECT id FROM provider_sync_runs WHERE state='pending' ORDER BY created_at LIMIT 10");
+          for (const row of pending.rows as Array<{ id: string }>) {
+            await providerService!.executeSyncRun("browser-admin-tester", row.id);
+          }
+        })().catch((error) => console.error("QA_FIXTURE_SYNC_FAILED", error)).finally(() => { fixtureSyncPollInFlight = false; });
+      }, 100);
+      fixtureSyncPoller.unref();
+    }
   } catch (error) {
     console.error("Error starting test API:", error);
     if (ctx && markerContent !== null) {
@@ -263,6 +288,7 @@ async function main(): Promise<void> {
       process.exit(1);
     }, SHUTDOWN_DEADLINE_MS);
     try {
+      if (fixtureSyncPoller) clearInterval(fixtureSyncPoller);
       await withTimeout("API shutdown", app!.close(), 5_000);
       await cleanupContext(ctx!, databaseUrl, markerContent!);
       clearTimeout(hardExit);

@@ -67,19 +67,20 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
 
   const calls = { count: 0 };
   const legacyCalls = { count: 0 };
+  const budgetCampaign = { ...campaign, maxAttempts: 8 };
   const application = createApp({
     logger: false,
     pool,
     csiIngestionEnabled: true,
     providerNetworkEnabled: false,
     csiMobileNetworkEnabled: true,
-    csiMobileCampaignPolicy: campaign,
+    csiMobileCampaignPolicy: budgetCampaign,
     csiMobileCooldownSeconds: 0,
     csiMobileClient: new MobileCsiClient({ maxRequests: 1, fetchImpl: async () => {
       legacyCalls.count += 1;
       return new Response(JSON.stringify({ giornate_list: {} }), { status: 200, headers: { "content-type": "application/json" } });
     } }),
-    providerRegistry: createBootProviderRegistry({ pool, campaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
+    providerRegistry: createBootProviderRegistry({ pool, campaign: budgetCampaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
     verifyAdminToken: verifier(),
   });
 
@@ -96,15 +97,16 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
     assert.equal(first.json<{ page: { items: { ref: string; kind: string }[] } }>().page.items[0]?.kind, "sport");
     assert.equal(calls.count, 1);
 
-    const exhausted = await application.inject({
-      method: "POST",
-      url: "/api/v1/admin/integrations/providers/csi-mobile/discover",
-      headers: adminHeaders,
-      payload: { parentRef, requestId: requestId() },
-    });
-    assert.equal(exhausted.statusCode, 429, exhausted.payload);
-    assert.equal(exhausted.json<{ error: string }>().error, "csi_mobile_campaign_budget_exhausted");
-    assert.equal(calls.count, 1, "a second generic acquisition must not exceed the durable campaign budget");
+    for (let attempt = 2; attempt <= budgetCampaign.maxAttempts; attempt += 1) {
+      const response = await application.inject({
+        method: "POST",
+        url: "/api/v1/admin/integrations/providers/csi-mobile/discover",
+        headers: adminHeaders,
+        payload: { parentRef, requestId: requestId() },
+      });
+      assert.equal(response.statusCode, 200, `attempt ${attempt}: ${response.payload}`);
+      assert.equal(calls.count, attempt, "each permitted generic acquisition consumes one durable attempt");
+    }
 
     const binding = await application.inject({
       method: "PUT",
@@ -127,7 +129,8 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
     });
     assert.equal(legacy.statusCode, 429, legacy.payload);
     assert.equal(legacy.json<{ error: string }>().error, "csi_mobile_campaign_budget_exhausted");
-    assert.equal(legacyCalls.count, 0, "legacy acquisition shares the generic campaign budget and cannot bypass it");
+    assert.equal(calls.count, 8, "the eighth generic attempt exhausts the campaign-wide budget");
+    assert.equal(legacyCalls.count, 0, "the ninth legacy acquisition shares the generic campaign budget and cannot bypass it");
   } finally {
     await application.close();
     await pool.end();
@@ -335,18 +338,32 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
   await adminPool.query(`CREATE SCHEMA "${schema}"`);
   const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
   await applyMigrations(pool);
+  const seasonId = randomUUID();
+  const competitionId = randomUUID();
+  await pool.query("INSERT INTO seasons(id,label,starts_on,ends_on) VALUES($1,'CSI snapshot season','2026-07-01','2027-06-30')", [seasonId]);
+  await pool.query("INSERT INTO competitions(id,name,category,is_official) VALUES($1,'CSI snapshot league','league',true)", [competitionId]);
+  await pool.query("INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES(1,'MyTeam',$1,now())", [seasonId]);
   const snapshotCampaign = {
     ...campaign,
     campaignId: `snapshot-data-${randomUUID()}`,
     operations: ["snapshot"] as const,
-    maxAttempts: 4,
+    maxAttempts: 8,
   };
   const calls: string[] = [];
+  const legacyCalls = { count: 0 };
   let participantMismatch = false;
+  let releaseFirstFetch!: () => void;
+  let markFirstFetchStarted!: () => void;
+  const firstFetchGate = new Promise<void>((resolve) => { releaseFirstFetch = resolve; });
+  const firstFetchStarted = new Promise<void>((resolve) => { markFirstFetchStarted = resolve; });
   const mobileFetch: MobileFetchLike = async (input) => {
     const url = new URL(input);
     const operation = url.searchParams.get("action") ?? "";
     calls.push(operation);
+    if (calls.length === 1) {
+      markFirstFetchStarted();
+      await firstFetchGate;
+    }
     const filtri = {
       TACSICodiceComitato: url.searchParams.get("TACSICodiceComitato"),
       CODGRUPPO: url.searchParams.get("CODGRUPPO"),
@@ -386,9 +403,15 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
   const application = createApp({
     logger: false,
     pool,
+    csiIngestionEnabled: true,
     providerNetworkEnabled: false,
+    csiMobileNetworkEnabled: true,
     csiMobileCampaignPolicy: snapshotCampaign,
     csiMobileCooldownSeconds: 1,
+    csiMobileClient: new MobileCsiClient({ maxRequests: 1, fetchImpl: async () => {
+      legacyCalls.count += 1;
+      return new Response(JSON.stringify({ giornate_list: {} }), { status: 200, headers: { "content-type": "application/json" } });
+    } }),
     providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 1, mobileFetch }),
     verifyAdminToken: verifier(),
   });
@@ -400,12 +423,51 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
   });
 
   try {
-    const response = await application.inject({
+    const binding = await application.inject({
+      method: "PUT",
+      url: `/api/v1/admin/integrations/csi/bindings/${seasonId}/${competitionId}`,
+      headers: adminHeaders,
+      payload: {
+        seasonSegment: "26",
+        mobileScope: { comitato: scope.committeeCode, campionato: scope.competitionCode, gruppo: scope.sportCode, girone: scope.groupCode },
+        expectedStandingsRows: 2,
+        ourTeam: { namespace: "mobile-team-code", value: "team-1", confidence: "observed" },
+        enabled: true,
+      },
+    });
+    assert.equal(binding.statusCode, 200, binding.payload);
+    const firstSnapshot = application.inject({
       method: "POST",
       url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
       headers: adminHeaders,
       payload: { scopeRef: groupRef, requestId: randomUUID() },
     });
+    await firstFetchStarted;
+    const concurrentSnapshot = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
+      headers: adminHeaders,
+      payload: { scopeRef: groupRef, requestId: randomUUID() },
+    });
+    assert.equal(concurrentSnapshot.statusCode, 429, concurrentSnapshot.payload);
+    assert.equal(concurrentSnapshot.json<{ error: string }>().error, "csi_mobile_acquisition_in_progress");
+    assert.deepEqual(calls, ["incontro_list"], "a concurrent snapshot cannot interleave a source GET");
+    const concurrentLegacy = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/csi/mobile/sync-preview",
+      headers: adminHeaders,
+      payload: {
+        seasonId,
+        competitionId,
+        appVersion: "0.0.0-test",
+        timeZone: "Europe/Rome",
+      },
+    });
+    assert.equal(concurrentLegacy.statusCode, 429, concurrentLegacy.payload);
+    assert.equal(concurrentLegacy.json<{ error: string }>().error, "csi_mobile_acquisition_in_progress");
+    assert.equal(legacyCalls.count, 0, "the legacy route shares the global in-flight lease with snapshot GETs");
+    releaseFirstFetch();
+    const response = await firstSnapshot;
     assert.equal(response.statusCode, 201, response.payload);
     const result = response.json<{
       validAcquisition: boolean;
@@ -436,7 +498,7 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     assert.equal(stopped.statusCode, 409, stopped.payload);
     assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
     assert.equal(calls.length, 4, "the durable STOP prevents any later source request");
-    const attempts = await pool.query<{ count: string }>(
+    const attempts = await pool.query<{ count: string; minimum_gap_ms: number | null }>(
       `SELECT count(*)::text AS count,
               min(gap_ms)::int AS minimum_gap_ms
        FROM (
@@ -448,6 +510,160 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     );
     assert.equal(attempts.rows[0]?.count, "4", "each source document consumes its own durable lease attempt");
     assert.ok(Number(attempts.rows[0]?.minimum_gap_ms) >= 900, "every GET waits for the configured inter-request cooldown");
+  } finally {
+    releaseFirstFetch();
+    await application.close();
+    await pool.end();
+    await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await adminPool.end();
+  }
+});
+
+test("CSI snapshot confirmation imports, binds and applies through sync-now without publishing unapproved data", { skip: !databaseUrl }, async () => {
+  const url = new URL(databaseUrl!);
+  assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname));
+  assert.ok(url.pathname.endsWith("_test"));
+
+  const adminPool = new Pool({ connectionString: databaseUrl });
+  const schema = `csi_provider_vertical_${randomUUID().replaceAll("-", "")}`;
+  await adminPool.query(`CREATE SCHEMA "${schema}"`);
+  const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
+  await applyMigrations(pool);
+  const seasonId = randomUUID();
+  await pool.query("INSERT INTO seasons(id,label,starts_on,ends_on) VALUES($1,'2026/2027','2026-08-01','2027-07-31')", [seasonId]);
+  await pool.query("INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES(1,'MyTeam',$1,now())", [seasonId]);
+
+  const snapshotCampaign = {
+    ...campaign,
+    campaignId: `vertical-${randomUUID()}`,
+    maxAttempts: 4,
+  };
+  const calls: string[] = [];
+  const mobileFetch: MobileFetchLike = async (input) => {
+    const url = new URL(input);
+    const operation = url.searchParams.get("action") ?? "";
+    calls.push(operation);
+    const filtri = {
+      TACSICodiceComitato: url.searchParams.get("TACSICodiceComitato"),
+      CODGRUPPO: url.searchParams.get("CODGRUPPO"),
+      CODICE_CAMPIONATO: url.searchParams.get("CODICE_CAMPIONATO"),
+      GIRONE: url.searchParams.get("GIRONE"),
+    };
+    const body = operation === "incontro_list"
+      ? {
+          filtri,
+          giornate_list: { "day-a": { incontri_list: [{
+            INCONTRO: "match-1",
+            SQUADRA1: "team-1", SQUADRA1_NOME: "MyTeam",
+            SQUADRA2: "team-2", SQUADRA2_NOME: "Opponent",
+            DATA_CALENDARIO: "25/11/2026", DATA_EFFETTIVA: "25/11/2026",
+            ORA_EFFETTIVA: "20:30", CG_NOME: "Palestra",
+            Risultato_finale_squadra1: "2", Risultato_finale_squadra2: "1",
+            _RisultatoUfficialeInserito: 1,
+          }] } },
+        }
+      : { filtri, classifica_list: [
+          { CODICE: "team-1", NOME: "MyTeam", SOCIETA: "Club Home" },
+          { CODICE: "team-2", NOME: "Opponent", SOCIETA: "Club Away" },
+        ] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  let executeQueuedRun: ((actorSubject: string, runId: string) => Promise<{ state: string; appliedCount: number; conflictCount: number; diagnosticsCode: string | null }>) | undefined;
+  const application = createApp({
+    logger: false,
+    pool,
+    providerNetworkEnabled: false,
+    csiMobileCampaignPolicy: snapshotCampaign,
+    csiMobileCooldownSeconds: 0,
+    providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 0, mobileFetch }),
+    providerServiceCreated: (service) => { executeQueuedRun = service.executeSyncRun.bind(service); },
+    verifyAdminToken: verifier(),
+  });
+  const groupRef = encodeCsiMobileRef({
+    kind: "group", code: scope.groupCode,
+    parent: { kind: "competition", code: scope.competitionCode,
+      parent: { kind: "sport", code: scope.sportCode,
+        parent: { kind: "committee", code: scope.committeeCode } } },
+  });
+
+  try {
+    const headers = adminHeaders;
+    const snapshotResponse = await application.inject({
+      method: "POST", url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots", headers,
+      payload: { scopeRef: groupRef, requestId: randomUUID() },
+    });
+    assert.equal(snapshotResponse.statusCode, 201, snapshotResponse.payload);
+    const snapshot = snapshotResponse.json<{ snapshotId: string; participants: { ref: string }[] }>();
+    assert.deepEqual(snapshot.participants.map(({ ref }) => ref), ["team-1", "team-2"]);
+
+    const invalidTimeZoneImport = await application.inject({
+      method: "POST", url: "/api/v1/admin/competitions/import", headers,
+      payload: {
+        providerId: "csi-mobile", sourceRef: { ref: groupRef }, snapshotId: snapshot.snapshotId,
+        seasonId, ourParticipantRef: "team-1", timeZone: "Mars/Olympus",
+        competitionMetadata: { name: "CSI Test Competition", category: "league", isOfficial: true },
+        requestId: randomUUID(),
+      },
+    });
+    assert.equal(invalidTimeZoneImport.statusCode, 422, invalidTimeZoneImport.payload);
+    assert.equal(invalidTimeZoneImport.json<{ error: string }>().error, "provider_time_zone_invalid");
+
+    const importedResponse = await application.inject({
+      method: "POST", url: "/api/v1/admin/competitions/import", headers,
+      payload: {
+        providerId: "csi-mobile", sourceRef: { ref: groupRef }, snapshotId: snapshot.snapshotId,
+        seasonId, ourParticipantRef: "team-1",
+        competitionMetadata: { name: "CSI Test Competition", category: "league", isOfficial: true },
+        timeZone: "Europe/Rome",
+        requestId: randomUUID(),
+      },
+    });
+    assert.equal(importedResponse.statusCode, 201, importedResponse.payload);
+    const imported = importedResponse.json<{ competitionId: string; bindingId: string; matchIds: string[] }>();
+    assert.equal(imported.matchIds.length, 1);
+    const bindingReadback = await application.inject({
+      method: "GET", url: `/api/v1/admin/competitions/${imported.competitionId}/provider-binding`, headers,
+    });
+    assert.equal(bindingReadback.statusCode, 200, bindingReadback.payload);
+    assert.equal(bindingReadback.json<{ binding: { timeZone: string | null } }>().binding.timeZone, "Europe/Rome");
+
+    const queuedResponse = await application.inject({
+      method: "POST", url: `/api/v1/admin/competitions/${imported.competitionId}/sync-now`, headers,
+      payload: { requestId: randomUUID() },
+    });
+    assert.equal(queuedResponse.statusCode, 202, queuedResponse.payload);
+    const queued = queuedResponse.json<{ runId: string; state: string }>();
+    assert.equal(queued.state, "pending");
+    assert.ok(executeQueuedRun, "the integration captures the service execution seam");
+    const completed = await executeQueuedRun("admin:provider-transport-test", queued.runId);
+    assert.equal(completed.state, "completed");
+    assert.equal(completed.appliedCount, 1, JSON.stringify(completed));
+    assert.deepEqual(calls, ["incontro_list", "classifica", "incontro_list", "classifica"]);
+
+    const readback = await pool.query<{ home_score: number; away_score: number; source_kind: string }>(
+      `SELECT result.home_score,result.away_score,result.source_kind
+       FROM match_results result WHERE result.match_id=$1`, [imported.matchIds[0]],
+    );
+    assert.deepEqual(readback.rows[0], { home_score: 2, away_score: 1, source_kind: "external_official" });
+    const timezoneAudit = await pool.query<{ changes: { timeZone?: string | null } }>(
+      `SELECT changes FROM audit_events WHERE entity_type='competition' AND entity_id=$1
+       AND operation='provider_competition_imported'`, [imported.competitionId],
+    );
+    assert.equal(timezoneAudit.rows[0]?.changes.timeZone, "Europe/Rome");
+    const leaseActors = await pool.query<{ actor_subject: string; count: string }>(
+      `SELECT actor_subject,count(*)::text AS count FROM audit_events
+       WHERE entity_type='csi_mobile_network' AND operation='mobile_network_attempt'
+         AND changes->>'campaignId'=$1 GROUP BY actor_subject`, [snapshotCampaign.campaignId],
+    );
+    assert.deepEqual(leaseActors.rows, [{ actor_subject: "admin:provider-transport-test", count: "4" }],
+      "snapshot and sync acquisitions keep the verified Admin subject in the guard journal");
+
+    const publicStats = await application.inject({ method: "GET", url: "/api/v1/public/stats" });
+    assert.equal(publicStats.statusCode, 200, publicStats.payload);
+    assert.equal(publicStats.json<{ team: { recordedMatches: number } }>().team.recordedMatches, 0,
+      "provider apply alone does not publish an imported match to anonymous readers");
+    assert.doesNotMatch(publicStats.body, /Opponent|2-1/);
   } finally {
     await application.close();
     await pool.end();

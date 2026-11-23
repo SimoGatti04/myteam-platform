@@ -572,6 +572,9 @@ export class ProviderService {
 
   async importCompetition(actor: AdminActor, request: CompetitionImportRequest): Promise<CompetitionImportResponse> {
     this.adapter(request.providerId);
+    if (request.timeZone !== undefined && request.timeZone !== null && !isValidIanaTimeZone(request.timeZone)) {
+      throw new DomainError(422, "provider_time_zone_invalid");
+    }
     const competitionMetadata = request.competitionMetadata === undefined ? undefined : {
       name: request.competitionMetadata.name.trim(),
       category: request.competitionMetadata.category,
@@ -584,6 +587,7 @@ export class ProviderService {
     const digest = stableDigest({
       providerId: request.providerId, sourceRef: request.sourceRef, snapshotId: request.snapshotId,
       seasonId: request.seasonId, ourParticipantRef: request.ourParticipantRef, competitionMetadata,
+      timeZone: request.timeZone ?? null,
     });
     const client = await this.pool.connect();
     try {
@@ -656,11 +660,11 @@ export class ProviderService {
       await client.query(
         `INSERT INTO provider_bindings
           (id, competition_id, provider_id, source_ref, our_external_participant_ref,
-           bound_at_utc, cutoff_at_utc, actor_subject, request_id)
-         VALUES ($1, $2, $3, $4::jsonb, $5, transaction_timestamp(), transaction_timestamp(), $6, $7)`,
+           bound_at_utc, cutoff_at_utc, actor_subject, request_id, time_zone)
+         VALUES ($1, $2, $3, $4::jsonb, $5, transaction_timestamp(), transaction_timestamp(), $6, $7, $8)`,
         [
           bindingId, competitionId, request.providerId, JSON.stringify(request.sourceRef),
-          request.ourParticipantRef, actor.subject, request.requestId,
+          request.ourParticipantRef, actor.subject, request.requestId, request.timeZone ?? null,
         ],
       );
 
@@ -722,6 +726,7 @@ export class ProviderService {
         providerId: request.providerId, snapshotId: request.snapshotId, bindingId,
         participants: participantIds.size, matches: matchIds.length,
         competitionMetadata: competition,
+        timeZone: request.timeZone ?? null,
       });
       await client.query("COMMIT");
       return response;
@@ -851,7 +856,7 @@ export class ProviderService {
 
     try {
       const adapter = this.adapter(row.provider_id);
-      const snapshot = await adapter.snapshot({ now: this.clock() }, { scopeRef });
+      const snapshot = await adapter.snapshot({ now: this.clock(), actorSubject }, { scopeRef });
       const snapshotId = randomUUID();
       const officiality = aggregateOfficiality(snapshot.officiality, snapshot.normalizedData);
       await this.pool.query(

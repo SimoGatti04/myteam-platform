@@ -90,7 +90,7 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
     app.post(`${prefix}/competitions/import`, {
       schema: { body: CompetitionImportRequestSchema },
       preValidation: async (request) => rejectUnknownBody(request.body, [
-        "providerId", "sourceRef", "snapshotId", "seasonId", "ourParticipantRef", "competitionMetadata", "requestId",
+        "providerId", "sourceRef", "snapshotId", "seasonId", "ourParticipantRef", "competitionMetadata", "timeZone", "requestId",
       ]),
       preHandler: admin,
     }, async (request, reply) => {

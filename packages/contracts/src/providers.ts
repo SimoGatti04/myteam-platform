@@ -118,6 +118,7 @@ export const CompetitionImportRequestSchema = Type.Object(
     seasonId: UuidSchema,
     ourParticipantRef: Type.String({ minLength: 1, maxLength: 200 }),
     competitionMetadata: Type.Optional(CompetitionImportMetadataSchema),
+    timeZone: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 64 }), Type.Null()])),
     requestId: UuidSchema,
   },
   { additionalProperties: false },
