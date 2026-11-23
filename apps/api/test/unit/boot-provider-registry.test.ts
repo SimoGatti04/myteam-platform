@@ -44,7 +44,7 @@ test("HOLD is visible in the provider list without pretending the provider is us
   assert.equal(csi.holdReason, "provider_access_hold");
 });
 
-test("a snapshot-only CSI campaign does not advertise the still-held snapshot transport as enabled", () => {
+test("a snapshot-only CSI campaign does not advertise the incomplete discovery-to-snapshot workflow as enabled", () => {
   const campaign = {
     enabled: true as const,
     campaignId: "snapshot-only-test",
