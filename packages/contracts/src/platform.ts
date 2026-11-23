@@ -137,6 +137,10 @@ export const PlayerSchema = Type.Object(
 );
 
 export const AdminPlayersSchema = Type.Array(PlayerSchema);
+export const PlayerDeleteResponseSchema = Type.Object(
+  { deleted: Type.Literal(true) },
+  { additionalProperties: false },
+);
 
 export const RosterMembershipCreateRequestSchema = Type.Object(
   {
@@ -632,6 +636,7 @@ export type PublicTeamDto = Static<typeof PublicTeamSchema>;
 export type PlayerCreateRequest = Static<typeof PlayerCreateRequestSchema>;
 export type PlayerCorrectionRequest = Static<typeof PlayerCorrectionRequestSchema>;
 export type PlayerDto = Static<typeof PlayerSchema>;
+export type PlayerDeleteResponse = Static<typeof PlayerDeleteResponseSchema>;
 export type AdminPlayersDto = Static<typeof AdminPlayersSchema>;
 export type RosterMembershipCreateRequest = Static<typeof RosterMembershipCreateRequestSchema>;
 export type SeasonRosterInitializeRequest =

@@ -1572,6 +1572,43 @@ export class PlatformService {
     });
   }
 
+  async deletePlayer(id: string, actor: AdminActor): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const current = (await client.query<PlayerRow>(
+        `SELECT id, display_name, first_name, last_name
+         FROM players
+         WHERE id = $1
+         FOR UPDATE`,
+        [id],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "player_not_found");
+
+      // Photo metadata is polymorphic and therefore has no player FK.
+      const photo = await client.query(
+        `SELECT 1 FROM current_media_photos
+         WHERE resource_type = 'player' AND resource_id = $1
+         FOR UPDATE`,
+        [id],
+      );
+      if (photo.rowCount) throw new DomainError(409, "player_in_use");
+
+      try {
+        await client.query("DELETE FROM players WHERE id = $1", [id]);
+      } catch (error) {
+        // All relational player references use ON DELETE RESTRICT. Preserve the
+        // data and return one stable domain response without leaking table names.
+        if (isPostgresErrorCode(error, "23503")) throw new DomainError(409, "player_in_use");
+        throw error;
+      }
+
+      await appendAudit(client, actor, "player", id, "delete", {
+        firstName: { before: current.first_name, after: null },
+        lastName: { before: current.last_name, after: null },
+        displayName: { before: current.display_name, after: null },
+      });
+    });
+  }
+
   async initializeSeasonRoster(
     seasonId: string,
     input: SeasonRosterInitializeRequest,

@@ -33,6 +33,7 @@ import {
   AdminPollsSchema,
   PlayerCreateRequestSchema,
   PlayerCorrectionRequestSchema,
+  PlayerDeleteResponseSchema,
   PlayerSchema,
   PollAnnounceRequestSchema,
   PollCancelRequestSchema,
@@ -262,6 +263,20 @@ export function registerPlatformRoutes(
           },
         },
         async (request) => service.correctPlayer(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.delete<{ Params: { id: string } }>(
+        "/players/:id",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } }, additionalProperties: false },
+            response: { 200: PlayerDeleteResponseSchema, ...errorResponses },
+          },
+        },
+        async (request) => {
+          await service.deletePlayer(request.params.id, requireActor(request));
+          return { deleted: true as const };
+        },
       );
 
       admin.get<{ Querystring: AdminRosterMembershipsQuery }>(
