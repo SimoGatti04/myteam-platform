@@ -228,3 +228,49 @@ test("a source failure opens a durable circuit that survives a restart", { skip:
     await data.cleanup();
   }
 });
+
+test("a failed stop-journal write leaves the acquisition unresolved and blocks later network calls", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const failed = { calls: 0 };
+  const first = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response("denied", { status: 403 }), failed),
+  });
+  const healthy = { calls: 0 };
+  const second = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), healthy),
+  });
+  try {
+    await bindMobile(first, data);
+    await data.pool.query(`
+      CREATE FUNCTION reject_csi_stop_journal() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.operation = 'mobile_network_stopped' THEN
+          RAISE EXCEPTION 'simulated guard journal failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER reject_csi_stop_journal BEFORE INSERT ON audit_events
+      FOR EACH ROW EXECUTE FUNCTION reject_csi_stop_journal();
+    `);
+
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
+    const failedResponse = await first.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(failedResponse.statusCode, 502, failedResponse.payload);
+    assert.equal(failed.calls, 1);
+    await first.close();
+
+    const blocked = await second.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(blocked.statusCode, 409, blocked.payload);
+    assert.equal(blocked.json<{ error: string }>().error, "csi_mobile_guard_state_uncertain");
+    assert.equal(healthy.calls, 0, "an unresolved journal entry blocks acquisition after a restart");
+  } finally {
+    await first.close();
+    await second.close();
+    await data.cleanup();
+  }
+});
