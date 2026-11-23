@@ -22,6 +22,7 @@ import { DomainError } from "./errors.js";
  */
 export const CSI_MOBILE_NETWORK_ENTITY = "csi_mobile_network";
 const ATTEMPT_OPERATION = "mobile_network_attempt";
+const ATTEMPT_OUTCOME_OPERATION = "mobile_network_attempt_outcome";
 const STOP_OPERATION = "mobile_network_stopped";
 const GUARD_JOURNAL_VERSION = "2";
 /**
@@ -84,12 +85,17 @@ export async function acquireCsiMobileNetworkLease(
     }
 
     const uncertain = await client.query(
-      `SELECT 1 FROM audit_events
-         WHERE entity_type=$1 AND operation=$2
-           AND changes->>'guardJournalVersion'=$3
-           AND changes->>'outcome'='started'
+      `SELECT 1 FROM audit_events attempt
+         WHERE attempt.entity_type=$1 AND attempt.operation=$2
+           AND attempt.changes->>'guardJournalVersion'=$3
+           AND NOT EXISTS (
+             SELECT 1 FROM audit_events outcome
+               WHERE outcome.entity_type=attempt.entity_type
+                 AND outcome.entity_id=attempt.id::text
+                 AND outcome.operation=$4
+           )
          LIMIT 1`,
-      [CSI_MOBILE_NETWORK_ENTITY, ATTEMPT_OPERATION, GUARD_JOURNAL_VERSION],
+      [CSI_MOBILE_NETWORK_ENTITY, ATTEMPT_OPERATION, GUARD_JOURNAL_VERSION, ATTEMPT_OUTCOME_OPERATION],
     );
     if ((uncertain.rowCount ?? 0) > 0) {
       throw new DomainError(409, "csi_mobile_guard_state_uncertain");
@@ -118,7 +124,7 @@ export async function acquireCsiMobileNetworkLease(
         ATTEMPT_OPERATION,
         SOURCE_KIND,
         actorSubject,
-        JSON.stringify({ surface: "mobile-api", guardJournalVersion: GUARD_JOURNAL_VERSION, outcome: "started" }),
+        JSON.stringify({ surface: "mobile-api", guardJournalVersion: GUARD_JOURNAL_VERSION }),
       ],
     );
 
@@ -128,10 +134,10 @@ export async function acquireCsiMobileNetworkLease(
           const stopRecorded = await recordStop(client, scopeKey, actorSubject, outcome.reason)
             .then(() => true, () => false);
           if (stopRecorded) {
-            await recordAttemptOutcome(client, attemptId, "failed").catch(() => undefined);
+            await recordAttemptOutcome(client, attemptId, actorSubject, "failed").catch(() => undefined);
           }
         } else {
-          await recordAttemptOutcome(client, attemptId, "succeeded").catch(() => undefined);
+          await recordAttemptOutcome(client, attemptId, actorSubject, "succeeded").catch(() => undefined);
         }
         await unlock(client).catch(() => undefined);
         releaseClient(client);
@@ -144,11 +150,17 @@ export async function acquireCsiMobileNetworkLease(
   }
 }
 
-async function recordAttemptOutcome(client: PoolClient, attemptId: string, outcome: "failed" | "succeeded"): Promise<void> {
+async function recordAttemptOutcome(
+  client: PoolClient,
+  attemptId: string,
+  actorSubject: string,
+  outcome: "failed" | "succeeded",
+): Promise<void> {
   await client.query(
-    `UPDATE audit_events SET changes=changes || $2::jsonb
-       WHERE id=$1 AND entity_type=$3 AND operation=$4`,
-    [attemptId, JSON.stringify({ outcome }), CSI_MOBILE_NETWORK_ENTITY, ATTEMPT_OPERATION],
+    `INSERT INTO audit_events(id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes)
+     VALUES($1,$2,$3,$4,$5,$6,NULL,$7::jsonb)`,
+    [randomUUID(), CSI_MOBILE_NETWORK_ENTITY, attemptId, ATTEMPT_OUTCOME_OPERATION, SOURCE_KIND, actorSubject,
+      JSON.stringify({ outcome })],
   );
 }
 

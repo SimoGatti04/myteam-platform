@@ -192,6 +192,10 @@ test("a prudent per-binding cooldown blocks rapid repeats", { skip: !databaseUrl
     const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
     const first = await application.inject({ method: "POST", url: previewPath, headers, payload });
     assert.equal(first.statusCode, 200, first.payload);
+    const journal = await data.pool.query<{ id: string; operation: string; entity_id: string; changes: Record<string, unknown> }>(
+      "SELECT id,operation,entity_id,changes FROM audit_events WHERE entity_type='csi_mobile_network' ORDER BY recorded_at,id",
+    );
+    assert.deepEqual(journal.rows.map((row) => row.operation), ["mobile_network_attempt", "mobile_network_attempt_outcome"]);
     const second = await application.inject({ method: "POST", url: previewPath, headers, payload });
     assert.equal(second.statusCode, 429, second.payload);
     assert.equal(second.json<{ error: string }>().error, "csi_mobile_cooldown_active");
@@ -256,6 +260,13 @@ test("a failed stop-journal write leaves the acquisition unresolved and blocks l
       $$;
       CREATE TRIGGER reject_csi_stop_journal BEFORE INSERT ON audit_events
       FOR EACH ROW EXECUTE FUNCTION reject_csi_stop_journal();
+      CREATE FUNCTION reject_csi_journal_update() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        RAISE EXCEPTION 'guard journal is append-only';
+      END;
+      $$;
+      CREATE TRIGGER reject_csi_journal_update BEFORE UPDATE ON audit_events
+      FOR EACH ROW EXECUTE FUNCTION reject_csi_journal_update();
     `);
 
     const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
