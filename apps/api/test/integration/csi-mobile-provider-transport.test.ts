@@ -339,9 +339,10 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     ...campaign,
     campaignId: `snapshot-data-${randomUUID()}`,
     operations: ["snapshot"] as const,
-    maxAttempts: 2,
+    maxAttempts: 4,
   };
   const calls: string[] = [];
+  let participantMismatch = false;
   const mobileFetch: MobileFetchLike = async (input) => {
     const url = new URL(input);
     const operation = url.searchParams.get("action") ?? "";
@@ -373,10 +374,12 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
         }
       : {
           filtri,
-          classifica_list: [
-            { CODICE: "team-1", NOME: "Home", SOCIETA: "Club Home" },
-            { CODICE: "team-2", NOME: "Away", SOCIETA: "Club Away" },
-          ],
+          classifica_list: participantMismatch
+            ? [{ CODICE: "team-1", NOME: "Home", SOCIETA: "Club Home" }]
+            : [
+                { CODICE: "team-1", NOME: "Home", SOCIETA: "Club Home" },
+                { CODICE: "team-2", NOME: "Away", SOCIETA: "Club Away" },
+              ],
         };
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   };
@@ -413,11 +416,30 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     assert.equal(result.requiresCompetitionMetadata, true);
     assert.deepEqual(result.participants.map(({ ref }) => ref), ["team-2", "team-1"], "snapshot summary is ordered by display name");
     assert.deepEqual(calls, ["incontro_list", "classifica"]);
+    participantMismatch = true;
+    const inconsistent = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
+      headers: adminHeaders,
+      payload: { scopeRef: groupRef, requestId: randomUUID() },
+    });
+    assert.equal(inconsistent.statusCode, 502, inconsistent.payload);
+    assert.equal(inconsistent.json<{ error: string }>().error, "csi_mobile_snapshot_incomplete");
+    assert.deepEqual(calls, ["incontro_list", "classifica", "incontro_list", "classifica"]);
+    const stopped = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
+      headers: adminHeaders,
+      payload: { scopeRef: groupRef, requestId: randomUUID() },
+    });
+    assert.equal(stopped.statusCode, 409, stopped.payload);
+    assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
+    assert.equal(calls.length, 4, "the durable STOP prevents any later source request");
     const attempts = await pool.query<{ count: string }>(
       "SELECT count(*)::text AS count FROM audit_events WHERE entity_type='csi_mobile_network' AND operation='mobile_network_attempt' AND changes->>'campaignId'=$1",
       [snapshotCampaign.campaignId],
     );
-    assert.equal(attempts.rows[0]?.count, "2", "each source document consumes its own durable lease attempt");
+    assert.equal(attempts.rows[0]?.count, "4", "each source document consumes its own durable lease attempt");
   } finally {
     await application.close();
     await pool.end();
