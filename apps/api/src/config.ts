@@ -19,7 +19,7 @@ export interface ServerConfig {
    * the serial cooldown guard, it never bypasses the per-attempt budget.
    */
   csiMobileNetworkEnabled: boolean;
-  /** Prudent, configurable cooldown between network attempts on one binding. */
+  /** Prudent, configurable cooldown between any two mobile network attempts. */
   csiMobileCooldownSeconds: number;
   /**
    * D4/W9: LIVE acquisition stays disabled unless explicitly enabled. Legacy
@@ -36,7 +36,7 @@ export interface OidcAdminConfig {
   jwksUrl?: string;
 }
 
-/** Default cooldown between two `mobile-api` attempts on the same binding. */
+/** Default installation-wide cooldown between `mobile-api` attempts. */
 export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 45;
 const MAX_CSI_MOBILE_COOLDOWN_SECONDS = 86_400;
 

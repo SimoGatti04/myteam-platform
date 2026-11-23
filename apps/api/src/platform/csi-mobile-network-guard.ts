@@ -12,7 +12,7 @@ import { DomainError } from "./errors.js";
  * restarts and concurrent admin sessions:
  *
  * - single global in-flight acquisition (schema-scoped advisory lock);
- * - a configurable prudent cooldown per binding;
+ * - a configurable global cooldown between mobile acquisitions;
  * - an immediate, durable circuit stop after any failed attempt;
  * - every attempt is recorded, so the budget is observable and never reset by
  *   constructing a new client.
@@ -55,7 +55,7 @@ export function csiMobileStopReason(error: unknown): string {
 /**
  * Acquires the serial lease before any HTTP client is created. Throws a
  * `DomainError` (429/409) when another acquisition is in flight, the durable
- * circuit is open, or the binding cooldown is still active.
+ * circuit is open, or the installation-wide cooldown is still active.
  */
 export async function acquireCsiMobileNetworkLease(
   pool: Pick<Pool, "connect">,
@@ -104,10 +104,10 @@ export async function acquireCsiMobileNetworkLease(
     if (cooldownSeconds > 0) {
       const cooling = await client.query(
         `SELECT 1 FROM audit_events
-           WHERE entity_type=$1 AND entity_id=$2 AND operation=$3
-             AND recorded_at > now() - make_interval(secs => $4)
+           WHERE entity_type=$1 AND operation=$2
+             AND recorded_at > now() - make_interval(secs => $3)
            LIMIT 1`,
-        [CSI_MOBILE_NETWORK_ENTITY, scopeKey, ATTEMPT_OPERATION, cooldownSeconds],
+        [CSI_MOBILE_NETWORK_ENTITY, ATTEMPT_OPERATION, cooldownSeconds],
       );
       if ((cooling.rowCount ?? 0) > 0) {
         throw new DomainError(429, "csi_mobile_cooldown_active");

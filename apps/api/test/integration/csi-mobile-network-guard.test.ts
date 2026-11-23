@@ -215,24 +215,34 @@ test("the serial guard is global across distinct bindings", { skip: !databaseUrl
   }
 });
 
-test("a prudent per-binding cooldown blocks rapid repeats", { skip: !databaseUrl }, async () => {
+test("the global cooldown blocks rapid repeats across distinct bindings", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const calls = { calls: 0 };
   const client = stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls);
   const application = app(data, { networkEnabled: true, cooldownSeconds: 300, client });
+  const otherCompetitionId = randomUUID();
+  const other = { ...data, competitionId: otherCompetitionId };
   try {
+    await data.pool.query(
+      "INSERT INTO competitions(id,name,category,is_official) VALUES($1,'Other CSI league','league',true)",
+      [otherCompetitionId],
+    );
     await bindMobile(application, data);
-    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
-    const first = await application.inject({ method: "POST", url: previewPath, headers, payload });
+    await bindMobile(application, other);
+    const request = (competitionId: string) => application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId, appVersion: "0.0.0-test" },
+    });
+    const first = await request(data.competitionId);
     assert.equal(first.statusCode, 200, first.payload);
     const journal = await data.pool.query<{ id: string; operation: string; entity_id: string; changes: Record<string, unknown> }>(
       "SELECT id,operation,entity_id,changes FROM audit_events WHERE entity_type='csi_mobile_network' ORDER BY recorded_at,id",
     );
     assert.deepEqual(journal.rows.map((row) => row.operation), ["mobile_network_attempt", "mobile_network_attempt_outcome"]);
-    const second = await application.inject({ method: "POST", url: previewPath, headers, payload });
+    const second = await request(otherCompetitionId);
     assert.equal(second.statusCode, 429, second.payload);
     assert.equal(second.json<{ error: string }>().error, "csi_mobile_cooldown_active");
-    assert.equal(calls.calls, 1);
+    assert.equal(calls.calls, 1, "a second binding cannot bypass the installation-wide cooldown");
   } finally {
     await application.close();
     await data.cleanup();

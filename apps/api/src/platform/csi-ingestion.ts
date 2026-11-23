@@ -146,7 +146,7 @@ export interface CsiMobilePreviewRequest {
 
 /** Runtime knobs for the `mobile-api` surface; never supplied by an HTTP request. */
 export interface CsiMobileRuntimeConfig {
-  /** Prudent cooldown between two attempts on the same binding. */
+  /** Prudent installation-wide cooldown between mobile attempts. */
   cooldownSeconds: number;
   /** Builds the transport for one guarded attempt; defaults to the real client. */
   clientFactory: () => MobileCsiClient;
@@ -308,7 +308,7 @@ export interface CsiRouteRuntimeOptions {
   htmlNetworkEnabled?: boolean;
   /** Enables the real `mobile-api` transport; off by default. */
   mobileNetworkEnabled?: boolean;
-  /** Prudent cooldown between `mobile-api` attempts on one binding. */
+  /** Prudent installation-wide cooldown between `mobile-api` attempts. */
   mobileCooldownSeconds?: number;
 }
 

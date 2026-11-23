@@ -26,7 +26,7 @@ export interface AppOptions {
   csiHtmlNetworkEnabled?: boolean;
   /** `mobile-api` network transport; off by default. */
   csiMobileNetworkEnabled?: boolean;
-  /** Prudent cooldown between `mobile-api` attempts on one binding. */
+  /** Prudent cooldown between any two `mobile-api` attempts. */
   csiMobileCooldownSeconds?: number;
   /** Server-side acquisition dependency; never supplied by an HTTP request. */
   csiDocumentClient?: DocumentClient;
