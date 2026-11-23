@@ -170,7 +170,8 @@ interface ImportMatch {
   venue?: string | null; status?: MatchStatusResponse;
 }
 interface ImportPayload {
-  competition: { name: string; category: string; isOfficial: boolean };
+  competition?: { name: string; category: string; isOfficial: boolean };
+  suggestedCompetitionName?: string;
   participants: ImportParticipant[];
   matches: ImportMatch[];
   officiality?: { byMatch?: Record<string, string> };
@@ -182,9 +183,15 @@ const MATCH_STATUSES = new Set(["scheduled", "to_be_scheduled", "postponed", "ca
 function parseImportPayload(data: unknown): ImportPayload {
   const payload = data as Partial<ImportPayload> | null;
   const competition = payload?.competition;
-  if (!competition || typeof competition.name !== "string" || !competition.name.trim()
+  if (competition !== undefined && (!competition || typeof competition.name !== "string"
+    || !competition.name.trim() || competition.name.trim().length > 120
     || typeof competition.category !== "string" || !CATEGORIES.has(competition.category)
-    || typeof competition.isOfficial !== "boolean") {
+    || typeof competition.isOfficial !== "boolean")) {
+    throw new DomainError(422, "provider_snapshot_invalid");
+  }
+  const suggestedCompetitionName = payload?.suggestedCompetitionName;
+  if (suggestedCompetitionName !== undefined && (typeof suggestedCompetitionName !== "string"
+    || suggestedCompetitionName.trim().length > 120)) {
     throw new DomainError(422, "provider_snapshot_invalid");
   }
   const participants = payload?.participants;
@@ -238,7 +245,11 @@ function parseImportPayload(data: unknown): ImportPayload {
   });
   const officiality = payload?.officiality;
   return {
-    competition: { name: competition.name.trim(), category: competition.category, isOfficial: competition.isOfficial },
+    ...(competition === undefined ? {} : {
+      competition: { name: competition.name.trim(), category: competition.category, isOfficial: competition.isOfficial },
+    }),
+    ...(typeof suggestedCompetitionName === "string" && suggestedCompetitionName.trim()
+      ? { suggestedCompetitionName: suggestedCompetitionName.trim() } : {}),
     participants: parsedParticipants,
     matches: parsedMatches,
     ...(officiality === undefined ? {} : { officiality: { ...officiality } }),
@@ -388,9 +399,13 @@ export class ProviderService {
     );
     let participants: ProviderSnapshotSummaryDto["participants"] = [];
     let participantsAvailable = false;
+    let requiresCompetitionMetadata = true;
+    let suggestedCompetitionName: string | null = null;
     if (snapshot.validAcquisition) {
       try {
         const payload = parseImportPayload(snapshot.normalizedData);
+        requiresCompetitionMetadata = payload.competition === undefined;
+        suggestedCompetitionName = payload.suggestedCompetitionName ?? payload.competition?.name ?? null;
         participants = payload.participants
           .map(({ ref, displayName, clubName }) => ({
             ref,
@@ -406,6 +421,8 @@ export class ProviderService {
     return {
       snapshotId: id,
       validAcquisition: snapshot.validAcquisition,
+      requiresCompetitionMetadata,
+      suggestedCompetitionName,
       participantsAvailable,
       participants,
       officiality: officiality.summary,
@@ -555,9 +572,18 @@ export class ProviderService {
 
   async importCompetition(actor: AdminActor, request: CompetitionImportRequest): Promise<CompetitionImportResponse> {
     this.adapter(request.providerId);
+    const competitionMetadata = request.competitionMetadata === undefined ? undefined : {
+      name: request.competitionMetadata.name.trim(),
+      category: request.competitionMetadata.category,
+      isOfficial: request.competitionMetadata.isOfficial,
+    };
+    if (competitionMetadata && (!competitionMetadata.name || competitionMetadata.name.length > 120
+      || !CATEGORIES.has(competitionMetadata.category) || typeof competitionMetadata.isOfficial !== "boolean")) {
+      throw new DomainError(422, "provider_competition_metadata_invalid");
+    }
     const digest = stableDigest({
       providerId: request.providerId, sourceRef: request.sourceRef, snapshotId: request.snapshotId,
-      seasonId: request.seasonId, ourParticipantRef: request.ourParticipantRef,
+      seasonId: request.seasonId, ourParticipantRef: request.ourParticipantRef, competitionMetadata,
     });
     const client = await this.pool.connect();
     try {
@@ -573,16 +599,19 @@ export class ProviderService {
       }
 
       const snapshot = await client.query<{
-        provider_id: string; status: string; valid_acquisition: boolean; normalized_data: unknown;
+        provider_id: string; scope_ref: string; status: string; valid_acquisition: boolean; normalized_data: unknown;
         officiality_by_match: Record<string, string>; expires_at: Date | null;
       }>(
-        `SELECT provider_id, status, valid_acquisition, normalized_data, officiality_by_match, expires_at
+        `SELECT provider_id, scope_ref, status, valid_acquisition, normalized_data, officiality_by_match, expires_at
          FROM provider_snapshots WHERE id=$1 FOR SHARE`,
         [request.snapshotId],
       );
       const snap = snapshot.rows[0];
       if (!snap) throw new DomainError(404, "provider_snapshot_not_found");
       if (snap.provider_id !== request.providerId) throw new DomainError(422, "provider_snapshot_scope_mismatch");
+      if (typeof request.sourceRef.ref !== "string" || request.sourceRef.ref !== snap.scope_ref) {
+        throw new DomainError(422, "provider_snapshot_scope_mismatch");
+      }
       if (snap.status !== "available" || (snap.expires_at !== null && snap.expires_at.getTime() <= this.clock().getTime())) {
         throw new DomainError(409, "provider_snapshot_stale");
       }
@@ -596,12 +625,14 @@ export class ProviderService {
       if (!payload.participants.some((participant) => participant.ref === request.ourParticipantRef)) {
         throw new DomainError(422, "provider_participant_unknown");
       }
+      const competition = competitionMetadata ?? payload.competition;
+      if (!competition) throw new DomainError(422, "provider_competition_metadata_required");
 
       const competitionId = randomUUID();
       await client.query(
         `INSERT INTO competitions (id, name, category, is_official, season_id)
          VALUES ($1, $2, $3, $4, $5)`,
-        [competitionId, payload.competition.name, payload.competition.category, payload.competition.isOfficial, request.seasonId],
+        [competitionId, competition.name, competition.category, competition.isOfficial, request.seasonId],
       );
 
       const participantIds = new Map<string, string>();
@@ -664,7 +695,7 @@ export class ProviderService {
             (id, season_id, opponent_id, competition_id, is_official, scheduled_at, scheduled_date, scheduled_time, venue, status,
              home_participant_id, away_participant_id)
            VALUES ($1, $2, NULL, $3, $4, NULL, $5, $6, $7, $8, $9, $10)`,
-          [matchId, request.seasonId, competitionId, payload.competition.isOfficial, scheduledDate, scheduledTime,
+          [matchId, request.seasonId, competitionId, competition.isOfficial, scheduledDate, scheduledTime,
             match.venue ?? null, status, homeId, awayId],
         );
         await client.query(
@@ -690,6 +721,7 @@ export class ProviderService {
       await appendAudit(client, actor, "competition", competitionId, "provider_competition_imported", {
         providerId: request.providerId, snapshotId: request.snapshotId, bindingId,
         participants: participantIds.size, matches: matchIds.length,
+        competitionMetadata: competition,
       });
       await client.query("COMMIT");
       return response;

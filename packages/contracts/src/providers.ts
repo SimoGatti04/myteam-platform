@@ -1,4 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
+import { CompetitionCategorySchema } from "./platform.js";
 
 const UuidSchema = Type.String({ format: "uuid" });
 const DateTimeSchema = Type.String({ format: "date-time" });
@@ -81,6 +82,8 @@ export const ProviderSnapshotSummarySchema = Type.Object(
   {
     snapshotId: UuidSchema,
     validAcquisition: Type.Boolean(),
+    requiresCompetitionMetadata: Type.Boolean(),
+    suggestedCompetitionName: Type.Union([Type.String({ maxLength: 120 }), Type.Null()]),
     participantsAvailable: Type.Boolean(),
     participants: Type.Array(Type.Object(
       {
@@ -98,6 +101,15 @@ export const ProviderSnapshotSummarySchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const CompetitionImportMetadataSchema = Type.Object(
+  {
+    name: Type.String({ minLength: 1, maxLength: 120 }),
+    category: CompetitionCategorySchema,
+    isOfficial: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
 export const CompetitionImportRequestSchema = Type.Object(
   {
     providerId: Type.String({ minLength: 1 }),
@@ -105,6 +117,7 @@ export const CompetitionImportRequestSchema = Type.Object(
     snapshotId: UuidSchema,
     seasonId: UuidSchema,
     ourParticipantRef: Type.String({ minLength: 1, maxLength: 200 }),
+    competitionMetadata: Type.Optional(CompetitionImportMetadataSchema),
     requestId: UuidSchema,
   },
   { additionalProperties: false },

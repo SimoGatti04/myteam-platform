@@ -32,7 +32,7 @@ const stubAdapter: ProviderAdapter = {
     categories: ["league"],
     attributes: ["score"],
     normalizedData: {
-      competition: { name: "Campionato Stub", category: "league", isOfficial: true },
+      suggestedCompetitionName: "Campionato Stub",
       participants: [
         { ref: "team-a", displayName: "MIA" },
         { ref: "team-b", displayName: "Loro" },
@@ -92,11 +92,15 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       snapshotId: string;
       officiality: string;
       validAcquisition: boolean;
+      requiresCompetitionMetadata: boolean;
+      suggestedCompetitionName: string | null;
       participantsAvailable: boolean;
       participants: Array<{ ref: string; displayName: string; clubName?: string | null }>;
     }>();
     assert.equal(snapshot.officiality, "confirmed");
     assert.equal(snapshot.validAcquisition, true);
+    assert.equal(snapshot.requiresCompetitionMetadata, true);
+    assert.equal(snapshot.suggestedCompetitionName, "Campionato Stub");
     assert.equal(snapshot.participantsAvailable, true);
     assert.deepEqual(snapshot.participants, [
       { ref: "team-b", displayName: "Loro" },
@@ -129,6 +133,27 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
     assert.equal(afterUnknownParticipant.rows[0]!.count, beforeUnknownParticipant.rows[0]!.count,
       "a ref not present in the persisted snapshot cannot partially import a competition");
 
+    const missingMetadata = await app.inject({
+      method: "POST", url: "/api/v1/admin/competitions/import", headers,
+      payload: {
+        providerId: "stub-mobile", sourceRef: { ref: "group-1" }, snapshotId: snapshot.snapshotId,
+        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+      },
+    });
+    assert.equal(missingMetadata.statusCode, 422, missingMetadata.payload);
+    assert.equal(missingMetadata.json<{ error: string }>().error, "provider_competition_metadata_required");
+
+    const forgedSourceRef = await app.inject({
+      method: "POST", url: "/api/v1/admin/competitions/import", headers,
+      payload: {
+        providerId: "stub-mobile", sourceRef: { ref: "another-group" }, snapshotId: snapshot.snapshotId,
+        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        competitionMetadata: { name: "Campionato Stub", category: "league", isOfficial: false },
+      },
+    });
+    assert.equal(forgedSourceRef.statusCode, 422, forgedSourceRef.payload);
+    assert.equal(forgedSourceRef.json<{ error: string }>().error, "provider_snapshot_scope_mismatch");
+
     const importRequestId = randomUUID();
     const importBody = {
       providerId: "stub-mobile",
@@ -136,6 +161,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       snapshotId: snapshot.snapshotId,
       seasonId: season.id,
       ourParticipantRef: "team-a",
+      competitionMetadata: { name: "Campionato confermato", category: "other", isOfficial: false },
       requestId: importRequestId,
     };
     const imported = await app.inject({ method: "POST", url: "/api/v1/admin/competitions/import", headers, payload: importBody });
@@ -150,15 +176,25 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
 
     const conflictingReplay = await app.inject({
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
-      payload: { ...importBody, ourParticipantRef: "team-b" },
+      payload: { ...importBody, competitionMetadata: { ...importBody.competitionMetadata, category: "friendly" } },
     });
     assert.equal(conflictingReplay.statusCode, 409, conflictingReplay.payload);
     assert.equal(conflictingReplay.json<{ error: string }>().error, "provider_request_conflict");
 
-    const ours = await pool.query<{ our_participant_id: string }>(
-      "SELECT our_participant_id FROM competitions WHERE id=$1", [first.competitionId],
+    const ours = await pool.query<{ our_participant_id: string; name: string; category: string; is_official: boolean }>(
+      "SELECT our_participant_id, name, category, is_official FROM competitions WHERE id=$1", [first.competitionId],
     );
     assert.ok(ours.rows[0]!.our_participant_id);
+    assert.deepEqual([ours.rows[0]!.name, ours.rows[0]!.category, ours.rows[0]!.is_official], [
+      "Campionato confermato", "other", false,
+    ]);
+    const importAudit = await pool.query<{ changes: Record<string, unknown> }>(
+      "SELECT changes FROM audit_events WHERE entity_type='competition' AND entity_id=$1 AND operation='provider_competition_imported'",
+      [first.competitionId],
+    );
+    assert.deepEqual(importAudit.rows[0]!.changes.competitionMetadata, {
+      name: "Campionato confermato", category: "other", isOfficial: false,
+    });
     const importedMatches = await pool.query<{
       id: string; status: string; scheduled_date: string | null; scheduled_time: string | null; scheduled_at: Date | null;
       venue: string | null; home_ref: string | null; away_ref: string | null;
@@ -178,6 +214,33 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       ["team-b", "team-c"],
       ["team-a", "team-b"],
     ]);
+
+    // Existing provider snapshots that already carry valid metadata keep the old import contract.
+    const legacySnapshotId = randomUUID();
+    await pool.query(
+      `INSERT INTO provider_snapshots
+        (id, provider_id, scope_ref, acquired_at, valid_acquisition, capabilities_version,
+         normalized_payload_digest, normalized_data, status)
+       VALUES ($1, 'stub-mobile', 'legacy-complete', clock_timestamp(), true, '1', 'legacy-digest',
+         '{"competition":{"name":"Campionato precedente","category":"cup","isOfficial":true},"participants":[{"ref":"team-a","displayName":"MIA"},{"ref":"team-b","displayName":"Loro"}],"matches":[]}'::jsonb,
+         'available')`,
+      [legacySnapshotId],
+    );
+    const legacyImport = await app.inject({
+      method: "POST", url: "/api/v1/admin/competitions/import", headers,
+      payload: {
+        providerId: "stub-mobile", sourceRef: { ref: "legacy-complete" }, snapshotId: legacySnapshotId,
+        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+      },
+    });
+    assert.equal(legacyImport.statusCode, 201, legacyImport.payload);
+    const legacyCompetitionId = legacyImport.json<{ competitionId: string }>().competitionId;
+    const legacyCompetition = await pool.query<{ name: string; category: string; is_official: boolean }>(
+      "SELECT name, category, is_official FROM competitions WHERE id=$1", [legacyCompetitionId],
+    );
+    assert.deepEqual(legacyCompetition.rows[0], {
+      name: "Campionato precedente", category: "cup", is_official: true,
+    });
 
     // Restart the API over the same database to prove the participant links are durable.
     await app.close();

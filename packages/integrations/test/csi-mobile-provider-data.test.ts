@@ -39,7 +39,7 @@ assert.ok(participantsResult.data);
 
 const base = {
   scope: { comitato: "0001", campionato: "C001", gruppo: "G01", girone: "F" },
-  competition: { name: "Serie test", category: "league" as const, isOfficial: true },
+  suggestedCompetitionName: "Serie test",
   participants: participantsResult.data.teams,
   coverage: { participants: "complete" as const, calendar: "complete" as const },
   observedAt: "2026-11-22T10:00:00.000Z",
@@ -57,6 +57,8 @@ test("normalizes the complete group including third-party matches without invent
   assert.equal(result.validAcquisition, true);
   assert.equal(result.diagnostics.some((item) => item.code === "mobile_match_status_not_attested"), false);
   assert.equal(result.officiality, "unknown");
+  assert.equal(result.normalizedData.suggestedCompetitionName, "Serie test");
+  assert.equal("competition" in result.normalizedData, false, "CSI labels never become final category or officiality metadata");
   assert.deepEqual(result.normalizedData.participants.map(({ ref }) => ref), ["10", "20", "30", "40"]);
   assert.deepEqual(result.normalizedData.matches, [
     { ref: "match-own", homeRef: "10", awayRef: "20", status: "unknown", scheduledDate: "2026-10-04" },

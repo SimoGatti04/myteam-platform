@@ -4,17 +4,12 @@ import { mobileSourceReference, type MobileSourceScope } from "./identity.js";
 import type { MobileMatchdayFacts } from "./types.js";
 import type { MobileParticipant } from "./discovery.js";
 
-export type ProviderCompetitionCategory = "league" | "cup" | "tournament" | "friendly" | "other";
 export type MobileCoverage = "complete" | "incomplete" | "unknown";
 
 export interface MobileFactsToProviderInput {
   readonly scope: MobileSourceScope;
-  readonly competition: {
-    readonly name: string;
-    readonly category: ProviderCompetitionCategory;
-    /** Supplied by an explicit, approved mapping; never inferred from CSI labels. */
-    readonly isOfficial: boolean;
-  };
+  /** Optional source label for the Admin to confirm; never a final competition value. */
+  readonly suggestedCompetitionName?: string;
   readonly participants: readonly MobileParticipant[];
   readonly matchdays: readonly MobileMatchdayFacts[];
   readonly coverage: {
@@ -52,7 +47,7 @@ export interface MobileProviderFact {
 }
 
 export interface MobileProviderNormalizedData {
-  readonly competition: MobileFactsToProviderInput["competition"];
+  readonly suggestedCompetitionName?: string;
   readonly participants: Array<{ ref: string; displayName: string; clubName?: string | null }>;
   readonly matches: Array<{
     ref: string;
@@ -119,9 +114,9 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
   const participantByRef = new Map<string, MobileParticipant>();
   let valid = true;
 
-  if (!input.competition.name.trim()) {
-    add(diagnostics, "mobile_competition_name_missing", "competition.name", "error");
-    valid = false;
+  const suggestedCompetitionName = input.suggestedCompetitionName?.trim();
+  if (suggestedCompetitionName && suggestedCompetitionName.length > 120) {
+    add(diagnostics, "mobile_competition_name_suggestion_too_long", "suggestedCompetitionName");
   }
   if (!input.observedAt.trim() || Number.isNaN(Date.parse(input.observedAt))) {
     add(diagnostics, "mobile_observed_at_invalid", "observedAt", "error");
@@ -236,7 +231,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
 
   return {
     normalizedData: {
-      competition: { ...input.competition },
+      ...(suggestedCompetitionName && suggestedCompetitionName.length <= 120 ? { suggestedCompetitionName } : {}),
       participants,
       matches,
       sourceReference,
