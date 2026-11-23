@@ -38,6 +38,7 @@ test(
       app = createApp({
         logger: false,
         pool: scopedPool,
+        trustProxy: true,
         verifyAdminToken: async (authorizationHeader) => {
           if (authorizationHeader === "Bearer denied") {
             throw new DomainError(403, "admin_permission_required");
@@ -68,26 +69,32 @@ test(
       ).json<{ id: string }>();
 
       const playerA = (
-        await call("POST", "/api/v1/admin/players", { displayName: "Giocatore Uno" })
+        await call("POST", "/api/v1/admin/players", { firstName: "Giocatore", lastName: "Uno" })
       ).json<{ id: string }>();
       const playerB = (
-        await call("POST", "/api/v1/admin/players", { displayName: "Giocatore Due" })
+        await call("POST", "/api/v1/admin/players", { firstName: "Giocatore", lastName: "Due" })
       ).json<{ id: string }>();
       const outsider = (
-        await call("POST", "/api/v1/admin/players", { displayName: "Fuori Rosa" })
+        await call("POST", "/api/v1/admin/players", { firstName: "Fuori", lastName: "Rosa" })
       ).json<{ id: string }>();
 
       const opponent = (
         await call("POST", "/api/v1/admin/opponents", { name: "Avversaria Vote" })
       ).json<{ id: string }>();
 
-      const officialCompetition = (
-        await call("POST", "/api/v1/admin/competitions", {
-          name: "Campionato Vote",
-          category: "league",
-          isOfficial: true,
-        })
-      ).json<{ id: string }>();
+      const competitionResponse = await call("POST", "/api/v1/admin/competitions", {
+        seasonId: season.id,
+        name: "Campionato Vote",
+        category: "league",
+        isOfficial: true,
+        participants: [
+          { ref: "myteam", displayName: "MyTeam Vote" },
+          { ref: "opponent", displayName: "Avversaria Vote" },
+        ],
+        ourParticipantRef: "myteam",
+      });
+      assert.equal(competitionResponse.statusCode, 201, competitionResponse.payload);
+      const officialCompetition = competitionResponse.json<{ id: string }>();
 
       await call("PUT", "/api/v1/admin/team", {
         name: "MyTeam Vote",
@@ -112,6 +119,111 @@ test(
       const officialMatchId = await createMatch(true, officialCompetition.id);
       const friendlyMatchId = await createMatch(false, null);
 
+      const actualDate = await api.inject({
+        method: "PUT", url: `/api/v1/admin/matches/${officialMatchId}/played-date`,
+        headers: { authorization: "Bearer admin" },
+        payload: { playedOn: "2026-10-07", reason: "Data effettiva" },
+      });
+      assert.equal(actualDate.statusCode, 200, actualDate.payload);
+      await scopedPool.query("UPDATE matches SET status = 'completed' WHERE id = $1", [officialMatchId]);
+      const recognition = await api.inject({
+        method: "POST", url: "/admin/v1/recognitions",
+        headers: { authorization: "Bearer admin" },
+        payload: { kind: "monthly", periodStart: "2026-10-01", periodEnd: "2026-10-31", playerIds: [playerA.id], reason: "Assegnazione" },
+      });
+      assert.equal(recognition.statusCode, 200, recognition.payload);
+      const recognitionId = recognition.json<{ recognition: { id: string } }>().recognition.id;
+      const publishedRecognition = await api.inject({
+        method: "POST", url: `/admin/v1/recognitions/${recognitionId}/publish`,
+        headers: { authorization: "Bearer admin" }, payload: { reason: "Pubblicazione" },
+      });
+      assert.equal(publishedRecognition.statusCode, 200, publishedRecognition.payload);
+      assert.ok(publishedRecognition.json<{ recognition: { matchIds: string[] } }>().recognition.matchIds.includes(officialMatchId));
+      const correctedDate = await api.inject({
+        method: "PUT", url: `/api/v1/admin/matches/${officialMatchId}/played-date`,
+        headers: { authorization: "Bearer admin" },
+        payload: { playedOn: "2026-11-07", reason: "Rettifica" },
+      });
+      assert.equal(correctedDate.statusCode, 200, correctedDate.payload);
+      const storedRecognition = await api.inject({
+        method: "GET", url: `/admin/v1/recognitions/${recognitionId}`,
+        headers: { authorization: "Bearer admin" },
+      });
+      assert.ok(storedRecognition.json<{ recognition: { matchIds: string[] } }>().recognition.matchIds.includes(officialMatchId));
+
+      const correctedRecognition = await api.inject({
+        method: "PUT", url: `/admin/v1/recognitions/${recognitionId}`,
+        headers: { authorization: "Bearer admin" },
+        payload: {
+          kind: "monthly",
+          periodStart: "2026-10-01",
+          periodEnd: "2026-10-31",
+          playerIds: [playerB.id],
+          reason: "Rettifica assegnazione",
+        },
+      });
+      assert.equal(correctedRecognition.statusCode, 200, correctedRecognition.payload);
+      const correctedRecognitionData = correctedRecognition.json<{
+        recognition: { status: string; playerIds: string[]; matchIds: string[] };
+      }>().recognition;
+      assert.equal(correctedRecognitionData.status, "published");
+      assert.deepEqual(correctedRecognitionData.playerIds, [playerB.id]);
+      assert.ok(correctedRecognitionData.matchIds.includes(officialMatchId), "correction must preserve the published period snapshot");
+
+      const publicRecognitionBeforeRevoke = await api.inject({ method: "GET", url: "/public/v1/recognitions" });
+      assert.equal(publicRecognitionBeforeRevoke.statusCode, 200, publicRecognitionBeforeRevoke.payload);
+      assert.ok(publicRecognitionBeforeRevoke.json<{ recognitions: Array<{ id: string }> }>()
+        .recognitions.some(({ id }) => id === recognitionId));
+
+      const revokedRecognition = await api.inject({
+        method: "POST", url: `/admin/v1/recognitions/${recognitionId}/revoke`,
+        headers: { authorization: "Bearer admin" },
+        payload: { reason: "Revoca di verifica" },
+      });
+      assert.equal(revokedRecognition.statusCode, 200, revokedRecognition.payload);
+      assert.equal(revokedRecognition.json<{ recognition: { status: string } }>().recognition.status, "revoked");
+
+      const recognitionAudit = await api.inject({
+        method: "GET", url: `/admin/v1/recognitions/${recognitionId}/audit`,
+        headers: { authorization: "Bearer admin" },
+      });
+      assert.equal(recognitionAudit.statusCode, 200, recognitionAudit.payload);
+      const recognitionAuditEvents = recognitionAudit.json<{
+        events: Array<{
+          operation: string;
+          actor: string;
+          reason: string;
+          before: { playerIds: string[]; status: string } | null;
+          after: { playerIds: string[]; status: string };
+        }>;
+      }>().events;
+      assert.deepEqual(
+        recognitionAuditEvents.map(({ operation }) => operation).sort(),
+        ["created", "published", "corrected", "revoked"].sort(),
+      );
+      assert.ok(recognitionAuditEvents.every(({ actor }) => actor === "admin-user"));
+      const correctionAuditEvent = recognitionAuditEvents.find(({ operation }) => operation === "corrected");
+      const revocationAuditEvent = recognitionAuditEvents.find(({ operation }) => operation === "revoked");
+      assert.ok(correctionAuditEvent);
+      assert.equal(correctionAuditEvent.reason, "Rettifica assegnazione");
+      assert.deepEqual(correctionAuditEvent.before?.playerIds, [playerA.id]);
+      assert.deepEqual(correctionAuditEvent.after.playerIds, [playerB.id]);
+      assert.ok(revocationAuditEvent);
+      assert.equal(revocationAuditEvent.reason, "Revoca di verifica");
+      assert.equal(revocationAuditEvent.before?.status, "published");
+      assert.equal(revocationAuditEvent.after.status, "revoked");
+
+      const publicRecognitionAfterRevoke = await api.inject({ method: "GET", url: "/public/v1/recognitions" });
+      assert.equal(publicRecognitionAfterRevoke.statusCode, 200, publicRecognitionAfterRevoke.payload);
+      assert.ok(!publicRecognitionAfterRevoke.json<{ recognitions: Array<{ id: string }> }>()
+        .recognitions.some(({ id }) => id === recognitionId));
+      const republishRevokedRecognition = await api.inject({
+        method: "POST", url: `/admin/v1/recognitions/${recognitionId}/publish`,
+        headers: { authorization: "Bearer admin" }, payload: { reason: "Tentativo dopo revoca" },
+      });
+      assert.equal(republishRevokedRecognition.statusCode, 409, republishRevokedRecognition.payload);
+      assert.equal(republishRevokedRecognition.json<{ error: string }>().error, "recognition_revoked");
+
       // ---- authorization ----
       const unauthenticated = await call("GET", "/api/v1/admin/polls", undefined, null);
       assert.equal(unauthenticated.statusCode, 401);
@@ -127,8 +239,7 @@ test(
         title: "POTM amichevole",
         matchId: friendlyMatchId,
       });
-      assert.equal(friendlyPotm.statusCode, 409, friendlyPotm.payload);
-      assert.equal(friendlyPotm.json<{ error: string }>().error, "poll_match_not_official");
+      assert.equal(friendlyPotm.statusCode, 201, friendlyPotm.payload);
 
       const officialPotm = await call("POST", "/api/v1/admin/polls", {
         kind: "potm",
@@ -143,27 +254,38 @@ test(
       const potmCandidates = await call("PUT", `/api/v1/admin/polls/${potm.id}/candidates`, {
         playerIds: [playerA.id, playerB.id],
       });
-      assert.equal(potmCandidates.statusCode, 409, potmCandidates.payload);
-      assert.equal(potmCandidates.json<{ error: string }>().error, "poll_potm_lineup_required");
+      assert.equal(potmCandidates.statusCode, 200, potmCandidates.payload);
 
       // ---- generic poll lifecycle ----
+      const named = await call("POST", "/api/v1/admin/polls", {
+        kind: "generic",
+        title: "Sondaggio nominativo",
+        voteMode: "named",
+      });
+      assert.equal(named.statusCode, 400, named.payload);
+      assert.equal(named.json<{ error: string }>().error, "poll_named_voting_not_supported");
+
       const created = await call("POST", "/api/v1/admin/polls", {
         kind: "generic",
         title: "Gol più bello di ottobre",
         description: "Sondaggio del mese",
-        voteMode: "named",
       });
       assert.equal(created.statusCode, 201, created.payload);
       const poll = created.json<{ id: string; status: string; voteMode: string; candidates: unknown[] }>();
       assert.equal(poll.status, "draft");
-      assert.equal(poll.voteMode, "named");
+      assert.equal(poll.voteMode, "anonymous");
       assert.deepEqual(poll.candidates, []);
 
-      const countInvalid = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
-        playerIds: [playerA.id],
-      });
-      assert.equal(countInvalid.statusCode, 400, countInvalid.payload);
-      assert.equal(countInvalid.json<{ error: string }>().error, "poll_candidates_count_invalid");
+      for (const playerIds of [[playerA.id], []]) {
+        const draft = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, { playerIds });
+        assert.equal(draft.statusCode, 200, draft.payload);
+        assert.deepEqual(draft.json<{ candidates: Array<{ playerId: string }> }>()
+          .candidates.map((candidate) => candidate.playerId), playerIds);
+
+        const prematureOpen = await call("POST", `/api/v1/admin/polls/${poll.id}/open`, {});
+        assert.equal(prematureOpen.statusCode, 409, prematureOpen.payload);
+        assert.equal(prematureOpen.json<{ error: string }>().error, "poll_candidates_insufficient");
+      }
 
       const candidates = await call("PUT", `/api/v1/admin/polls/${poll.id}/candidates`, {
         playerIds: [playerA.id, playerB.id],
@@ -187,7 +309,6 @@ test(
 
       const voteOnDraft = await call("POST", `/api/v1/public/polls/${poll.id}/votes`, {
         candidateId: candidateIds[0],
-        voterName: "Tifoso",
       }, null);
       assert.equal(voteOnDraft.statusCode, 409, voteOnDraft.payload);
       assert.equal(voteOnDraft.json<{ error: string }>().error, "poll_not_open");
@@ -229,47 +350,75 @@ test(
       assert.deepEqual(openView.winners, []);
       assert.equal(openView.totalVotes, 0);
       assert.equal(openView.createdBy, undefined);
+      const detailCookie = String(openPublic.headers["set-cookie"]);
+      assert.match(detailCookie, new RegExp(`^mp_voter_${poll.id}=`));
+      assert.match(detailCookie, /HttpOnly/);
+      assert.match(detailCookie, /SameSite=Lax/);
+      assert.doesNotMatch(detailCookie, /(?:^|; )Secure(?:;|$)/, "plain HTTP must not mark the voter cookie Secure");
+      const httpsPublic = await api.inject({
+        method: "GET",
+        url: `/api/v1/public/polls/${poll.id}`,
+        headers: { "x-forwarded-proto": "https" },
+      });
+      assert.equal(httpsPublic.statusCode, 200, httpsPublic.payload);
+      assert.match(String(httpsPublic.headers["set-cookie"]), /(?:^|; )Secure(?:;|$)/,
+        "HTTPS behind a trusted proxy must mark the voter cookie Secure");
+      const voterCookie = detailCookie.split(";")[0];
+      assert.ok(voterCookie);
+      const tamperedCookie = voterCookie.slice(0, -1) + (voterCookie.endsWith("a") ? "b" : "a");
 
       // ---- voting ----
-      const namedVoteMissing = await call(
+      const cookieMissing = await call(
         "POST",
         `/api/v1/public/polls/${poll.id}/votes`,
         { candidateId: candidateIds[0] },
         null,
       );
-      assert.equal(namedVoteMissing.statusCode, 400, namedVoteMissing.payload);
-      assert.equal(namedVoteMissing.json<{ error: string }>().error, "poll_voter_name_required");
+      assert.equal(cookieMissing.statusCode, 400, cookieMissing.payload);
+      assert.equal(cookieMissing.json<{ error: string }>().error, "poll_voter_cookie_required");
 
-      const notCandidate = await call(
-        "POST",
-        `/api/v1/public/polls/${poll.id}/votes`,
-        { candidateId: randomUUID(), voterName: "Tifoso" },
-        null,
-      );
+      const rejectedTamperedCookie = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: tamperedCookie },
+        payload: { candidateId: candidateIds[0] },
+      });
+      assert.equal(rejectedTamperedCookie.statusCode, 400, rejectedTamperedCookie.payload);
+      assert.equal(rejectedTamperedCookie.json<{ error: string }>().error, "poll_voter_cookie_required");
+
+      const notCandidate = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: voterCookie },
+        payload: { candidateId: randomUUID() },
+      });
       assert.equal(notCandidate.statusCode, 404, notCandidate.payload);
       assert.equal(notCandidate.json<{ error: string }>().error, "poll_candidate_not_found");
 
-      const firstVote = await call(
-        "POST",
-        `/api/v1/public/polls/${poll.id}/votes`,
-        { candidateId: candidateIds[0], voterName: "Tifoso Uno" },
-        null,
-      );
-      assert.equal(firstVote.statusCode, 200, firstVote.payload);
-      assert.deepEqual(firstVote.json<{ status: string }>(), { status: "recorded" });
-      const setCookie = firstVote.headers["set-cookie"];
-      assert.ok(setCookie, "a voter cookie must be issued");
-      const cookieHeader = String(setCookie);
-      assert.match(cookieHeader, /^mp_voter=[0-9a-f-]{36};/);
-      assert.match(cookieHeader, /HttpOnly/);
-      assert.match(cookieHeader, /SameSite=Lax/);
-      const voterCookie = cookieHeader.split(";")[0];
+      const invalidVote = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: voterCookie },
+        payload: { candidateId: candidateIds[0], voterName: "Tifoso", extra: true },
+      });
+      assert.equal(invalidVote.statusCode, 400, invalidVote.payload);
+      assert.equal(invalidVote.json<{ error: string }>().error, "poll_vote_invalid");
+
+      const acceptedVote = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: voterCookie },
+        payload: { candidateId: candidateIds[0] },
+      });
+      assert.equal(acceptedVote.statusCode, 200, acceptedVote.payload);
+      assert.deepEqual(acceptedVote.json<{ status: string }>(), { status: "recorded" });
+      assert.equal(acceptedVote.headers["set-cookie"], undefined, "votes do not issue voter cookies");
 
       const duplicateVote = await api.inject({
         method: "POST",
         url: `/api/v1/public/polls/${poll.id}/votes`,
         headers: { cookie: voterCookie },
-        payload: { candidateId: candidateIds[1], voterName: "Tifoso Uno" },
+        payload: { candidateId: candidateIds[1] },
       });
       assert.equal(duplicateVote.statusCode, 409, duplicateVote.payload);
       assert.equal(duplicateVote.json<{ error: string }>().error, "poll_already_voted");
@@ -281,7 +430,7 @@ test(
       assert.equal(voteRows.length, 1);
       assert.match(voteRows[0].voter_key_hash, /^[0-9a-f]{64}$/);
       assert.notEqual(voteRows[0].voter_key_hash, voterCookie);
-      assert.equal(voteRows[0].voter_name, "Tifoso Uno");
+      assert.equal(voteRows[0].voter_name, null);
 
       const voteCount = (
         await scopedPool.query("SELECT count(*)::int AS count FROM poll_votes WHERE poll_id = $1", [poll.id])
@@ -302,7 +451,9 @@ test(
 
       const raceCandidateId = raceCandidates.candidates[0]?.id;
       assert.ok(raceCandidateId);
-      const raceCookie = `mp_voter=${randomUUID()}`;
+      const raceDetail = await api.inject({ method: "GET", url: `/api/v1/public/polls/${racePoll.id}` });
+      assert.equal(raceDetail.statusCode, 200, raceDetail.payload);
+      const raceCookie = String(raceDetail.headers["set-cookie"]).split(";")[0];
       const raceVote = () =>
         api.inject({
           method: "POST",
@@ -332,7 +483,7 @@ test(
       const voteAfterClose = await api.inject({
         method: "POST",
         url: `/api/v1/public/polls/${poll.id}/votes`,
-        payload: { candidateId: candidateIds[0], voterName: "Tifoso Due" },
+        payload: { candidateId: candidateIds[0] },
       });
       assert.equal(voteAfterClose.statusCode, 409, voteAfterClose.payload);
       assert.equal(voteAfterClose.json<{ error: string }>().error, "poll_not_open");
@@ -376,6 +527,156 @@ test(
         [candidateIds[0]],
       );
 
+      // ---- mixed player and free-text options ----
+      const mixedPoll = (
+        await call("POST", "/api/v1/admin/polls", {
+          kind: "generic",
+          title: "Sondaggio con opzione libera",
+        })
+      ).json<{ id: string }>();
+      const mixedOptions = [
+        { playerId: playerA.id },
+        { text: "Nessuno dei precedenti" },
+      ];
+      const duplicateText = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/candidates`, {
+        options: [mixedOptions[1], { text: "  nessuno DEI precedenti  " }],
+      });
+      assert.equal(duplicateText.statusCode, 400, duplicateText.payload);
+      assert.equal(duplicateText.json<{ error: string }>().error, "poll_candidates_duplicated");
+
+      const mixedSet = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/candidates`, {
+        options: mixedOptions,
+      });
+      assert.equal(mixedSet.statusCode, 200, mixedSet.payload);
+      const mixedCandidates = mixedSet.json<{
+        candidates: Array<{ id: string; playerId: string | null; displayName: string }>;
+      }>().candidates;
+      assert.deepEqual(mixedCandidates.map(({ playerId, displayName }) => [playerId, displayName]), [
+        [playerA.id, "Giocatore Uno"],
+        [null, "Nessuno dei precedenti"],
+      ]);
+
+      const openingTime = new Date(Date.now() + 60_000).toISOString();
+      const closingTime = new Date(Date.now() + 120_000).toISOString();
+      const schedule = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/schedule`, {
+        opensAt: openingTime, closesAt: closingTime,
+      });
+      assert.equal(schedule.statusCode, 200, schedule.payload);
+      assert.equal(schedule.json<{ scheduledOpensAt: string }>().scheduledOpensAt, openingTime);
+      assert.equal((await call("GET", `/api/v1/public/polls/${mixedPoll.id}`, undefined, null)).statusCode, 404);
+      await scopedPool.query("UPDATE polls SET scheduled_opens_at = now() - interval '1 minute' WHERE id = $1", [mixedPoll.id]);
+      const { PlatformService } = await import("../../src/platform/service.js");
+      await new PlatformService(scopedPool).processScheduledPolls();
+      const scheduledOpen = await call("GET", `/api/v1/admin/polls/${mixedPoll.id}`);
+      assert.equal(scheduledOpen.json<{ status: string }>().status, "open");
+      const postpone = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/close-schedule`, {
+        closesAt: new Date(Date.now() + 300_000).toISOString(),
+      });
+      assert.equal(postpone.statusCode, 200, postpone.payload);
+
+      const mixedOpen = await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/open`, {});
+      assert.equal(mixedOpen.statusCode, 409, mixedOpen.payload);
+      const mixedPublic = await call("GET", `/api/v1/public/polls/${mixedPoll.id}`, undefined, null);
+      assert.equal(mixedPublic.statusCode, 200, mixedPublic.payload);
+      const mixedView = mixedPublic.json<{
+        status: string;
+        candidates: Array<{ id: string; playerId: string | null; displayName: string }>;
+        results: unknown[];
+        winners: unknown[];
+        totalVotes: number;
+      }>();
+      assert.equal(mixedView.status, "open");
+      assert.deepEqual(mixedView.candidates.map(({ playerId, displayName }) => [playerId, displayName]), [
+        [playerA.id, "Giocatore Uno"],
+        [null, "Nessuno dei precedenti"],
+      ]);
+      assert.deepEqual(mixedView.results, []);
+      assert.deepEqual(mixedView.winners, []);
+      assert.equal(mixedView.totalVotes, 0);
+      const mixedCookie = String(mixedPublic.headers["set-cookie"]).split(";")[0];
+      assert.match(String(mixedPublic.headers["set-cookie"]), new RegExp(`^mp_voter_${mixedPoll.id}=`));
+      const textCandidateId = mixedCandidates[1]?.id;
+      assert.ok(textCandidateId);
+      const textVote = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${mixedPoll.id}/votes`,
+        headers: { cookie: mixedCookie },
+        payload: { candidateId: textCandidateId },
+      });
+      assert.equal(textVote.statusCode, 200, textVote.payload);
+
+      const correction = await api.inject({
+        method: "PATCH",
+        url: `/api/v1/admin/polls/${mixedPoll.id}/candidates/${textCandidateId}`,
+        headers: { authorization: "Bearer admin" },
+        payload: { text: "Nessuno dei precedenti.", formalCorrection: true },
+      });
+      assert.equal(correction.statusCode, 200, correction.payload);
+      const correctionAudit = await scopedPool.query(
+        "SELECT changes FROM audit_events WHERE entity_id = $1 AND operation = 'poll_candidate_formal_correction'",
+        [mixedPoll.id],
+      );
+      assert.equal(correctionAudit.rowCount, 1);
+      assert.deepEqual(correctionAudit.rows[0].changes.text, {
+        before: "Nessuno dei precedenti", after: "Nessuno dei precedenti.",
+      });
+
+      const mixedAggregate = await call("GET", `/api/v1/admin/polls/${mixedPoll.id}`);
+      assert.equal(mixedAggregate.statusCode, 200, mixedAggregate.payload);
+      const aggregate = mixedAggregate.json<{
+        candidates: Array<{ id: string; playerId: string | null; displayName: string; voteCount: number; position: number }>;
+        totalVotes: number;
+      }>();
+      assert.equal(aggregate.totalVotes, 1);
+      assert.deepEqual(aggregate.candidates.map(({ id, voteCount, position }) => [id, voteCount, position]), [
+        [mixedCandidates[0]?.id, 0, 2],
+        [textCandidateId, 1, 1],
+      ]);
+      assert.equal(aggregate.candidates[1]?.playerId, null);
+      assert.equal(aggregate.candidates[1]?.displayName, "Nessuno dei precedenti.");
+
+      const mixedIdsBeforeRejectedEdit = mixedCandidates.map(({ id }) => id);
+      const replaceMixedAfterOpen = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/candidates`, {
+        options: [{ text: "Altro" }, { playerId: playerB.id }],
+      });
+      assert.equal(replaceMixedAfterOpen.statusCode, 409, replaceMixedAfterOpen.payload);
+      assert.deepEqual(
+        (await call("GET", `/api/v1/admin/polls/${mixedPoll.id}`))
+          .json<{ candidates: Array<{ id: string }> }>().candidates.map(({ id }) => id),
+        mixedIdsBeforeRejectedEdit,
+      );
+      assert.equal((await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/close`)).statusCode, 200);
+      const reopened = await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/reopen`, {});
+      assert.equal(reopened.statusCode, 200, reopened.payload);
+      assert.equal(reopened.json<{ totalVotes: number }>().totalVotes, 1);
+      const repeat = await api.inject({
+        method: "POST", url: `/api/v1/public/polls/${mixedPoll.id}/votes`,
+        headers: { cookie: mixedCookie }, payload: { candidateId: textCandidateId },
+      });
+      assert.equal(repeat.statusCode, 409, repeat.payload);
+      assert.equal((await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/close`)).statusCode, 200);
+      const fullWithoutWinners = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/visibility`, { visibility: "full" });
+      assert.equal(fullWithoutWinners.statusCode, 200, fullWithoutWinners.payload);
+      const noReopen = await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/reopen`, {});
+      assert.equal(noReopen.statusCode, 409, noReopen.payload);
+      const designated = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/winners`, {
+        winnerCandidateIds: [textCandidateId], reason: "Designazione coerente con i voti",
+      });
+      assert.equal(designated.statusCode, 200, designated.payload);
+      const winnersOnly = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/visibility`, { visibility: "winners" });
+      assert.equal(winnersOnly.statusCode, 200, winnersOnly.payload);
+      const winnersPublic = await call("GET", `/api/v1/public/polls/${mixedPoll.id}`, undefined, null);
+      assert.deepEqual(winnersPublic.json<{ results: unknown[] }>().results, []);
+      const hidden = await call("PUT", `/api/v1/admin/polls/${mixedPoll.id}/visibility`, { visibility: "hidden" });
+      assert.equal(hidden.statusCode, 200, hidden.payload);
+      const hiddenPublic = await call("GET", `/api/v1/public/polls/${mixedPoll.id}`, undefined, null);
+      assert.deepEqual(hiddenPublic.json<{ winners: unknown[] }>().winners, []);
+      assert.equal((await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/cancel`, {})).statusCode, 409);
+      const textWinner = await call("POST", `/api/v1/admin/polls/${mixedPoll.id}/announce`, {
+        winnerCandidateIds: [textCandidateId],
+      });
+      assert.equal(textWinner.statusCode, 409, textWinner.payload);
+
       // ---- audit trail for the whole lifecycle ----
       const audit = (
         await scopedPool.query(
@@ -386,13 +687,36 @@ test(
       ).rows;
       assert.deepEqual(
         audit.map((entry) => entry.operation),
-        ["poll_create", "poll_candidates_replace", "poll_open", "poll_close", "poll_announce"],
+        [
+          "poll_create",
+          "poll_candidates_replace",
+          "poll_candidates_replace",
+          "poll_candidates_replace",
+          "poll_open",
+          "poll_close",
+          "poll_announce",
+        ],
       );
       assert.ok(audit.every((entry) => entry.actor_subject === "admin-user"));
       assert.deepEqual(audit[1].changes, {
-        playerIds: { before: null, after: [playerA.id, playerB.id] },
+        options: { before: null, after: [{ playerId: playerA.id, label: null }] },
       });
-      assert.deepEqual(audit[3].changes, { from: { before: "open", after: "closed" } });
+      assert.deepEqual(audit[2].changes, {
+        options: {
+          before: [{ playerId: playerA.id, label: null }],
+          after: [],
+        },
+      });
+      assert.deepEqual(audit[3].changes, {
+        options: {
+          before: [],
+          after: [
+            { playerId: playerA.id, label: null },
+            { playerId: playerB.id, label: null },
+          ],
+        },
+      });
+      assert.deepEqual(audit[5].changes, { from: { before: "open", after: "closed" } });
 
       // ---- cancel path ----
       const cancellable = await call("POST", "/api/v1/admin/polls", {
@@ -408,15 +732,13 @@ test(
       const cancelledPublic = await call("GET", `/api/v1/public/polls/${cancellableId}`, undefined, null);
       assert.equal(cancelledPublic.statusCode, 404, cancelledPublic.payload);
 
-      // ---- admin vote inspection ----
-      const votes = await call("GET", `/api/v1/admin/polls/${poll.id}/votes`);
-      assert.equal(votes.statusCode, 200, votes.payload);
-      const voteList = votes.json<Array<{ voterName: string | null; candidateId: string }>>();
-      assert.equal(voteList.length, 1);
-      const recordedVote = voteList[0];
-      assert.ok(recordedVote);
-      assert.equal(recordedVote.voterName, "Tifoso Uno");
-      assert.equal(recordedVote.candidateId, candidateIds[0]);
+      // Even an authenticated administrator can only read vote aggregates.
+      const ballots = await call("GET", `/api/v1/admin/polls/${poll.id}/votes`);
+      assert.equal(ballots.statusCode, 404, ballots.payload);
+      const adminPoll = await call("GET", `/api/v1/admin/polls/${poll.id}`);
+      assert.equal(adminPoll.statusCode, 200, adminPoll.payload);
+      assert.equal(adminPoll.json<{ totalVotes: number }>().totalVotes, 1);
+      assert.doesNotMatch(adminPoll.payload, /voterName|Tifoso Uno|voterKeyHash/);
 
       const missingPoll = await call("GET", `/api/v1/admin/polls/${randomUUID()}`);
       assert.equal(missingPoll.statusCode, 404, missingPoll.payload);
@@ -474,10 +796,10 @@ test(
           endsOn: "2027-05-31",
         })
       ).json<{ id: string }>();
-      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Bozza Uno" })).json<{
+      const playerA = (await admin("POST", "/api/v1/admin/players", { firstName: "Bozza", lastName: "Uno" })).json<{
         id: string;
       }>();
-      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Bozza Due" })).json<{
+      const playerB = (await admin("POST", "/api/v1/admin/players", { firstName: "Bozza", lastName: "Due" })).json<{
         id: string;
       }>();
 
@@ -531,11 +853,17 @@ test(
         "the poll must become visible once the team is published",
       );
 
-      const voteAfterPublish = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
-        candidateId: candidates.candidates[0]?.id,
+      const publishedDetail = await publicCall("GET", `/api/v1/public/polls/${poll.id}`);
+      assert.equal(publishedDetail.statusCode, 200, publishedDetail.payload);
+      const publishedCookie = String(publishedDetail.headers["set-cookie"]).split(";")[0];
+      const voteAfterPublish = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie: publishedCookie },
+        payload: { candidateId: candidates.candidates[0]?.id },
       });
       assert.equal(voteAfterPublish.statusCode, 200, voteAfterPublish.payload);
-      assert.ok(voteAfterPublish.headers["set-cookie"], "an accepted vote establishes the voter cookie");
+      assert.equal(voteAfterPublish.headers["set-cookie"], undefined);
     } finally {
       await app?.close();
       await scopedPool?.end();
@@ -590,10 +918,10 @@ test(
           endsOn: "2027-05-31",
         })
       ).json<{ id: string }>();
-      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Finestra Uno" })).json<{
+      const playerA = (await admin("POST", "/api/v1/admin/players", { firstName: "Finestra", lastName: "Uno" })).json<{
         id: string;
       }>();
-      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Finestra Due" })).json<{
+      const playerB = (await admin("POST", "/api/v1/admin/players", { firstName: "Finestra", lastName: "Due" })).json<{
         id: string;
       }>();
       await admin("PUT", "/api/v1/admin/team", {
@@ -615,8 +943,14 @@ test(
       assert.ok(winnerId);
       assert.equal((await admin("POST", `/api/v1/admin/polls/${poll.id}/open`, {})).statusCode, 200);
 
-      const ballot = await publicCall("POST", `/api/v1/public/polls/${poll.id}/votes`, {
-        candidateId: winnerId,
+      const detail = await publicCall("GET", `/api/v1/public/polls/${poll.id}`);
+      assert.equal(detail.statusCode, 200, detail.payload);
+      const cookie = String(detail.headers["set-cookie"]).split(";")[0];
+      const ballot = await api.inject({
+        method: "POST",
+        url: `/api/v1/public/polls/${poll.id}/votes`,
+        headers: { cookie },
+        payload: { candidateId: winnerId },
       });
       assert.equal(ballot.statusCode, 200, ballot.payload);
 
@@ -729,14 +1063,16 @@ test(
           headers: { authorization: "Bearer admin" },
           ...(payload === undefined ? {} : { payload }),
         });
-      const vote = (pollId: string, candidateId: string, voterKey: string) =>
-        api.inject({
+      const vote = async (pollId: string, candidateId: string) => {
+        const detail = await api.inject({ method: "GET", url: `/api/v1/public/polls/${pollId}` });
+        const cookie = String(detail.headers["set-cookie"]).split(";")[0];
+        return api.inject({
           method: "POST",
           url: `/api/v1/public/polls/${pollId}/votes`,
-          headers: { cookie: `mp_voter=${voterKey}` },
+          headers: { cookie },
           payload: { candidateId },
         });
-      const newVoter = () => randomUUID();
+      };
 
       const season = (
         await admin("POST", "/api/v1/admin/seasons", {
@@ -745,13 +1081,13 @@ test(
           endsOn: "2027-05-31",
         })
       ).json<{ id: string }>();
-      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Uno" })).json<{
+      const playerA = (await admin("POST", "/api/v1/admin/players", { firstName: "Annuncio", lastName: "Uno" })).json<{
         id: string;
       }>();
-      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Due" })).json<{
+      const playerB = (await admin("POST", "/api/v1/admin/players", { firstName: "Annuncio", lastName: "Due" })).json<{
         id: string;
       }>();
-      const playerC = (await admin("POST", "/api/v1/admin/players", { displayName: "Annuncio Tre" })).json<{
+      const playerC = (await admin("POST", "/api/v1/admin/players", { firstName: "Annuncio", lastName: "Tre" })).json<{
         id: string;
       }>();
       await admin("PUT", "/api/v1/admin/team", {
@@ -774,7 +1110,7 @@ test(
         return { id: poll.id, candidateOf: (playerId: string) => byPlayer.get(playerId) as string };
       };
 
-      // --- a poll without votes cannot be announced ---
+      // --- a poll with no votes cannot designate a winner ---
       const empty = await openPoll("Senza voti", [playerA.id, playerB.id]);
       await admin("POST", `/api/v1/admin/polls/${empty.id}/close`);
       const emptyAnnounce = await admin("POST", `/api/v1/admin/polls/${empty.id}/announce`, {
@@ -791,11 +1127,44 @@ test(
       ).rows[0].count;
       assert.equal(noWinnerRows, 0);
 
+      // Leaving a voteless poll closed keeps its counts private.
+      const unpublishedEmpty = await api.inject({ method: "GET", url: `/api/v1/public/polls/${empty.id}` });
+      assert.equal(unpublishedEmpty.statusCode, 200, unpublishedEmpty.payload);
+      const unpublishedEmptyBody = unpublishedEmpty.json<{
+        status: string; results: unknown[]; winners: unknown[]; totalVotes: number;
+      }>();
+      assert.equal(unpublishedEmptyBody.status, "closed");
+      assert.deepEqual(unpublishedEmptyBody.results, []);
+      assert.deepEqual(unpublishedEmptyBody.winners, []);
+      assert.equal(unpublishedEmptyBody.totalVotes, 0);
+
+      // The admin may instead publish the complete zero-count result, without
+      // inventing a winner or treating all zero-vote options as tied winners.
+      const publishedEmpty = await admin("PUT", `/api/v1/admin/polls/${empty.id}/visibility`, { visibility: "full" });
+      assert.equal(publishedEmpty.statusCode, 200, publishedEmpty.payload);
+      assert.equal(publishedEmpty.json<{ status: string; resultVisibility: string; totalVotes: number }>().status, "announced");
+      assert.equal(publishedEmpty.json<{ resultVisibility: string }>().resultVisibility, "full");
+      assert.equal(publishedEmpty.json<{ winners: unknown[] }>().winners.length, 0);
+      assert.equal(publishedEmpty.json<{ totalVotes: number }>().totalVotes, 0);
+
+      const publicEmptyResults = await api.inject({ method: "GET", url: `/api/v1/public/polls/${empty.id}` });
+      assert.equal(publicEmptyResults.statusCode, 200, publicEmptyResults.payload);
+      const zeroResults = publicEmptyResults.json<{
+        results: Array<{ candidateId: string; votes: number; share: number; position: number | null }>;
+        winners: unknown[];
+        totalVotes: number;
+      }>();
+      assert.equal(zeroResults.totalVotes, 0);
+      assert.deepEqual(zeroResults.winners, []);
+      assert.deepEqual(zeroResults.results.map(({ votes, share, position }) => [votes, share, position]), [
+        [0, 0, null], [0, 0, null],
+      ]);
+
       // --- the winner must come from the leading tally ---
       const ranked = await openPoll("Con classifica", [playerA.id, playerB.id]);
-      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id), newVoter())).statusCode, 200);
-      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id), newVoter())).statusCode, 200);
-      assert.equal((await vote(ranked.id, ranked.candidateOf(playerB.id), newVoter())).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id))).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerA.id))).statusCode, 200);
+      assert.equal((await vote(ranked.id, ranked.candidateOf(playerB.id))).statusCode, 200);
       await admin("POST", `/api/v1/admin/polls/${ranked.id}/close`);
 
       const wrongWinner = await admin("POST", `/api/v1/admin/polls/${ranked.id}/announce`, {
@@ -822,14 +1191,14 @@ test(
         )
       ).rows[0].changes;
       assert.deepEqual(announceAudit.tally.after, [
-        { candidateId: ranked.candidateOf(playerA.id), votes: 2 },
-        { candidateId: ranked.candidateOf(playerB.id), votes: 1 },
+        { candidateId: ranked.candidateOf(playerA.id), playerId: playerA.id, votes: 2 },
+        { candidateId: ranked.candidateOf(playerB.id), playerId: playerB.id, votes: 1 },
       ]);
 
       // --- partial subset of a three-way tie is not an approved outcome ---
       const triple = await openPoll("Tre a pari", [playerA.id, playerB.id, playerC.id]);
       for (const playerId of [playerA.id, playerB.id, playerC.id]) {
-        assert.equal((await vote(triple.id, triple.candidateOf(playerId), newVoter())).statusCode, 200);
+        assert.equal((await vote(triple.id, triple.candidateOf(playerId))).statusCode, 200);
       }
       await admin("POST", `/api/v1/admin/polls/${triple.id}/close`);
       const partialTie = await admin("POST", `/api/v1/admin/polls/${triple.id}/announce`, {
@@ -849,8 +1218,8 @@ test(
 
       // --- a two-way tie can be confirmed as a shared victory ---
       const shared = await openPoll("Vittoria condivisa", [playerA.id, playerB.id]);
-      assert.equal((await vote(shared.id, shared.candidateOf(playerA.id), newVoter())).statusCode, 200);
-      assert.equal((await vote(shared.id, shared.candidateOf(playerB.id), newVoter())).statusCode, 200);
+      assert.equal((await vote(shared.id, shared.candidateOf(playerA.id))).statusCode, 200);
+      assert.equal((await vote(shared.id, shared.candidateOf(playerB.id))).statusCode, 200);
       await admin("POST", `/api/v1/admin/polls/${shared.id}/close`);
       const sharedAnnounce = await admin("POST", `/api/v1/admin/polls/${shared.id}/announce`, {
         winnerCandidateIds: [shared.candidateOf(playerA.id), shared.candidateOf(playerB.id)],
@@ -924,13 +1293,16 @@ test(
           headers: { authorization: "Bearer admin" },
           ...(payload === undefined ? {} : { payload }),
         });
-      const vote = (pollId: string, candidateId: string) =>
-        api.inject({
+      const vote = async (pollId: string, candidateId: string) => {
+        const detail = await api.inject({ method: "GET", url: `/api/v1/public/polls/${pollId}` });
+        const cookie = String(detail.headers["set-cookie"]).split(";")[0];
+        return api.inject({
           method: "POST",
           url: `/api/v1/public/polls/${pollId}/votes`,
-          headers: { cookie: `mp_voter=${randomUUID()}` },
+          headers: { cookie },
           payload: { candidateId },
         });
+      };
 
       const season = (
         await admin("POST", "/api/v1/admin/seasons", {
@@ -939,10 +1311,10 @@ test(
           endsOn: "2027-05-31",
         })
       ).json<{ id: string }>();
-      const playerA = (await admin("POST", "/api/v1/admin/players", { displayName: "Scaduto Uno" })).json<{
+      const playerA = (await admin("POST", "/api/v1/admin/players", { firstName: "Scaduto", lastName: "Uno" })).json<{
         id: string;
       }>();
-      const playerB = (await admin("POST", "/api/v1/admin/players", { displayName: "Scaduto Due" })).json<{
+      const playerB = (await admin("POST", "/api/v1/admin/players", { firstName: "Scaduto", lastName: "Due" })).json<{
         id: string;
       }>();
       await admin("PUT", "/api/v1/admin/team", {

@@ -66,7 +66,9 @@ test("migration 0038 preserves a populated 0037 schema and leaves existing LIVE 
       "the timeout policy must not exist before migration 0038",
     );
 
-    assert.deepEqual(await applyMigrations(pool), [timeoutMigration]);
+    // Isolate 0038 itself: later migrations must not be part of this assertion.
+    await symlink(join(sourceDirectory, timeoutMigration), join(migrationDirectory, timeoutMigration));
+    assert.deepEqual(await applyMigrations(pool, migrationDirectory), [timeoutMigration]);
 
     const upgradedSession = (await pool.query<{
       state: string;
@@ -85,7 +87,15 @@ test("migration 0038 preserves a populated 0037 schema and leaves existing LIVE 
       "SELECT id,max_session_duration_seconds,revision::text,updated_by FROM live_timeout_policy",
     )).rows;
     assert.deepEqual(policy, [{ id: 1, max_session_duration_seconds: null, revision: "1", updated_by: "system:migration" }]);
-    assert.deepEqual(await applyMigrations(pool), [], "the upgraded schema must not reapply migration 0038");
+    for (const name of migrations.slice(timeoutIndex + 1)) {
+      await symlink(join(sourceDirectory, name), join(migrationDirectory, name));
+    }
+    assert.deepEqual(
+      await applyMigrations(pool, migrationDirectory),
+      migrations.slice(timeoutIndex + 1),
+      "migrations after 0038 apply normally on the upgraded schema",
+    );
+    assert.deepEqual(await applyMigrations(pool), [], "the upgraded schema must not reapply any migration");
   } finally {
     await pool.end();
     try {

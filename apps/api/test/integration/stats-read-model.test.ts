@@ -13,6 +13,7 @@ import {
   type StatsPool,
   type StatsPoolClient,
 } from "../../src/platform/stats-read-model.js";
+import { adaptPublicStats } from "../../src/platform/stats-public-contract.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 
@@ -193,17 +194,53 @@ async function seedBaseData(pool: Pool): Promise<void> {
   );
 }
 
+async function seedParticipationIntervals(pool: Pool): Promise<void> {
+  const lineupId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+  const scorerSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+  const cardSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+  await pool.query(
+    `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+     VALUES ($1, $2, 1, 'admin_entry', 'integration-test', 'participation fixture')`,
+    [lineupId, OFFICIAL_MATCH_ID],
+  );
+  await pool.query(
+    `INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES
+       ($1, $3, $4), ($2, $3, $5)`,
+    [scorerSubject, cardSubject, OFFICIAL_MATCH_ID, PLAYER_SCORER, PLAYER_CARD],
+  );
+  await pool.query(
+    `INSERT INTO match_lineup_entries
+       (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+     VALUES
+       ($1, $2, $3, $4, 0, true, true),
+       ($1, $2, $5, $6, 1, true, true)`,
+    [lineupId, OFFICIAL_MATCH_ID, PLAYER_SCORER, scorerSubject, PLAYER_CARD, cardSubject],
+  );
+  await pool.query(
+    `INSERT INTO match_participation_intervals
+       (id, match_id, lineup_subject_id, entered_at_total_ms, exited_at_total_ms,
+        start_clock_revision, end_clock_revision, source_kind, source_command_id)
+     VALUES
+       ($1, $3, $4, 0, 60000, 1, 2, 'admin_entry', $6),
+       ($2, $3, $5, 0, 90000, 1, 2, 'admin_entry', $7)`,
+    [
+      randomUUID(), randomUUID(), OFFICIAL_MATCH_ID, scorerSubject, cardSubject,
+      randomUUID(), randomUUID(),
+    ],
+  );
+}
+
 async function seedAnnouncedAwards(pool: Pool): Promise<void> {
   const potmPollId = "88888888-8888-4888-8888-888888888881";
   const pomPollId = "88888888-8888-4888-8888-888888888882";
   const genericPollId = "88888888-8888-4888-8888-888888888883";
   await pool.query(
     `INSERT INTO polls
-       (id, kind, title, status, match_id, period_start, period_end, announced_at, created_by)
+       (id, kind, title, status, match_id, period_start, period_end, announced_at, result_visibility, created_by)
      VALUES
-       ($1, 'potm', 'POTM test', 'announced', $4, NULL, NULL, now(), 'test'),
-       ($2, 'player_of_month', 'POM test', 'announced', NULL, '2026-10-01', '2026-10-31', now(), 'test'),
-       ($3, 'generic', 'Generic test', 'announced', NULL, NULL, NULL, now(), 'test')`,
+       ($1, 'potm', 'POTM test', 'announced', $4, NULL, NULL, now(), 'full', 'test'),
+       ($2, 'player_of_month', 'POM test', 'announced', NULL, '2026-10-01', '2026-10-31', now(), 'full', 'test'),
+       ($3, 'generic', 'Generic test', 'announced', NULL, NULL, NULL, now(), 'full', 'test')`,
     [potmPollId, pomPollId, genericPollId, OFFICIAL_MATCH_ID],
   );
   await pool.query(
@@ -239,7 +276,7 @@ test(
       assert.equal(source.diagnostics.matchesWithResult, 1);
       assert.equal(source.diagnostics.matchesMissingResult, 1);
       assert.equal(source.diagnostics.resultCoverage, "partial");
-      assert.equal(source.diagnostics.awardsCoverage, "announced_polls");
+      assert.equal(source.diagnostics.awardsCoverage, "polls_and_manual_recognitions");
 
       const publicResult = await loadPublicStats(db.scopedPool);
       assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
@@ -258,9 +295,12 @@ test(
       assert.equal(card?.yellowCards, 1);
       assert.equal(card?.appearances, 1);
 
-      // Assist and minute are never selected by the stats read model.
+      // Assists are never aggregated. Minutes stay in the internal model for
+      // admin/aggregation, but the public DTO must not expose them.
       assert.equal(publicResult.aggregate.players.some((p) => p.playerId === PLAYER_ASSIST), false);
-      assert.doesNotMatch(JSON.stringify(publicResult), /assist|minute/i);
+      const publicDto = adaptPublicStats(publicResult, { includeFriendlies: false });
+      assert.doesNotMatch(JSON.stringify(publicDto), /assist|minute/i);
+      assert.equal(publicDto.players.some((player) => "minutesPlayedMs" in player), false);
 
       const withFriendlies = await loadStatsSource(db.scopedPool, { includeFriendlies: true });
       assert.equal(withFriendlies.matches.length, 3);
@@ -319,6 +359,125 @@ test(
         assert.doesNotMatch(publicRoute.body, /assist|minute|match_events/i);
       } finally {
         await statsApp.close();
+      }
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "PostgreSQL stats ignore results and events on a match whose status is unknown (A4.5a)",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      const unknownMatchId = randomUUID();
+      await db.scopedPool.query(
+        `INSERT INTO matches
+           (id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at)
+         VALUES ($1, $2, $3, $4, true, '2026-10-31T15:00:00Z', 'unknown', now())`,
+        [unknownMatchId, SEASON_ID, OPPONENT_ID, LEAGUE_ID],
+      );
+      await db.scopedPool.query(
+        `INSERT INTO match_results (match_id, team_score, opponent_score, recorded_by)
+         VALUES ($1, 7, 0, 'test')`,
+        [unknownMatchId],
+      );
+      await db.scopedPool.query(
+        `INSERT INTO match_events
+           (id, match_id, kind, team_side, period, minute, player_id, recorded_by)
+         VALUES ($1, $2, 'goal', 'team', 1, 5, $3, 'test')`,
+        [randomUUID(), unknownMatchId, PLAYER_SCORER],
+      );
+
+      const source = await loadStatsSource(db.scopedPool);
+      assert.equal(source.matches.some((match) => match.id === unknownMatchId), false);
+      assert.equal(source.matches.length, 2);
+      assert.equal(source.diagnostics.matchesWithResult, 1);
+
+      const publicResult = await loadPublicStats(db.scopedPool);
+      assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
+      assert.equal(publicResult.aggregate.team.goalsFor, 2);
+      const scorer = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
+      assert.equal(scorer?.goals, 1);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "PostgreSQL stats reads reliable participation minutes internally and omits them from the public DTO",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await seedParticipationIntervals(db.scopedPool);
+
+      const publicResult = await loadPublicStats(db.scopedPool);
+      assert.equal(publicResult.quality.appearances, "lineup_and_intervals");
+      assert.equal(publicResult.quality.appearancesAreComplete, false);
+      const scorer = publicResult.aggregate.players.find((player) => player.playerId === PLAYER_SCORER);
+      const card = publicResult.aggregate.players.find((player) => player.playerId === PLAYER_CARD);
+      assert.equal(scorer?.minutesPlayedMs, 60000);
+      assert.equal(scorer?.minutesAreComplete, true);
+      assert.equal(card?.minutesPlayedMs, 90000);
+      assert.equal(card?.minutesAreComplete, true);
+
+      const publicDto = adaptPublicStats(publicResult, { includeFriendlies: false });
+      assert.equal(publicDto.players.some((player) => "minutesPlayedMs" in player), false);
+      assert.equal(publicDto.players.some((player) => "minutesAreComplete" in player), false);
+      assert.doesNotMatch(JSON.stringify(publicDto), /minutes?/i);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "public statistics filter D6 hidden goals and scores and report incompleteness",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await seedAnnouncedAwards(db.scopedPool);
+      await db.scopedPool.query(
+        `INSERT INTO visibility_overrides
+           (id,scope_type,scope_id,category,subject_id,field_name,mode,actor_subject)
+         VALUES
+           ($1,'match',$2,'goals',$3,NULL,'hidden','test-admin'),
+           ($4,'match',$2,'result',NULL,NULL,'hidden','test-admin'),
+           ($5,'match',$2,'recognitions',$6,NULL,'hidden','test-admin')`,
+        [randomUUID(), OFFICIAL_MATCH_ID, "77777777-7777-4777-8777-777777777771", randomUUID(), randomUUID(), PLAYER_SCORER],
+      );
+
+      const stats = await loadPublicStats(db.scopedPool);
+      const adminSource = await loadAdminStatsSource(db.scopedPool);
+      const adminMatch = adminSource.matches.find((match) => match.id === OFFICIAL_MATCH_ID)!;
+      assert.equal(adminMatch.teamScore, 2);
+      assert.equal(adminMatch.opponentScore, 1);
+      assert.equal(adminMatch.events?.length, 2);
+      assert.equal(adminSource.awards.some((award) => award.playerId === PLAYER_SCORER), true);
+      assert.deepEqual(stats.incompleteCategories, ["goals", "recognitions", "result"]);
+      assert.equal(stats.aggregate.team.matchesPlayed, 0);
+      assert.equal(stats.aggregate.team.goalsFor, 0);
+      assert.equal(stats.aggregate.players.some((player) => player.playerId === PLAYER_SCORER && player.goals > 0), false);
+      assert.equal(stats.aggregate.players.find((player) => player.playerId === PLAYER_CARD)?.yellowCards, 1);
+      assert.equal(stats.aggregate.players.find((player) => player.playerId === PLAYER_SCORER)?.potmCount, 0);
+
+      const app = createApp({ logger: false, pool: db.scopedPool });
+      await app.ready();
+      try {
+        const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
+        assert.equal(response.statusCode, 200);
+        assert.deepEqual(response.json().incompleteCategories, ["goals", "recognitions", "result"]);
+        assert.doesNotMatch(response.body, /77777777-7777-4777-8777-777777777771/);
+      } finally {
+        await app.close();
       }
     } finally {
       await db.cleanup();
@@ -479,7 +638,7 @@ test(
 );
 
 test(
-  "unified migrations 0001-0004 map Core announced poll winners",
+  "legacy announced poll winners remain available with manual-recognition coverage",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
@@ -488,7 +647,7 @@ test(
       await seedAnnouncedAwards(db.scopedPool);
 
       const source = await loadStatsSource(db.scopedPool);
-      assert.equal(source.diagnostics.awardsCoverage, "announced_polls");
+      assert.equal(source.diagnostics.awardsCoverage, "polls_and_manual_recognitions");
       assert.equal(source.awards.length, 3);
       assert.equal(source.awards.every((award) => award.isOfficialMatch === true), true);
       assert.equal(source.awards.filter((award) => award.kind === "potm").length, 2);
@@ -515,6 +674,96 @@ test(
       );
       const adminWithAwards = await loadAdminStatsSource(db.scopedPool);
       assert.equal(adminWithAwards.awards.length, 3);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "public stats apply D6 goals rules keyed by the stable scorer subject",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await seedParticipationIntervals(db.scopedPool);
+      const goalEventId = "77777777-7777-4777-8777-777777777771";
+      const scorerSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+      // Canonical LIVE events carry both the legacy player id and the stable
+      // match subject. D6 rules created from the Admin editor target the
+      // subject, so the public read model must resolve it, not just the row id.
+      await db.scopedPool.query(
+        "UPDATE match_events SET scorer_subject_id = $2 WHERE id = $1",
+        [goalEventId, scorerSubject],
+      );
+
+      const baseline = await loadPublicStats(db.scopedPool);
+      assert.equal(baseline.aggregate.team.goalsFor, 2);
+      assert.equal(baseline.aggregate.players.find((p) => p.playerId === PLAYER_SCORER)?.goals, 1);
+
+      await db.scopedPool.query(
+        `INSERT INTO visibility_overrides
+           (id, scope_type, scope_id, category, subject_id, field_name, mode, reason, actor_subject)
+         VALUES ($1, 'match', $2, 'goals', $3, NULL, 'hidden', 'test hidden scorer', 'test-admin')`,
+        [randomUUID(), OFFICIAL_MATCH_ID, scorerSubject],
+      );
+
+      const hidden = await loadPublicStats(db.scopedPool);
+      const scorer = hidden.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
+      assert.equal(scorer?.goals ?? 0, 0);
+      // The team score is an independent fact and must not cascade.
+      assert.equal(hidden.aggregate.team.goalsFor, 2);
+      assert.equal(hidden.incompleteCategories.includes("goals"), true);
+
+      // Admin diagnostics keep the full sports record.
+      const admin = await loadAdminStatsSource(db.scopedPool);
+      assert.equal(admin.matches.flatMap((match) => match.events ?? []).filter((event) => event.player?.id === PLAYER_SCORER).length, 1);
+    } finally {
+      await db.cleanup();
+    }
+  },
+);
+
+test(
+  "public stats apply subject-scoped lineup/participation overrides without cascading to goals",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    const db = await createScopedDatabase();
+    try {
+      await seedBaseData(db.scopedPool);
+      await seedParticipationIntervals(db.scopedPool);
+      const scorerSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+      const cardSubject = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+
+      const baseline = await loadPublicStats(db.scopedPool);
+      assert.equal(baseline.aggregate.players.find((p) => p.playerId === PLAYER_SCORER)?.appearances, 1);
+      assert.equal(baseline.aggregate.players.find((p) => p.playerId === PLAYER_CARD)?.appearances, 1);
+
+      await db.scopedPool.query(
+        `INSERT INTO visibility_overrides
+           (id, scope_type, scope_id, category, subject_id, field_name, mode, reason, actor_subject)
+         VALUES ($1, 'match', $2, 'participation', $3, NULL, 'hidden', 'test hidden presence', 'test-admin'),
+                ($4, 'match', $2, 'lineup', $5, NULL, 'hidden', 'test hidden lineup', 'test-admin')`,
+        [randomUUID(), OFFICIAL_MATCH_ID, scorerSubject, randomUUID(), cardSubject],
+      );
+
+      const hidden = await loadPublicStats(db.scopedPool);
+      const scorer = hidden.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
+      const card = hidden.aggregate.players.find((p) => p.playerId === PLAYER_CARD);
+      // Presence is hidden for the overridden subjects...
+      assert.equal(scorer?.appearances ?? 0, 0);
+      assert.equal(card?.appearances ?? 0, 0);
+      // ...but independent facts stay visible: the scorer's goal is not erased.
+      assert.equal(scorer?.goals, 1);
+      assert.equal(hidden.aggregate.team.goalsFor, 2);
+      assert.equal(hidden.incompleteCategories.includes("participation"), true);
+      assert.equal(hidden.incompleteCategories.includes("lineup"), true);
+
+      // Admin diagnostics keep the full sports record for both subjects.
+      const admin = await loadAdminStatsSource(db.scopedPool);
+      const official = admin.matches.find((match) => match.id === OFFICIAL_MATCH_ID);
+      assert.equal(official?.rosterEntries?.length, 2);
     } finally {
       await db.cleanup();
     }

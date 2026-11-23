@@ -1,3 +1,4 @@
+import { parseCsiMobileCampaignPolicy, type CsiMobileCampaignPolicy } from "./platform/csi-mobile-campaign.js";
 import { isIP } from "node:net";
 
 export interface ServerConfig {
@@ -24,12 +25,20 @@ export interface ServerConfig {
    * binding (global and persisted, not per binding).
    */
   csiMobileCooldownSeconds: number;
+  /** Optional, server-only, scoped CSI mobile campaign; absent/invalid is HOLD. */
+  csiMobileCampaignPolicy?: CsiMobileCampaignPolicy;
   /**
    * D4/W9: LIVE acquisition stays disabled unless explicitly enabled. Legacy
    * sport writes are fenced fail-closed, but the owner-facing flow that can
    * present possession proof does not exist yet.
    */
   liveAcquireEnabled: boolean;
+  /** A4: provider network acquisitions are off by default (HOLD). */
+  providerNetworkEnabled: boolean;
+  /** A3 transfer invitations are disabled unless explicitly enabled. */
+  liveTransferInvitesEnabled: boolean;
+  /** Server-only HMAC key; available only when invitations are enabled. */
+  liveTransferInviteHmacKey?: string;
 }
 
 export interface OidcAdminConfig {
@@ -83,6 +92,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     throw new Error("HOST must not be empty");
   }
 
+  const csiMobileCampaignPolicy = parseCsiMobileCampaignPolicy(env.CSI_MOBILE_CAMPAIGN_POLICY);
+  const liveTransferInvitesEnabled = env.LIVE_TRANSFER_INVITES_ENABLED === "true";
+  const liveTransferInviteHmacKey = env.LIVE_TRANSFER_INVITE_HMAC_KEY;
+  if (liveTransferInvitesEnabled && !/^[a-fA-F0-9]{64}$/.test(liveTransferInviteHmacKey ?? "")) {
+    throw new Error("LIVE_TRANSFER_INVITE_HMAC_KEY must be 64 hexadecimal characters when LIVE_TRANSFER_INVITES_ENABLED=true");
+  }
+
   return {
     host,
     port,
@@ -90,7 +106,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     csiHtmlNetworkEnabled: env.CSI_HTML_NETWORK_ENABLED === "true",
     csiMobileNetworkEnabled: env.CSI_MOBILE_NETWORK_ENABLED === "true",
     csiMobileCooldownSeconds: loadCsiMobileCooldown(env.CSI_MOBILE_COOLDOWN_SECONDS),
+    ...(csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy }),
     liveAcquireEnabled: env.LIVE_ACQUIRE_ENABLED === "true",
+    providerNetworkEnabled: env.PROVIDER_NETWORK_ENABLED === "true",
+    liveTransferInvitesEnabled,
+    ...(liveTransferInvitesEnabled ? { liveTransferInviteHmacKey: liveTransferInviteHmacKey!.toLowerCase() } : {}),
   };
 }
 

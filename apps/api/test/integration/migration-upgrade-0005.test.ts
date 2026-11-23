@@ -31,11 +31,22 @@ const retainedTables = [
 // from the data snapshot because that schema evolution is approved and intended;
 // the data that existed before the upgrade must still be byte-identical.
 const schemaEvolvedColumns: Record<string, string[]> = {
-  matches: ["venue"],
-  match_results: ["source_reference", "observed_at"],
+  competitions: ["season_id", "our_participant_id", "number_of_periods", "period_duration_seconds"],
+  matches: ["venue", "played_on", "played_at_utc", "home_participant_id", "away_participant_id", "scheduled_date", "scheduled_time", "schedule_revision"],
+  seasons: ["status", "archived_at"],
+  match_schedule_history: ["scheduled_date", "scheduled_time", "venue", "schedule_revision"],
+  match_results: ["source_reference", "observed_at", "live_command_id", "home_score", "away_score", "revision"],
   opponents: ["crest_url"],
-  team_profile: ["primary_color", "secondary_color"],
+  polls: ["voter_cookie_key", "scheduled_opens_at", "result_visibility", "recognition_match_ids", "recognition_scope_status"],
+  poll_candidates: ["option_label"],
+  team_profile: ["primary_color", "secondary_color", "social_profile_url"],
+  players: ["first_name", "last_name"],
+  match_lineup_entries: ["subject_id", "present", "starter", "jersey_number"],
+  match_events: ["credited_side", "subtype", "subject_id", "scorer_subject_id", "assist_subject_id", "out_subject_id", "in_subject_id", "retired_at", "retired_by", "retired_reason"],
 };
+
+// Columns present in the 0001-0004 schema but retired by a later migration.
+const retiredColumns = new Set(["team_profile.primary_color", "team_profile.secondary_color"]);
 
 function snapshotProjection(table: string): string {
   const excluded = schemaEvolvedColumns[table];
@@ -92,7 +103,10 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
     const secondPlayerId = randomUUID();
     const opponentId = randomUUID();
     const competitionId = randomUUID();
+    const ambiguousCompetitionId = randomUUID();
     const matchId = randomUUID();
+    const ambiguousMatchId = randomUUID();
+    const ambiguousSecondMatchId = randomUUID();
     const pollId = randomUUID();
     const candidateId = randomUUID();
     const lineupId1 = randomUUID();
@@ -101,6 +115,11 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
     await pool.query(
       "INSERT INTO seasons(id,label,starts_on,ends_on) VALUES ($1,'2026-27','2026-07-01','2027-06-30')",
       [seasonId],
+    );
+    const secondSeasonId = randomUUID();
+    await pool.query(
+      "INSERT INTO seasons(id,label,starts_on,ends_on) VALUES ($1,'2027-28','2027-07-01','2028-06-30')",
+      [secondSeasonId],
     );
     await pool.query(
       "INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES (1,'Existing team',$1,'2026-08-01T12:00:00Z')",
@@ -117,8 +136,16 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
       [competitionId],
     );
     await pool.query(
+      "INSERT INTO competitions(id,name,category,is_official) VALUES ($1,'Ambiguous legacy cup','cup',true)",
+      [ambiguousCompetitionId],
+    );
+    await pool.query(
       "INSERT INTO matches(id,season_id,opponent_id,competition_id,is_official,scheduled_at,status,published_at) VALUES ($1,$2,$3,$4,true,'2026-09-12T15:00:00Z','completed','2026-09-12T17:00:00Z')",
       [matchId, seasonId, opponentId, competitionId],
+    );
+    await pool.query(
+      "INSERT INTO matches(id,season_id,opponent_id,competition_id,is_official,scheduled_at,status) VALUES ($1,$2,$3,$4,true,'2026-10-12T15:00:00Z','scheduled'),($5,$6,$3,$4,true,'2027-09-12T15:00:00Z','scheduled')",
+      [ambiguousMatchId, seasonId, opponentId, ambiguousCompetitionId, ambiguousSecondMatchId, secondSeasonId],
     );
     await pool.query(
       "INSERT INTO match_schedule_history(id,match_id,scheduled_at,status,source_kind,actor_subject,reason) VALUES ($1,$2,'2026-09-12T15:00:00Z','completed','admin_entry','synthetic-test','final schedule')",
@@ -164,6 +191,105 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
     const applied = await applyMigrations(pool);
     assert.deepEqual(applied, migrationNames.slice(4));
     assert.deepEqual(await snapshot(pool), before);
+    const upgradedLegacyEvent = (await pool.query<{
+      team_side: string; credited_side: string; period: number | null; minute: number | null;
+      player_id: string; scorer_subject_player_id: string | null; assist_player_id: string; assist_subject_player_id: string | null;
+    }>(
+      `SELECT e.team_side, e.credited_side, e.period, e.minute, e.player_id, scorer.player_id AS scorer_subject_player_id,
+              e.assist_player_id, assister.player_id AS assist_subject_player_id
+       FROM match_events e
+       LEFT JOIN match_lineup_subjects scorer ON scorer.match_id=e.match_id AND scorer.id=e.scorer_subject_id
+       LEFT JOIN match_lineup_subjects assister ON assister.match_id=e.match_id AND assister.id=e.assist_subject_id
+       WHERE e.client_event_id='migration-upgrade-goal'`,
+    )).rows[0];
+    assert.deepEqual(upgradedLegacyEvent, {
+      team_side: "team", credited_side: "team", period: 1, minute: 23,
+      player_id: playerId, scorer_subject_player_id: playerId,
+      assist_player_id: secondPlayerId, assist_subject_player_id: secondPlayerId,
+    }, "legacy event identity/time remains intact and maps only to stable lineup subjects");
+    const nullableUnknownPeriodEventId = randomUUID();
+    await pool.query(
+      `INSERT INTO match_events (id,match_id,kind,team_side,period,minute,credited_side,recorded_by)
+       VALUES ($1,$2,'goal','opponent',NULL,NULL,'opponent','synthetic-test')`,
+      [nullableUnknownPeriodEventId, matchId],
+    );
+    const nullableUnknownPeriodEvent = (await pool.query<{ period: number | null; minute: number | null; credited_side: string }>(
+      "SELECT period,minute,credited_side FROM match_events WHERE id=$1", [nullableUnknownPeriodEventId],
+    )).rows[0];
+    assert.deepEqual(nullableUnknownPeriodEvent, { period: null, minute: null, credited_side: "opponent" });
+    const ownGoalEventId = randomUUID();
+    const ownGoalSubjectId = (await pool.query<{ id: string }>(
+      "SELECT id FROM match_lineup_subjects WHERE match_id=$1 AND player_id=$2 LIMIT 1", [matchId, playerId],
+    )).rows[0]?.id;
+    assert.ok(ownGoalSubjectId, "legacy scorer must have a stable subject in the migrated lineup");
+    await pool.query(
+      `INSERT INTO match_events
+        (id,match_id,kind,team_side,period,minute,player_id,credited_side,subtype,scorer_subject_id,recorded_by)
+       VALUES ($1,$2,'goal','opponent',NULL,NULL,$3,'opponent','own_goal',$4,'synthetic-test')`,
+      [ownGoalEventId, matchId, playerId, ownGoalSubjectId],
+    );
+    const ownGoalEvent = (await pool.query<{ player_id: string; credited_side: string; subtype: string; scorer_subject_id: string }>(
+      "SELECT player_id,credited_side,subtype,scorer_subject_id FROM match_events WHERE id=$1", [ownGoalEventId],
+    )).rows[0];
+    assert.deepEqual(ownGoalEvent, {
+      player_id: playerId, credited_side: "opponent", subtype: "own_goal", scorer_subject_id: ownGoalSubjectId,
+    }, "a team subject can be retained as the legacy scorer of an own goal credited to the opponent");
+    const intervalId = randomUUID();
+    const intervalCommandId = randomUUID();
+    await pool.query(
+      `INSERT INTO match_participation_intervals
+        (id,match_id,lineup_subject_id,entered_at_total_ms,exited_at_total_ms,start_clock_revision,end_clock_revision,source_kind,source_command_id)
+       VALUES ($1,$2,$3,0,1000,1,2,'admin_entry',$4)`,
+      [intervalId, matchId, ownGoalSubjectId, intervalCommandId],
+    );
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO match_participation_intervals
+          (id,match_id,lineup_subject_id,entered_at_total_ms,exited_at_total_ms,start_clock_revision,source_kind,source_command_id)
+         VALUES ($1,$2,$3,2000,1999,3,'admin_entry',$4)`,
+        [randomUUID(), matchId, ownGoalSubjectId, randomUUID()],
+      ),
+      { code: "23514" },
+      "participation intervals cannot end before they begin",
+    );
+    await pool.query(
+      `INSERT INTO match_participation_facts
+        (match_id,lineup_subject_id,status,minutes_override_ms,reason,actor_subject)
+       VALUES ($1,$2,'confirmed',NULL,'manual confirmation without reliable timing','synthetic-test')`,
+      [matchId, ownGoalSubjectId],
+    );
+    const participationFact = (await pool.query<{ status: string; minutes_override_ms: number | null }>(
+      "SELECT status,minutes_override_ms FROM match_participation_facts WHERE match_id=$1 AND lineup_subject_id=$2",
+      [matchId, ownGoalSubjectId],
+    )).rows[0];
+    assert.deepEqual(participationFact, { status: "confirmed", minutes_override_ms: null });
+    const openIntervalId = randomUUID();
+    await pool.query(
+      `INSERT INTO match_participation_intervals
+        (id,match_id,lineup_subject_id,entered_at_total_ms,start_clock_revision,source_kind,source_command_id)
+       VALUES ($1,$2,$3,1000,3,'admin_entry',$4)`,
+      [openIntervalId, matchId, ownGoalSubjectId, randomUUID()],
+    );
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO match_participation_intervals
+          (id,match_id,lineup_subject_id,entered_at_total_ms,start_clock_revision,source_kind,source_command_id)
+         VALUES ($1,$2,$3,1500,4,'admin_entry',$4)`,
+        [randomUUID(), matchId, ownGoalSubjectId, randomUUID()],
+      ),
+      { code: "23505" },
+      "a subject cannot have two open participation intervals",
+    );
+    await assert.rejects(
+      pool.query(
+        `INSERT INTO match_participation_intervals
+          (id,match_id,lineup_subject_id,entered_at_total_ms,start_clock_revision,source_kind,source_command_id)
+         VALUES ($1,$2,$3,0,1,'admin_entry',$4)`,
+        [randomUUID(), randomUUID(), ownGoalSubjectId, randomUUID()],
+      ),
+      { code: "23503" },
+      "an interval subject must belong to the same match",
+    );
     assert.deepEqual(
       await pool.query(
         "SELECT (SELECT published_at FROM team_profile WHERE id=1) AS team, (SELECT published_at FROM matches WHERE id=$1) AS match",
@@ -183,8 +309,8 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
         const qualified = `${table}.${column}`;
         assert.equal(
           presentColumns.has(qualified),
-          table !== "team_profile",
-          table === "team_profile"
+          !retiredColumns.has(qualified),
+          retiredColumns.has(qualified)
             ? `0010 must retire ${qualified} while preserving the team profile row`
             : `${qualified} must be added by the migrations after 0004`,
         );
@@ -192,8 +318,56 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
     }
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM opponents WHERE crest_url IS NOT NULL")).rows[0]?.count, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM matches WHERE venue IS NOT NULL")).rows[0]?.count, 0);
+    const w10Upgrade = await pool.query<{
+      competition_id: string;
+      competition_season_id: string | null;
+      our_participant_id: string | null;
+      match_id: string;
+      opponent_id: string | null;
+      home_participant_id: string | null;
+      away_participant_id: string | null;
+      home_score: number | null;
+      away_score: number | null;
+    }>(
+      `SELECT c.id AS competition_id, c.season_id AS competition_season_id, c.our_participant_id,
+              m.id AS match_id, m.opponent_id, m.home_participant_id, m.away_participant_id,
+              r.home_score, r.away_score
+       FROM competitions c JOIN matches m ON m.competition_id = c.id
+       LEFT JOIN match_results r ON r.match_id = m.id
+       WHERE m.id = $1`,
+      [matchId],
+    );
+    assert.deepEqual(w10Upgrade.rows[0], {
+      competition_id: competitionId,
+      competition_season_id: seasonId,
+      our_participant_id: null,
+      match_id: matchId,
+      opponent_id: opponentId,
+      home_participant_id: null,
+      away_participant_id: null,
+      home_score: null,
+      away_score: null,
+    }, "the upgrade must preserve legacy identity and must not infer home/away or our participant");
+    assert.deepEqual(
+      (await pool.query<{ season_id: string | null }>("SELECT season_id FROM competitions WHERE id = $1", [ambiguousCompetitionId])).rows,
+      [{ season_id: null }],
+      "a competition spanning seasons stays unresolved instead of choosing one season",
+    );
+    assert.equal((await pool.query("SELECT count(*)::int AS count FROM competition_participants")).rows[0]?.count, 0);
+    const ownParticipantId = randomUUID();
+    const otherParticipantId = randomUUID();
+    await pool.query(
+      "INSERT INTO competition_participants(id,competition_id,display_name) VALUES ($1,$3,'Managed'),($2,$3,'Other')",
+      [ownParticipantId, otherParticipantId, competitionId],
+    );
+    await pool.query("UPDATE competitions SET our_participant_id = $2 WHERE id = $1", [competitionId, ownParticipantId]);
+    await assert.rejects(
+      pool.query("UPDATE competitions SET our_participant_id = $2 WHERE id = $1", [competitionId, otherParticipantId]),
+      { code: "23514" },
+      "a finalized competition must not allow ordinary reassignment of its managed participant",
+    );
     assert.equal(
-      (await pool.query("SELECT count(*)::int AS count FROM match_results WHERE source_reference IS NOT NULL OR observed_at IS NOT NULL")).rows[0]?.count,
+      (await pool.query("SELECT count(*)::int AS count FROM match_results WHERE source_reference IS NOT NULL OR observed_at IS NOT NULL OR live_command_id IS NOT NULL")).rows[0]?.count,
       0,
       "new provenance columns must stay empty for rows recorded before the upgrade",
     );

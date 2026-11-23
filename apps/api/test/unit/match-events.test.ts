@@ -14,14 +14,28 @@ function invalid(input: Parameters<typeof validateMatchEventCreateInput>[0], cod
   );
 }
 
-test("team events require a player identity", () => {
-  invalid({ kind: "goal", side: "team", period: 1, minute: 5 }, "match_event_player_required");
+function emptyIdentities() {
+  return {
+    subjectId: null, scorerSubjectId: null, assistSubjectId: null,
+    outSubjectId: null, inSubjectId: null, clientEventId: null,
+  };
+}
+
+test("a goal without a scorer stays valid and credits the declared side", () => {
+  assert.deepEqual(
+    validateMatchEventCreateInput({ kind: "goal", side: "team", period: 1, minute: 5 }),
+    {
+      kind: "goal", teamSide: "team", creditedSide: "team", subtype: null,
+      period: 1, minute: 5, playerId: null, assistPlayerId: null,
+      ...emptyIdentities(),
+    },
+  );
 });
 
-test("opponent events cannot carry one of our player identities", () => {
+test("opponent goals cannot carry one of our player identities", () => {
   invalid(
     { kind: "goal", side: "opponent", period: 1, minute: 5, playerId: scorer },
-    "match_event_player_not_allowed",
+    "match_event_opponent_scorer_not_allowed",
   );
 });
 
@@ -53,11 +67,19 @@ test("valid team goal and opponent card inputs are normalized", () => {
       playerId: scorer,
       assistPlayerId: assist,
     }),
-    { playerId: scorer, assistPlayerId: assist },
+    {
+      kind: "goal", teamSide: "team", creditedSide: "team", subtype: null,
+      period: 2, minute: 1, playerId: scorer, assistPlayerId: assist,
+      ...emptyIdentities(),
+    },
   );
   assert.deepEqual(
     validateMatchEventCreateInput({ kind: "red_card", side: "opponent", period: 2, minute: 19 }),
-    { playerId: null, assistPlayerId: null },
+    {
+      kind: "red_card", teamSide: "opponent", creditedSide: "opponent", subtype: null,
+      period: 2, minute: 19, playerId: null, assistPlayerId: null,
+      ...emptyIdentities(),
+    },
   );
 });
 

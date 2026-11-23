@@ -235,6 +235,8 @@ export function aggregatePlayerStats(
     playerName?: string;
     matchIdsAppeared: Set<string>;
     recordedAppearancesCount: number;
+    minutesPlayedMs: number;
+    minutesUnknown: boolean;
     goals: number;
     yellowCards: number;
     redCards: number;
@@ -253,6 +255,8 @@ export function aggregatePlayerStats(
         playerName: name,
         matchIdsAppeared: new Set(),
         recordedAppearancesCount: 0,
+        minutesPlayedMs: 0,
+        minutesUnknown: false,
         goals: 0,
         yellowCards: 0,
         redCards: 0,
@@ -279,6 +283,11 @@ export function aggregatePlayerStats(
             if (isPartial) {
               stat.recordedAppearancesCount++;
             }
+            if (entry.minutesPlayedMs === null || entry.minutesPlayedMs === undefined) {
+              stat.minutesUnknown = true;
+            } else {
+              stat.minutesPlayedMs += entry.minutesPlayedMs;
+            }
           }
         }
       }
@@ -302,11 +311,13 @@ export function aggregatePlayerStats(
           // Se un giocatore segna o prende un cartellino, è certamente sceso in campo.
           // Se la distinta era assente o incompleta (result_only o partial_roster),
           // registriamo la presenza accertata per quella gara senza duplicarla.
-          if (!stat.matchIdsAppeared.has(match.id)) {
+          if (!stat.matchIdsAppeared.has(match.id) && event.presenceHidden !== true) {
             stat.matchIdsAppeared.add(match.id);
             if (match.rosterCoverage !== "full") {
               stat.recordedAppearancesCount++;
             }
+            // An event proves the appearance but not the time played.
+            stat.minutesUnknown = true;
           }
         }
       }
@@ -360,6 +371,10 @@ export function aggregatePlayerStats(
       goalsPerAppearance = Math.round((stat.goals / appearances) * 100) / 100;
     }
 
+    const minutesPlayedMs = appearances === 0
+      ? null
+      : stat.minutesPlayedMs === 0 && stat.minutesUnknown ? null : stat.minutesPlayedMs;
+
     result.push({
       playerId: stat.playerId,
       playerName: stat.playerName,
@@ -372,6 +387,8 @@ export function aggregatePlayerStats(
       totalAwards,
       goalsPerAppearance,
       recordedAppearancesCount: stat.recordedAppearancesCount,
+      minutesPlayedMs,
+      minutesAreComplete: appearances > 0 && !stat.minutesUnknown,
     });
   }
 

@@ -24,6 +24,27 @@ export const LineupPlayerSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const MatchLineupEntrySchema = Type.Object(
+  {
+    subjectId: UuidSchema,
+    playerId: Type.Union([UuidSchema, Type.Null()]),
+    displayName: Type.String(),
+    extra: Type.Union([
+      Type.Object(
+        { firstName: Type.String(), lastName: Type.String() },
+        { additionalProperties: false },
+      ),
+      Type.Null(),
+    ]),
+    present: Type.Boolean(),
+    starter: Type.Boolean(),
+    jerseyNumber: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
+    suggestedJerseyNumber: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
+    needsNumberResolution: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
 /**
  * Admin-only representation of a persisted lineup revision. It is not part of
  * any public projection: lineups are selection data, not playing-time data and
@@ -38,7 +59,13 @@ export const MatchLineupSchema = Type.Object(
     reason: Type.Union([Type.String(), Type.Null()]),
     createdAt: DateTimeSchema,
     players: Type.Array(LineupPlayerSchema),
+    entries: Type.Array(MatchLineupEntrySchema),
   },
+  { additionalProperties: false },
+);
+
+export const MatchLineupInitializeResultSchema = Type.Object(
+  { ...MatchLineupSchema.properties, initialized: Type.Boolean() },
   { additionalProperties: false },
 );
 
@@ -59,6 +86,37 @@ export const MatchLineupReplaceRequestSchema = Type.Object(
     reason: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])),
   },
   { additionalProperties: false },
+);
+
+export const MatchLineupPatchRequestSchema = Type.Object(
+  {
+    expectedRevision: Type.Integer({ minimum: 1 }),
+    changes: Type.Array(
+      Type.Object(
+        {
+          subjectId: UuidSchema,
+          present: Type.Optional(Type.Boolean()),
+          starter: Type.Optional(Type.Boolean()),
+          jerseyNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()])),
+        },
+        { additionalProperties: false, minProperties: 2 },
+      ),
+    ),
+    addExtras: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            firstName: Type.String({ minLength: 1, maxLength: 120 }),
+            lastName: Type.String({ minLength: 1, maxLength: 120 }),
+            jerseyNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()])),
+          },
+          { additionalProperties: false },
+        ),
+      ),
+    ),
+    reason: Type.Optional(Type.Union([Type.String({ maxLength: 500 }), Type.Null()])),
+  },
+  { additionalProperties: false, minProperties: 2 },
 );
 
 /**
@@ -82,6 +140,9 @@ export type LineupSourceKind = Static<typeof LineupSourceKindSchema>;
 export type LineupMatchParams = Static<typeof LineupMatchParamsSchema>;
 export type LineupPeriodQuery = Static<typeof LineupPeriodQuerySchema>;
 export type LineupPlayerDto = Static<typeof LineupPlayerSchema>;
+export type MatchLineupEntryDto = Static<typeof MatchLineupEntrySchema>;
 export type MatchLineupDto = Static<typeof MatchLineupSchema>;
+export type MatchLineupInitializeResultDto = Static<typeof MatchLineupInitializeResultSchema>;
 export type MatchLineupReplaceRequest = Static<typeof MatchLineupReplaceRequestSchema>;
+export type MatchLineupPatchRequest = Static<typeof MatchLineupPatchRequestSchema>;
 export type LineupEligibilityDto = Static<typeof LineupEligibilitySchema>;

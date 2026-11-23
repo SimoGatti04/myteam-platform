@@ -1,5 +1,9 @@
 import { Type, type Static } from "@sinclair/typebox";
-import { MatchResultSchema, MatchSchema, MatchEventKindSchema, MatchEventSideSchema, MatchPeriodSchema, MatchMinuteSchema } from "./platform.js";
+import {
+  MatchResultSchema, MatchSchema, MatchEventKindSchema, MatchEventSideSchema,
+  MatchEventSubtypeSchema, MatchEventSubjectSchema, MatchMinuteSchema, MatchPeriodSchema,
+} from "./platform.js";
+import { LiveSportClockSchema } from "./live-sport-clock.js";
 
 const Uuid = Type.String({ format: "uuid" });
 const DateTime = Type.String({ format: "date-time" });
@@ -10,6 +14,7 @@ export const LiveMatchStateSessionSchema = Type.Object({
   clientId: Type.String(),
   state: Type.Union([Type.Literal("active"), Type.Literal("terminated")]),
   startedAt: DateTime,
+  autoCloseAt: Type.Union([DateTime, Type.Null()]),
   endedAt: Type.Union([DateTime, Type.Null()]),
 }, { additionalProperties: false });
 
@@ -19,10 +24,18 @@ export const LiveMatchStateEventSchema = Type.Object({
   matchId: Uuid,
   kind: MatchEventKindSchema,
   side: MatchEventSideSchema,
-  period: MatchPeriodSchema,
-  minute: MatchMinuteSchema,
+  creditedSide: MatchEventSideSchema,
+  subtype: Type.Union([MatchEventSubtypeSchema, Type.Null()]),
+  period: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+  periodIndex: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+  minute: Type.Union([MatchMinuteSchema, Type.Null()]),
   player: Type.Union([Type.Object({ id: Uuid, displayName: Type.String() }), Type.Null()]),
   assist: Type.Union([Type.Object({ id: Uuid, displayName: Type.String() }), Type.Null()]),
+  subject: Type.Union([MatchEventSubjectSchema, Type.Null()]),
+  scorerSubject: Type.Union([MatchEventSubjectSchema, Type.Null()]),
+  assistSubject: Type.Union([MatchEventSubjectSchema, Type.Null()]),
+  outSubject: Type.Union([MatchEventSubjectSchema, Type.Null()]),
+  inSubject: Type.Union([MatchEventSubjectSchema, Type.Null()]),
   createdAt: DateTime,
 }, { additionalProperties: false });
 
@@ -117,7 +130,7 @@ export const LiveMatchStateSchema = Type.Object({
   match: Type.Union([MatchSchema, Type.Null()]),
   recordedResult: Type.Union([MatchResultSchema, Type.Null()]),
   score: Type.Union([LiveMatchScoreSchema, Type.Null()]),
-  clock: Type.Union([LiveMatchClockSchema, Type.Null()]),
+  clock: Type.Union([LiveMatchClockSchema, LiveSportClockSchema, Type.Null()]),
   events: Type.Array(LiveMatchStateEventSchema),
 }, { additionalProperties: false });
 

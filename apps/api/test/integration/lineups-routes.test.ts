@@ -22,7 +22,8 @@ interface Harness {
   app: FastifyInstance;
   pool: Pool;
   makeToken: (options?: { audience?: string; scope?: string; subject?: string; expires?: string }) => Promise<string>;
-  call: (method: "GET" | "PUT", url: string, payload?: object, authorization?: string | null) => Promise<{
+  restart: () => Promise<void>;
+  call: (method: "GET" | "POST" | "PUT" | "PATCH", url: string, payload?: object, authorization?: string | null) => Promise<{
     statusCode: number;
     json: <T = unknown>() => T;
   }>;
@@ -85,8 +86,17 @@ async function withHarness(
     await adminPool.query(`CREATE SCHEMA "${schema}"`);
     pool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
     assert.deepEqual(await applyMigrations(pool), expectedMigrationNames());
-    app = createApp({ logger: false, pool, verifyAdminToken: jwks.verifier });
-    await app.ready();
+    const startApp = async () => {
+      app = createApp({ logger: false, pool: pool!, verifyAdminToken: jwks.verifier });
+      await app.ready();
+      return app;
+    };
+    await startApp();
+
+    const restart = async () => {
+      await app!.close();
+      await startApp();
+    };
 
     const defaultAuthorization = `Bearer ${await jwks.token()}`;
     const call: Harness["call"] = async (method, url, payload, authorization) => {
@@ -101,7 +111,13 @@ async function withHarness(
         json: <T = unknown>() => response.json<T>(),
       };
     };
-    await run({ app, pool, makeToken: jwks.token, call });
+    await run({
+      get app() { return app!; },
+      pool,
+      makeToken: jwks.token,
+      restart,
+      call,
+    });
   } finally {
     await app?.close();
     await pool?.end();
@@ -169,7 +185,7 @@ test(
   "Admin lineup routes: real JWT auth, server provenance, persistent revisions and audit",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async (t) => {
-    await withHarness(t, async ({ pool, makeToken, call }) => {
+    await withHarness(t, async ({ pool, makeToken, restart, call }) => {
       const seasonId = await insertSeason(pool, "2026/2027", "2026-08-01", "2027-06-30");
       const opponentId = await insertOpponent(pool);
       const leagueId = await insertCompetition(pool, "league", true);
@@ -282,7 +298,7 @@ test(
 
       const current = await call("GET", `/api/v1/admin/matches/${matchId}/lineup`);
       assert.equal(current.statusCode, 200);
-      const currentLineup = current.json<{ revision: number; players: Array<{ id: string }> }>();
+      const currentLineup = current.json<{ revision: number; players: Array<{ id: string }>; entries: Array<{ subjectId: string }> }>();
       assert.equal(currentLineup.revision, 2);
       assert.deepEqual(currentLineup.players.map((player) => player.id), [playerB, playerC]);
 
@@ -315,10 +331,111 @@ test(
       assert.deepEqual(audit.rows.map((row) => row.actor_subject), ["admin-subject", "admin-subject"]);
       assert.deepEqual(audit.rows[1]?.changes.playerIds, { before: [playerA, playerB], after: [playerB, playerC] });
 
+      const currentEntries = currentLineup.entries;
+      assert.equal(currentEntries.length, 2);
+      const patch = await call("PATCH", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 2,
+        changes: [{ subjectId: currentEntries[0]!.subjectId, present: false }],
+        addExtras: [{ firstName: "Guest", lastName: "Player", jerseyNumber: 42 }],
+        reason: "Record match attendance",
+      });
+      assert.equal(patch.statusCode, 200, JSON.stringify(patch.json()));
+      const patched = patch.json<{
+        revision: number;
+        entries: Array<{ subjectId: string; playerId: string | null; present: boolean; starter: boolean; jerseyNumber: number | null; extra: unknown }>;
+      }>();
+      assert.equal(patched.revision, 3);
+      assert.equal(patched.entries.length, 3);
+      assert.equal(patched.entries[0]?.present, false);
+      assert.equal(patched.entries[0]?.starter, false);
+      assert.equal(patched.entries[2]?.playerId, null);
+      assert.equal(patched.entries[2]?.jerseyNumber, 42);
+
+      // A fresh app instance shares only PostgreSQL: revision and subject IDs
+      // must be reloaded from persistence, not from process memory.
+      await restart();
+      const afterRestart = await call("GET", `/api/v1/admin/matches/${matchId}/lineup`);
+      assert.equal(afterRestart.statusCode, 200);
+      const persisted = afterRestart.json<{
+        revision: number;
+        entries: Array<{ subjectId: string; playerId: string | null; present: boolean; jerseyNumber: number | null }>;
+      }>();
+      assert.equal(persisted.revision, 3);
+      assert.deepEqual(persisted.entries.map((entry) => entry.subjectId), patched.entries.map((entry) => entry.subjectId));
+      assert.deepEqual(persisted.entries.map((entry) => [entry.playerId, entry.jerseyNumber]), [
+        [playerB, null],
+        [playerC, null],
+        [null, 42],
+      ]);
+      assert.equal(persisted.entries[0]?.present, false);
+
       // No public projection of the lineup or its revision/audit metadata.
       const publicLeak = await call("GET", `/api/v1/public/matches/${matchId}/lineup`, undefined, null);
       assert.equal(publicLeak.statusCode, 404);
       assert.equal(publicLeak.json<{ error: string }>().error, "route_not_found");
+
+      const initializationMatch = await insertMatch(pool, {
+        seasonId, opponentId, competitionId: leagueId, isOfficial: true,
+        scheduledAt: "2026-10-06T15:00:00Z", status: "scheduled",
+      });
+      await pool.query(
+        `INSERT INTO season_roster_memberships (id, player_id, season_id, jersey_number, active_from)
+         VALUES ($1, $2, $3, 11, '2026-08-01')`,
+        [randomUUID(), playerA, seasonId],
+      );
+      const [initialized, concurrentInitialize] = await Promise.all([
+        call("POST", `/api/v1/admin/matches/${initializationMatch}/lineup/initialize`),
+        call("POST", `/api/v1/admin/matches/${initializationMatch}/lineup/initialize`),
+      ]);
+      for (const response of [initialized, concurrentInitialize]) {
+        assert.equal(response.statusCode, 200, JSON.stringify(response.json()));
+      }
+      const initializeResults = [initialized, concurrentInitialize].map((response) => response.json<{
+        initialized: boolean; revision: number; entries: Array<{ subjectId: string; playerId: string | null }>;
+      }>());
+      assert.deepEqual(initializeResults.map(({ revision }) => revision), [1, 1]);
+      assert.deepEqual(initializeResults.map(({ initialized: created }) => created).sort(), [false, true]);
+      assert.equal(initializeResults[0]?.entries.length, 1);
+      assert.deepEqual(initializeResults[0]?.entries, initializeResults[1]?.entries);
+
+      // A roster edit after initialization must not regenerate or rewrite the match snapshot.
+      await pool.query(
+        `INSERT INTO season_roster_memberships (id, player_id, season_id, jersey_number, active_from)
+         VALUES ($1, $2, $3, 12, '2026-08-01')`,
+        [randomUUID(), playerB, seasonId],
+      );
+      const initializedAfterRosterChange = await call(
+        "POST", `/api/v1/admin/matches/${initializationMatch}/lineup/initialize`,
+      );
+      assert.equal(initializedAfterRosterChange.statusCode, 200);
+      const unchangedLineup = initializedAfterRosterChange.json<{
+        initialized: boolean; revision: number; entries: Array<{ subjectId: string; playerId: string | null }>;
+      }>();
+      assert.equal(unchangedLineup.initialized, false);
+      assert.equal(unchangedLineup.revision, 1);
+      assert.deepEqual(unchangedLineup.entries, initializeResults[0]?.entries);
+
+      // Jersey numbers are unique within one match lineup, not across matches.
+      const sameNumberInAnotherMatch = await call("PATCH", `/api/v1/admin/matches/${initializationMatch}/lineup`, {
+        expectedRevision: 1,
+        changes: [],
+        addExtras: [{ firstName: "Other", lastName: "Match", jerseyNumber: 42 }],
+        reason: "Add local match subject",
+      });
+      assert.equal(sameNumberInAnotherMatch.statusCode, 200, JSON.stringify(sameNumberInAnotherMatch.json()));
+      assert.equal(sameNumberInAnotherMatch.json<{ revision: number }>().revision, 2);
+
+      const duplicateNumber = await call("PATCH", `/api/v1/admin/matches/${matchId}/lineup`, {
+        expectedRevision: 3,
+        changes: [],
+        addExtras: [{ firstName: "Duplicate", lastName: "Number", jerseyNumber: 42 }],
+        reason: "Duplicate within this match",
+      });
+      assert.equal(duplicateNumber.statusCode, 409, JSON.stringify(duplicateNumber.json()));
+      assert.deepEqual(duplicateNumber.json(), { error: "lineup_jersey_number_conflict" });
+      const unchangedAfterConflict = await call("GET", `/api/v1/admin/matches/${matchId}/lineup`);
+      assert.equal(unchangedAfterConflict.json<{ revision: number; entries: unknown[] }>().revision, 3);
+      assert.equal(unchangedAfterConflict.json<{ entries: unknown[] }>().entries.length, 3);
     });
   },
 );

@@ -44,6 +44,24 @@ async function callPublishedTeam(
   }
 }
 
+test("the admin ballot list is absent even with an authorized admin", async () => {
+  const app = createApp({
+    logger: false,
+    pool: routingPool(() => assert.fail("the removed ballot route must not query the database")),
+    verifyAdminToken: async () => ({ subject: "admin" }),
+  });
+  try {
+    const response = await app.inject({
+      method: "GET",
+      url: `/api/v1/admin/polls/${pollId}/votes`,
+      headers: { authorization: "Bearer admin" },
+    });
+    assert.equal(response.statusCode, 404, response.payload);
+  } finally {
+    await app.close();
+  }
+});
+
 test("an unpublished team exposes no public poll list", async () => {
   const response = await callPublishedTeam(false, "GET", "/api/v1/public/polls");
   assert.equal(response.statusCode, 404, response.payload);
@@ -70,4 +88,36 @@ test("a published team passes the gate and the poll list stays reachable", async
   const response = await callPublishedTeam(true, "GET", "/api/v1/public/polls");
   assert.equal(response.statusCode, 200, response.payload);
   assert.deepEqual(response.json(), []);
+});
+
+test("mixed option requests reach the freeze guard without letting an admin replace open options", async () => {
+  const statements: string[] = [];
+  const app = createApp({
+    logger: false,
+    pool: routingPool((sql) => {
+      statements.push(sql);
+      return /FROM polls WHERE id = \$1 FOR UPDATE/.test(sql)
+        ? [{ status: "open", candidates_frozen_at: new Date() }]
+        : [];
+    }),
+    verifyAdminToken: async () => ({ subject: "admin" }),
+  });
+  try {
+    const replace = (payload: object) => app.inject({
+      method: "PUT",
+      url: `/api/v1/admin/polls/${pollId}/candidates`,
+      payload,
+      headers: { authorization: "Bearer admin" },
+    });
+    const invalid = await replace({ options: [{ playerId: candidateId, text: "Ambiguous" }] });
+    assert.equal(invalid.statusCode, 400, invalid.payload);
+    assert.equal(statements.length, 0);
+
+    const frozen = await replace({ options: [{ playerId: candidateId }, { text: "Nessuno" }] });
+    assert.equal(frozen.statusCode, 409, frozen.payload);
+    assert.deepEqual(frozen.json(), { error: "poll_candidates_frozen" });
+    assert.equal(statements.some((sql) => /^\s*(INSERT|UPDATE|DELETE)\b/.test(sql)), false);
+  } finally {
+    await app.close();
+  }
 });

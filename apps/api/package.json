@@ -13,11 +13,12 @@
   },
   "dependencies": {
     "@myteam/contracts": "workspace:*",
+    "@myteam/integrations": "workspace:*",
     "@myteam/stats": "workspace:*",
     "fastify": "^5.12.8",
     "jose": "^6.2.15",
     "pg": "^8.23.1",
-    "@myteam/integrations": "workspace:*"
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"

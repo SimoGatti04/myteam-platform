@@ -59,6 +59,10 @@ export const OfflineCommandInboxItemSchema = Type.Object(
     enqueuedAt: Type.Union([Type.String({ format: "date-time" }), Type.Null()]),
     receivedAt: Type.String({ format: "date-time" }),
     status: Type.Literal("acceptedForReconciliation"),
+    /** Present after an administrator records the terminal decision. */
+    resolution: Type.Optional(Type.Union([Type.Literal("applied"), Type.Literal("archived")])),
+    resolvedAt: Type.Optional(Type.Union([Type.String({ format: "date-time" }), Type.Null()])),
+    appliedEventId: Type.Optional(Type.Union([Uuid, Type.Null()])),
   },
   { additionalProperties: false },
 );
@@ -95,3 +99,29 @@ export type OfflineCommandInboxItem = Static<typeof OfflineCommandInboxItemSchem
 export type OfflineCommandInboxPage = Static<typeof OfflineCommandInboxPageSchema>;
 export type OfflineCommandInboxDetail = Static<typeof OfflineCommandInboxDetailSchema>;
 export type OfflineCommandReceiptParams = Static<typeof OfflineCommandReceiptParamsSchema>;
+
+/**
+ * A2.5 administrative resolution: `applied` materializes a supported command in
+ * the domain (one event, idempotent by its original command ID), `archived`
+ * closes the receipt without a sporting effect. Both require a motivation.
+ */
+export const OfflineCommandResolutionRequestSchema = Type.Object(
+  {
+    resolution: Type.Union([Type.Literal("applied"), Type.Literal("archived")]),
+    reason: Type.String({ minLength: 1, maxLength: 500 }),
+  },
+  { additionalProperties: false },
+);
+
+export const OfflineCommandResolutionSchema = Type.Object(
+  {
+    receiptId: Uuid,
+    resolution: Type.Union([Type.Literal("applied"), Type.Literal("archived")]),
+    resolvedAt: Type.String({ format: "date-time" }),
+    appliedEventId: Type.Union([Uuid, Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export type OfflineCommandResolutionRequest = Static<typeof OfflineCommandResolutionRequestSchema>;
+export type OfflineCommandResolution = Static<typeof OfflineCommandResolutionSchema>;

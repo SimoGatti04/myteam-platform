@@ -189,7 +189,7 @@ test("admin inbox adapter uses stable bounded ordering and omits payload and cre
   } as unknown as Pool;
 
   const page = await new PostgresOfflineCommandCustodyPort(pool).listInbox({ matchId: MATCH, limit: 1, offset: 20 });
-  assert.match(calls[0]!.sql, /ORDER BY received_at DESC, id ASC/);
+  assert.match(calls[0]!.sql, /ORDER BY c\.received_at DESC, c\.id ASC/);
   assert.match(calls[0]!.sql, /LIMIT \$2 OFFSET \$3/);
   assert.doesNotMatch(calls[0]!.sql, /payload|owner_subject|possession_proof_hash|content_hash/);
   assert.deepEqual(calls[0]!.values, [MATCH, 2, 20]);
@@ -222,7 +222,7 @@ test("admin inbox detail selects only the authorized receipt projection and payl
     },
   } as unknown as Pool;
   const detail = await new PostgresOfflineCommandCustodyPort(pool).getInboxDetail(RECEIPT);
-  assert.match(calls[0]!.sql, /WHERE id = \$1/);
+  assert.match(calls[0]!.sql, /WHERE c\.id = \$1/);
   assert.doesNotMatch(calls[0]!.sql, /owner_subject|possession_proof_hash|content_hash|audit/);
   assert.deepEqual(calls[0]!.values, [RECEIPT]);
   assert.deepEqual(detail?.payload, { minute: 12 });

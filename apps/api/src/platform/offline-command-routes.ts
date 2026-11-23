@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { Pool } from "pg";
 import {
   ApiErrorSchema,
   OfflineCommandEnqueueRequestSchema,
@@ -7,8 +8,12 @@ import {
   OfflineCommandInboxPageSchema,
   OfflineCommandReceiptParamsSchema,
   OfflineCommandInboxDetailSchema,
+  OfflineCommandResolutionRequestSchema,
+  OfflineCommandResolutionSchema,
+  type MatchEventCreateRequest,
   type OfflineCommandEnqueueRequest,
   type OfflineCommandInboxQuery,
+  type OfflineCommandResolutionRequest,
 } from "@myteam/contracts";
 import {
   prepareOfflineCommand,
@@ -18,6 +23,7 @@ import type { OfflineCommandCustodyPort } from "../persistence/offline-command-p
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
 import { hashPossessionProof } from "./live-session-routes.js";
+import { PlatformService } from "./service.js";
 
 /**
  * D4/W9 offline reconciliation custody.
@@ -40,6 +46,7 @@ const errorResponses = {
 
 const inboxQueryKeys = new Set(["matchId", "limit", "offset"]);
 const noQueryKeys = new Set<string>();
+const resolutionBodyKeys = new Set(["resolution", "reason"]);
 const enqueueBodyKeys = new Set([
   "sessionId",
   "matchId",
@@ -54,11 +61,15 @@ const enqueueBodyKeys = new Set([
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 
 export interface OfflineCommandRouteDependencies {
+  pool: Pool;
   custody: OfflineCommandCustodyPort;
   verifyAdminToken?: AdminTokenVerifier;
+  /** Testable event writer; production defaults to the PostgreSQL service. */
+  platform?: Pick<PlatformService, "createMatchEvent">;
 }
 
 export function registerOfflineCommandRoutes(app: FastifyInstance, deps: OfflineCommandRouteDependencies): void {
+  const service = deps.platform ?? new PlatformService(deps.pool);
   const requireAdmin = async (request: FastifyRequest): Promise<AdminActor> => {
     if (!deps.verifyAdminToken) throw new DomainError(503, "admin_auth_not_configured");
     const actor = await deps.verifyAdminToken(request.headers.authorization);
@@ -144,6 +155,58 @@ export function registerOfflineCommandRoutes(app: FastifyInstance, deps: Offline
       return reply.code(201).send(result.receipt);
     },
   );
+
+  app.post<{ Params: { receiptId: string }; Body: OfflineCommandResolutionRequest }>(
+    "/api/v1/admin/live/offline-commands/:receiptId/resolution",
+    {
+      preValidation: async (request) => {
+        rejectUnknownKeys(request.query, noQueryKeys);
+        rejectUnknownKeys(request.body, resolutionBodyKeys);
+      },
+      preHandler: requireAdmin,
+      schema: {
+        params: OfflineCommandReceiptParamsSchema,
+        body: OfflineCommandResolutionRequestSchema,
+        response: { 200: OfflineCommandResolutionSchema, ...errorResponses, 422: ApiErrorSchema },
+      },
+    },
+    async (request) => {
+      const actor = actors.get(request)!;
+      const detail = await deps.custody.getInboxDetail(request.params.receiptId);
+      if (!detail) throw new DomainError(404, "offline_command_not_found");
+
+      if (request.body.resolution === "archived") {
+        const result = await deps.custody.resolve({
+          receiptId: request.params.receiptId,
+          resolution: "archived",
+          reason: request.body.reason,
+          actorSubject: actor.subject,
+          appliedEventId: null,
+        });
+        if (!result.resolved) throw new DomainError(resolutionFailureStatus(result.reason), result.reason);
+        return result.resolution;
+      }
+
+      if (detail.kind !== "match.event") throw new DomainError(422, "offline_command_kind_not_supported");
+      const eventInput = matchEventInputFromCustodyPayload(detail.payload, detail.commandId);
+      const outcome = await service.createMatchEvent(
+        detail.matchId,
+        eventInput,
+        actor,
+        null,
+        "admin_entry",
+      );
+      const result = await deps.custody.resolve({
+        receiptId: request.params.receiptId,
+        resolution: "applied",
+        reason: request.body.reason,
+        actorSubject: actor.subject,
+        appliedEventId: outcome.event.id,
+      });
+      if (!result.resolved) throw new DomainError(resolutionFailureStatus(result.reason), result.reason);
+      return result.resolution;
+    },
+  );
 }
 
 function custodyFailureStatus(reason: string): number {
@@ -152,6 +215,36 @@ function custodyFailureStatus(reason: string): number {
   // Active LIVE, or a command ID reused with different content: the receipt
   // cannot truthfully claim custody, so the client keeps the local copy pending.
   return 409;
+}
+
+function resolutionFailureStatus(reason: string): number {
+  if (reason === "not_found") return 404;
+  if (reason === "already_resolved") return 409;
+  return 422;
+}
+
+/**
+ * The custody ledger stores the client payload opaquely. Only the canonical
+ * `match.event` payload can be materialized here, and its original command ID
+ * becomes the event idempotency key. Anything else is archived, never guessed.
+ */
+function matchEventInputFromCustodyPayload(payload: unknown, commandId: string): MatchEventCreateRequest {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new DomainError(422, "offline_command_payload_not_supported");
+  }
+  const record = payload as Record<string, unknown>;
+  const allowed = new Set([
+    "kind", "side", "creditedSide", "subtype", "period", "periodIndex", "minute",
+    "playerId", "assistPlayerId", "subjectId", "scorerSubjectId", "assistSubjectId",
+    "outSubjectId", "inSubjectId",
+  ]);
+  if (Object.keys(record).some((key) => !allowed.has(key))) {
+    throw new DomainError(422, "offline_command_payload_not_supported");
+  }
+  if (typeof record.kind !== "string" || record.kind.length === 0) {
+    throw new DomainError(422, "offline_command_payload_not_supported");
+  }
+  return { ...record, kind: record.kind, clientEventId: commandId } as MatchEventCreateRequest;
 }
 
 

@@ -19,6 +19,7 @@ import {
 import type { AdminActor } from "./auth.js";
 import { DomainError } from "./errors.js";
 import { withCsiMobileLease } from "./csi-mobile-network-guard.js";
+import { csiMobileCampaignAllowsDiscovery, type CsiMobileCampaignPolicy } from "./csi-mobile-campaign.js";
 
 /** Captured `AppVersion`; server-side, never an Admin UI field. */
 export const DEFAULT_CSI_MOBILE_APP_VERSION = "4.0.5+67";
@@ -29,6 +30,7 @@ export interface CsiMobileDiscoveryRuntime {
   cooldownSeconds: number;
   appVersion: string;
   clientFactory: () => MobileCsiClient;
+  campaignPolicy?: CsiMobileCampaignPolicy;
 }
 
 type AdminGuard = (request: FastifyRequest) => Promise<unknown>;
@@ -116,14 +118,27 @@ export function registerCsiMobileDiscoveryRoutes(
   actorOf: (request: FastifyRequest) => AdminActor,
   runtime: CsiMobileDiscoveryRuntime,
 ): void {
-  const requireNetwork = (): void => {
+  const requireNetwork = (scope: MobileDiscoveryScope): CsiMobileCampaignPolicy => {
     if (!runtime.networkEnabled) throw new DomainError(503, "csi_mobile_network_disabled");
+    const policy = runtime.campaignPolicy;
+    if (policy === undefined || !csiMobileCampaignAllowsDiscovery(policy, scope)) {
+      throw new DomainError(503, "provider_access_hold");
+    }
+    return policy;
   };
   const call = <T>(
     actor: AdminActor,
     scopeKey: string,
+    policy: CsiMobileCampaignPolicy,
     run: (client: MobileCsiClient) => Promise<T>,
-  ): Promise<T> => withCsiMobileLease(pool, scopeKey, runtime.cooldownSeconds, actor.subject, () => run(runtime.clientFactory()));
+  ): Promise<T> => withCsiMobileLease(
+    pool,
+    scopeKey,
+    runtime.cooldownSeconds,
+    actor.subject,
+    { campaignId: policy.campaignId, maxAttempts: policy.maxAttempts },
+    () => run(runtime.clientFactory()),
+  );
 
   // Cached bootstrap: no provider call, so it stays usable with network off.
   app.get(
@@ -161,10 +176,10 @@ export function registerCsiMobileDiscoveryRoutes(
     },
     async (request) => {
       const scope = discoveryScope(request.body);
-      requireNetwork();
+      const policy = requireNetwork(scope);
       // Parsing and validation live inside the lease: a syntactically valid
       // HTTP 200 with unusable lists must still trip the durable stop.
-      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, policy, async (client) => {
         const document = await client.getDiscovery("filtri_list", scope, { appVersion: runtime.appVersion });
         const parsed = parseMobileFilterLists(document.json);
         if (parsed.data === null) {
@@ -193,8 +208,8 @@ export function registerCsiMobileDiscoveryRoutes(
     { onRequest: admin, schema: { body: fullScopeSchema } },
     async (request) => {
       const scope = discoveryScope(request.body);
-      requireNetwork();
-      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+      const policy = requireNetwork(scope);
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, policy, async (client) => {
         const document = await client.getDiscovery("classifica", scope, { appVersion: runtime.appVersion });
         const parsed = parseMobileParticipantRows(document.json);
         if (parsed.data === null) {
@@ -218,8 +233,8 @@ export function registerCsiMobileDiscoveryRoutes(
     { onRequest: admin, schema: { body: fullScopeSchema } },
     async (request) => {
       const scope = discoveryScope(request.body);
-      requireNetwork();
-      return call(actorOf(request), `discovery:${scopeKey(scope)}`, async (client) => {
+      const policy = requireNetwork(scope);
+      return call(actorOf(request), `discovery:${scopeKey(scope)}`, policy, async (client) => {
         const document = await client.getDiscovery("incontro_list", scope, { appVersion: runtime.appVersion });
         const parsed = parseMobileMatchdays(document.json);
         if (parsed.data === null) {
@@ -256,8 +271,8 @@ export function registerCsiMobileDiscoveryRoutes(
     },
     async (request) => {
       const scope = discoveryScope(request.body);
-      requireNetwork();
-      return call(actorOf(request), `discovery:${scopeKey(scope)}:match`, async (client) => {
+      const policy = requireNetwork(scope);
+      return call(actorOf(request), `discovery:${scopeKey(scope)}:match`, policy, async (client) => {
         const document = await client.getDiscovery("incontro_singolo", scope, {
           appVersion: runtime.appVersion,
           incontro: request.body.matchCode,

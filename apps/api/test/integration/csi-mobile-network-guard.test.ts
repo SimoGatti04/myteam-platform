@@ -11,6 +11,15 @@ const databaseUrl = process.env.TEST_DATABASE_URL;
 if (!databaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") throw new Error("TEST_DATABASE_URL is required");
 
 const headers = { authorization: "Bearer guard-admin" };
+const campaignPolicy = {
+  enabled: true as const,
+  campaignId: "offline-mobile-guard-test",
+  scope: { committeeCode: "0001", sportCode: "G0001", competitionCode: "C0001", groupCode: "F" },
+  operations: ["discover", "snapshot"] as const,
+  expiresAt: "2030-11-22T13:00:00.000Z",
+  maxAttempts: 8,
+  automaticSync: false as const,
+};
 
 /** Synthetic calendar body: no real team, person or identifier. */
 function calendarBody(): unknown {
@@ -132,12 +141,18 @@ async function bindMobile(app: ReturnType<typeof createApp>, data: Fixture): Pro
   await bindMobileFor(app, data, data.competitionId, "1001", "G0001");
 }
 
-function app(data: Fixture, options: { networkEnabled?: boolean; cooldownSeconds?: number; client?: MobileCsiClient }) {
+function app(data: Fixture, options: {
+  networkEnabled?: boolean;
+  cooldownSeconds?: number;
+  client?: MobileCsiClient;
+  policy?: typeof campaignPolicy | null;
+}) {
   return createApp({
     logger: false,
     pool: data.pool,
     csiIngestionEnabled: true,
     csiMobileNetworkEnabled: options.networkEnabled === true,
+    ...(options.policy === null ? {} : { csiMobileCampaignPolicy: options.policy ?? campaignPolicy }),
     csiMobileCooldownSeconds: options.cooldownSeconds ?? 0,
     ...(options.client ? { csiMobileClient: options.client } : {}),
     verifyAdminToken: verifier(),
@@ -155,11 +170,62 @@ test("mobile network disabled fails closed with zero provider calls", { skip: !d
     await bindMobile(application, data);
     const response = await application.inject({
       method: "POST", url: previewPath, headers,
-      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" },
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
     assert.equal(response.statusCode, 503, response.payload);
     assert.equal(response.json<{ error: string }>().error, "csi_mobile_network_disabled");
     assert.equal(calls.calls, 0, "binding/config stays available while acquisition stays off");
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
+test("legacy network flag cannot acquire without an explicit campaign", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const calls = { calls: 0 };
+  const client = stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls);
+  const application = app(data, { networkEnabled: true, cooldownSeconds: 0, client, policy: null });
+  try {
+    await bindMobile(application, data);
+    const response = await application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
+    });
+    assert.equal(response.statusCode, 503, response.payload);
+    assert.equal(response.json<{ error: string }>().error, "provider_access_hold");
+    assert.equal(calls.calls, 0, "the legacy flag alone must never open the mobile transport");
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
+test("D2-denied requests cannot reach legacy CSI mobile acquisition routes", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const calls = { calls: 0 };
+  const application = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls),
+  });
+  try {
+    await bindMobile(application, data);
+    const discovery = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/csi/mobile/discovery/filters",
+      headers: { authorization: "Bearer forbidden" },
+      payload: { committeeCode: campaignPolicy.scope.committeeCode },
+    });
+    const preview = await application.inject({
+      method: "POST",
+      url: previewPath,
+      headers: { authorization: "Bearer forbidden" },
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
+    });
+    assert.equal(discovery.statusCode, 403, discovery.payload);
+    assert.equal(preview.statusCode, 403, preview.payload);
+    assert.equal(calls.calls, 0, "legacy acquisition routes must reject missing D2 permission before the client call");
   } finally {
     await application.close();
     await data.cleanup();
@@ -176,7 +242,7 @@ test("concurrent clicks serialize to a single in-flight acquisition", { skip: !d
   const application = app(data, { networkEnabled: true, cooldownSeconds: 0, client });
   try {
     await bindMobile(application, data);
-    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
     const [first, second] = await Promise.all([
       application.inject({ method: "POST", url: previewPath, headers, payload }),
       application.inject({ method: "POST", url: previewPath, headers, payload }),
@@ -192,6 +258,52 @@ test("concurrent clicks serialize to a single in-flight acquisition", { skip: !d
   }
 });
 
+test("the in-flight lease is global across distinct campaigns", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const firstCalls = { calls: 0 };
+  const secondCalls = { calls: 0 };
+  let releaseFirst!: () => void;
+  let markFirstStarted!: () => void;
+  const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const firstStarted = new Promise<void>((resolve) => { markFirstStarted = resolve; });
+  const firstApp = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => {
+      markFirstStarted();
+      await firstGate;
+      return new Response(JSON.stringify(calendarBody()), { status: 200 });
+    }, firstCalls),
+    policy: { ...campaignPolicy, campaignId: "offline-first-campaign" },
+  });
+  const secondApp = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    policy: { ...campaignPolicy, campaignId: "offline-second-campaign" },
+  });
+  try {
+    await bindMobile(firstApp, data);
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
+    const firstRequest = firstApp.inject({ method: "POST", url: previewPath, headers, payload });
+    await firstStarted;
+
+    const second = await secondApp.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(second.statusCode, 429, second.payload);
+    assert.equal(second.json<{ error: string }>().error, "csi_mobile_acquisition_in_progress");
+    assert.equal(secondCalls.calls, 0, "a different campaign cannot acquire a concurrent network lease");
+
+    releaseFirst();
+    const first = await firstRequest;
+    assert.equal(first.statusCode, 200, first.payload);
+    assert.equal(firstCalls.calls, 1);
+  } finally {
+    releaseFirst();
+    await Promise.all([firstApp.close(), secondApp.close()]);
+    await data.cleanup();
+  }
+});
+
 test("the global minimum gap blocks rapid repeats", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const calls = { calls: 0 };
@@ -199,9 +311,19 @@ test("the global minimum gap blocks rapid repeats", { skip: !databaseUrl }, asyn
   const application = app(data, { networkEnabled: true, cooldownSeconds: 300, client });
   try {
     await bindMobile(application, data);
-    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
     const first = await application.inject({ method: "POST", url: previewPath, headers, payload });
     assert.equal(first.statusCode, 200, first.payload);
+    const journal = await data.pool.query<{ attempt_status: string; journal_version: string; outcome: string }>(
+      `SELECT attempt.changes->>'status' AS attempt_status,
+              attempt.changes->>'guardJournalVersion' AS journal_version,
+              outcome.changes->>'outcome' AS outcome
+       FROM audit_events attempt
+       JOIN audit_events outcome ON outcome.entity_type=attempt.entity_type
+         AND outcome.entity_id=attempt.id::text AND outcome.operation='mobile_network_attempt_outcome'
+       WHERE attempt.entity_type='csi_mobile_network' AND attempt.operation='mobile_network_attempt'`,
+    );
+    assert.deepEqual(journal.rows, [{ attempt_status: "in_progress", journal_version: "2", outcome: "completed" }]);
     const second = await application.inject({ method: "POST", url: previewPath, headers, payload });
     assert.equal(second.statusCode, 429, second.payload);
     assert.equal(second.json<{ error: string }>().error, "csi_mobile_cooldown_active");
@@ -222,7 +344,7 @@ test("a source failure opens a durable circuit that survives a restart", { skip:
   const second = app(data, { networkEnabled: true, cooldownSeconds: 0, client: healthyClient });
   try {
     await bindMobile(first, data);
-    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
     const failure = await first.inject({ method: "POST", url: previewPath, headers, payload });
     assert.equal(failure.statusCode, 502, failure.payload);
     assert.equal(failing.calls, 1);
@@ -239,6 +361,48 @@ test("a source failure opens a durable circuit that survives a restart", { skip:
   }
 });
 
+test("an unusable 200 response trips the durable stop before another acquisition", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const invalidCalendar = calendarBody() as {
+    giornate_list: Record<string, { incontri_list: Array<Record<string, unknown>> }>;
+  };
+  for (const match of Object.values(invalidCalendar.giornate_list)[0]!.incontri_list) {
+    match.SQUADRA1 = "3003";
+    match.SQUADRA2 = "4004";
+  }
+
+  const invalid = { calls: 0 };
+  const first = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(invalidCalendar), { status: 200 }), invalid),
+  });
+  const healthy = { calls: 0 };
+  const second = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), healthy),
+  });
+  try {
+    await bindMobile(first, data);
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
+    const rejected = await first.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(rejected.statusCode, 502, rejected.payload);
+    assert.equal(rejected.json<{ error: string }>().error, "csi_mobile_snapshot_not_mappable");
+    assert.equal(invalid.calls, 1);
+    await first.close();
+
+    const stopped = await second.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(stopped.statusCode, 409, stopped.payload);
+    assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
+    assert.equal(healthy.calls, 0, "a parseable but unusable response cannot be retried after restart");
+  } finally {
+    await first.close();
+    await second.close();
+    await data.cleanup();
+  }
+});
+
 test("the global gap also blocks a different binding and expires on the journal clock", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const otherCompetitionId = randomUUID();
@@ -248,39 +412,162 @@ test("the global gap also blocks a different binding and expires on the journal 
   );
   const calls = { calls: 0 };
   const client = stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls);
-  const application = app(data, { networkEnabled: true, cooldownSeconds: 300, client });
+  const application = app(data, {
+    networkEnabled: true, cooldownSeconds: 300, client,
+    policy: { ...campaignPolicy, campaignId: "offline-cooldown-first-campaign" },
+  });
+  const secondCalls = { calls: 0 };
+  const secondApplication = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 300,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    policy: { ...campaignPolicy, campaignId: "offline-cooldown-second-campaign" },
+  });
   try {
     await bindMobileFor(application, data, data.competitionId, "1001", "G0001");
-    await bindMobileFor(application, data, otherCompetitionId, "3003", "G0002");
+    await bindMobileFor(application, data, otherCompetitionId, "3003", "G0001");
 
     const first = await application.inject({
       method: "POST", url: previewPath, headers,
-      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" },
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
     assert.equal(first.statusCode, 200, first.payload);
 
     // A second, different binding right afterwards does not reset the interval.
-    const second = await application.inject({
+    const second = await secondApplication.inject({
       method: "POST", url: previewPath, headers,
-      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test" },
+      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
     assert.equal(second.statusCode, 429, second.payload);
     assert.equal(second.json<{ error: string }>().error, "csi_mobile_cooldown_active");
     assert.equal(calls.calls, 1, "alternating bindings cannot bypass the global gap");
+    assert.equal(secondCalls.calls, 0, "a new campaign cannot reset the installation-wide cooldown");
 
     // Advance the journal clock instead of sleeping 30+ seconds.
     await data.pool.query(
       "UPDATE audit_events SET recorded_at = now() - interval '1 hour' WHERE entity_type=$1 AND operation=$2",
       ["csi_mobile_network", "mobile_network_attempt"],
     );
-    const third = await application.inject({
+    const third = await secondApplication.inject({
       method: "POST", url: previewPath, headers,
-      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test" },
+      payload: { seasonId: data.seasonId, competitionId: otherCompetitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
     assert.equal(third.statusCode, 200, third.payload);
-    assert.equal(calls.calls, 2, "the gap applies globally and then expires");
+    assert.equal(secondCalls.calls, 1, "the gap applies globally across campaigns and then expires");
   } finally {
     await application.close();
+    await secondApplication.close();
+    await data.cleanup();
+  }
+});
+
+
+for (const sourceSucceeded of [true, false]) {
+  test(`an unavailable outcome and STOP journal leaves the attempt blocking after a ${sourceSucceeded ? "success" : "failure"}`, { skip: !databaseUrl }, async () => {
+    const data = await fixture();
+    const calls = { calls: 0 };
+    const client = stubClient(async () => sourceSucceeded
+      ? new Response(JSON.stringify(calendarBody()), { status: 200 })
+      : new Response("unavailable", { status: 503 }), calls);
+    const first = app(data, { networkEnabled: true, cooldownSeconds: 0, client });
+    const secondCalls = { calls: 0 };
+    const second = app(data, {
+      networkEnabled: true,
+      cooldownSeconds: 0,
+      client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    });
+    try {
+      await bindMobile(first, data);
+      await data.pool.query(`
+        CREATE FUNCTION reject_csi_mobile_journal_writes() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF TG_OP = 'INSERT' AND NEW.entity_type = 'csi_mobile_network'
+            AND NEW.operation IN ('mobile_network_attempt_outcome', 'mobile_network_stopped') THEN
+            RAISE EXCEPTION 'simulated CSI journal outage';
+          END IF;
+          RETURN NEW;
+        END $$;
+        CREATE TRIGGER reject_csi_mobile_journal_writes
+        BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION reject_csi_mobile_journal_writes();
+      `);
+      const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
+      const firstResponse = await first.inject({ method: "POST", url: previewPath, headers, payload });
+      assert.equal(firstResponse.statusCode, sourceSucceeded ? 200 : 502, firstResponse.payload);
+      assert.equal(calls.calls, 1);
+      await first.close();
+
+      const blocked = await second.inject({ method: "POST", url: previewPath, headers, payload });
+      assert.equal(blocked.statusCode, 409, blocked.payload);
+      assert.equal(blocked.json<{ error: string }>().error, "csi_mobile_guard_state_uncertain");
+      assert.equal(secondCalls.calls, 0, "the unresolved append-only attempt fails closed after both journal writes fail");
+    } finally {
+      await first.close();
+      await second.close();
+      await data.cleanup();
+    }
+  });
+}
+
+test("legacy attempt rows without an outcome fail closed after journal upgrade", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const calls = { calls: 0 };
+  const application = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), calls),
+  });
+  try {
+    await bindMobile(application, data);
+    await data.pool.query(
+      `INSERT INTO audit_events(id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes)
+       VALUES($1,'csi_mobile_network','legacy-scope','mobile_network_attempt','external_unofficial','legacy-test',NULL,'{"surface":"mobile-api"}'::jsonb)`,
+      [randomUUID()],
+    );
+    const response = await application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
+    });
+    assert.equal(response.statusCode, 409, response.payload);
+    assert.equal(response.json<{ error: string }>().error, "csi_mobile_network_stopped");
+    assert.equal(calls.calls, 0, "an old attempt with no durable outcome cannot authorize another GET");
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
+test("campaign attempt budget persists across app restarts", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const policy = { ...campaignPolicy, campaignId: "offline-budget-one-attempt", maxAttempts: 1 };
+  const firstCalls = { calls: 0 };
+  const first = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    policy,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), firstCalls),
+  });
+  const secondCalls = { calls: 0 };
+  const second = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    policy,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+  });
+  try {
+    await bindMobile(first, data);
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
+    const accepted = await first.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(accepted.statusCode, 200, accepted.payload);
+    assert.equal(firstCalls.calls, 1);
+    await first.close();
+
+    const exhausted = await second.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(exhausted.statusCode, 429, exhausted.payload);
+    assert.equal(exhausted.json<{ error: string }>().error, "csi_mobile_campaign_budget_exhausted");
+    assert.equal(secondCalls.calls, 0, "a new app/client cannot reset a campaign's persisted attempt budget");
+  } finally {
+    await first.close();
+    await second.close();
     await data.cleanup();
   }
 });

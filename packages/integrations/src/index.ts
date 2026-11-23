@@ -94,4 +94,6 @@ export {
 
 export * from "./contracts/provider.js";
 export * from "./provider-registry.js";
+export * from "./csi/provider-adapter.js";
+export * from "./csi/hold-transport.js";
 export * from "./csi/mobile/to-provider-data.js";

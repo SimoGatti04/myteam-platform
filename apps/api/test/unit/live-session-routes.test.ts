@@ -240,7 +240,7 @@ test("resume returns the canonical active LIVE only to its exact owner tuple, wi
   });
   assert.equal(response.statusCode, 200);
   assert.deepEqual(response.json(), {
-    sessionId: acquired.sessionId, matchId: MATCH, clientId: "web-client-1", startedAt: acquired.startedAt,
+    sessionId: acquired.sessionId, matchId: MATCH, clientId: "web-client-1", startedAt: acquired.startedAt, autoCloseAt: null,
   });
   assert.equal(response.body.includes(acquired.possessionProof), false);
   assert.equal(response.body.includes(port.active!.possessionProofHash), false);

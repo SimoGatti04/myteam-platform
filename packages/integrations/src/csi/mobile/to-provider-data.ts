@@ -24,6 +24,33 @@ export interface MobileFactsToProviderInput {
   readonly observedAt: string;
 }
 
+export interface MobileProviderFact {
+  readonly matchRef: string;
+  /** Calendar date attested by the source, date-only. */
+  readonly scheduledDate?: string;
+  /** Venue name attested by the source (`CG_NOME`). */
+  readonly venue?: string;
+  readonly playedOn: string | null;
+  readonly officiality: "confirmed";
+  readonly score: {
+    readonly homeRef: string;
+    readonly awayRef: string;
+    readonly homeScore: number;
+    readonly awayScore: number;
+  };
+  readonly manifest: {
+    readonly score: "complete";
+    readonly goal: "unsupported";
+    readonly yellow_card: "unsupported";
+    readonly red_card: "unsupported";
+  };
+  readonly events: {
+    readonly goal: readonly never[];
+    readonly yellow_card: readonly never[];
+    readonly red_card: readonly never[];
+  };
+}
+
 export interface MobileProviderNormalizedData {
   readonly competition: MobileFactsToProviderInput["competition"];
   readonly participants: Array<{ ref: string; displayName: string; clubName?: string | null }>;
@@ -32,6 +59,9 @@ export interface MobileProviderNormalizedData {
     homeRef: string;
     awayRef: string;
     scheduledDate?: string;
+    venue?: string;
+    /** The mobile response has no attested status; Core persists this technical value. */
+    status: "unknown";
   }>;
   readonly sourceReference: string;
   readonly provenance: {
@@ -43,12 +73,13 @@ export interface MobileProviderNormalizedData {
   readonly manifest: {
     participants: MobileCoverage;
     calendar: MobileCoverage;
-    score: "unsupported";
+    score: "complete" | "incomplete" | "unsupported";
     goal: "unsupported";
     yellow_card: "unsupported";
     red_card: "unsupported";
   };
-  readonly officiality: { byMatch: Record<string, "unknown"> };
+  readonly officiality: { byMatch: Record<string, "unknown" | "confirmed"> };
+  readonly facts?: readonly MobileProviderFact[];
 }
 
 export interface MobileFactsToProviderResult {
@@ -56,7 +87,7 @@ export interface MobileFactsToProviderResult {
   readonly validAcquisition: boolean;
   readonly officiality: "unknown";
   readonly diagnostics: Diagnostic[];
-  readonly stats: { participants: number; matchdays: number; matches: number; officialResultsDeferred: number };
+  readonly stats: { participants: number; matchdays: number; matches: number; officialResults: number };
 }
 
 const DATE_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
@@ -123,8 +154,10 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
   }
 
   const matches: MobileProviderNormalizedData["matches"] = [];
+  const facts: MobileProviderFact[] = [];
+  const officialityByMatch: Record<string, "unknown" | "confirmed"> = {};
   const seenMatchRefs = new Set<string>();
-  let officialResultsDeferred = 0;
+  let officialResults = 0;
   for (const [dayIndex, matchday] of input.matchdays.entries()) {
     if (matchday.matches.state !== "present") {
       add(diagnostics, "mobile_matchday_matches_unavailable", `matchdays[${dayIndex}].matches`, "error");
@@ -143,30 +176,64 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
         continue;
       }
       seenMatchRefs.add(ref);
-      // Core currently infers scheduled/to_be_scheduled when source status is
-      // absent. The mobile response has no attested status field, so do not
-      // mark this snapshot importable until that implicit inference is resolved.
-      add(diagnostics, "mobile_match_status_not_attested", `${path}.status`, "error");
-      valid = false;
-      const entry: MobileProviderNormalizedData["matches"][number] = { ref, homeRef, awayRef };
+      officialityByMatch[ref] = "unknown";
+      const entry: MobileProviderNormalizedData["matches"][number] = {
+        ref, homeRef, awayRef, status: "unknown",
+      };
       const scheduledDate = match.calendarDateRaw.state === "present" ? dateOnly(match.calendarDateRaw.value) : null;
       if (scheduledDate !== null) entry.scheduledDate = scheduledDate;
       else if (match.calendarDateRaw.state === "present" && match.calendarDateRaw.value.trim() !== "") {
-        add(diagnostics, "mobile_calendar_date_unparsed", path);
+        // A value that claims a calendar date but cannot be parsed contradicts the
+        // "calendar complete" manifest: fail closed instead of importing a partial
+        // calendar silently.
+        add(diagnostics, "mobile_calendar_date_unparsed", path, "error");
+        valid = false;
       }
+      const venueRaw = match.venueNameRaw.state === "present" ? match.venueNameRaw.value.trim() : null;
+      if (venueRaw !== null && (venueRaw.length === 0 || venueRaw.length > 240)) {
+        add(diagnostics, "mobile_venue_unparsed", `${path}.venueNameRaw`);
+      }
+      if ((venueRaw === null || venueRaw.length === 0) && match.venueAddressRaw.state === "present") {
+        add(diagnostics, "mobile_venue_ambiguous", `${path}.venueNameRaw`);
+      }
+      const venue = venueRaw !== null && venueRaw.length > 0 && venueRaw.length <= 240 ? venueRaw : null;
+      if (venue !== null) entry.venue = venue;
       matches.push(entry);
-      if (match.effectiveDateRaw.state === "present" || match.kickoffTimeRaw.state === "present"
-        || match.venueNameRaw.state === "present" || match.venueAddressRaw.state === "present") {
-        add(diagnostics, "mobile_effective_match_fields_not_persisted", path);
+      if (match.kickoffTimeRaw.state === "present") {
+        // `ORA_EFFETTIVA` is an effective kickoff time without an attested
+        // timezone: it cannot become `scheduledTime` or a certain instant.
+        add(diagnostics, "mobile_effective_kickoff_time_not_persisted", `${path}.kickoffTimeRaw`);
       }
+      const playedOn = match.effectiveDateRaw.state === "present" ? dateOnly(match.effectiveDateRaw.value) : null;
       if (match.officialResult !== null) {
-        officialResultsDeferred += 1;
-        add(diagnostics, "mobile_official_score_deferred_orientation_contract", `${path}.officialResult`);
+        officialResults += 1;
+        officialityByMatch[ref] = "confirmed";
+        if (playedOn === null) {
+          // The score is attested but the effective date is not usable for the
+          // forward-only cutoff: the apply records a per-match conflict.
+          add(diagnostics, "mobile_effective_date_missing_for_official_result", `${path}.effectiveDateRaw`);
+        }
+        facts.push({
+          matchRef: ref,
+          ...(scheduledDate === null ? {} : { scheduledDate }),
+          ...(venue === null ? {} : { venue }),
+          playedOn,
+          officiality: "confirmed",
+          score: {
+            homeRef, awayRef,
+            homeScore: match.officialResult.homeScore,
+            awayScore: match.officialResult.awayScore,
+          },
+          manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
+          events: { goal: [], yellow_card: [], red_card: [] },
+        });
+      } else if (match.effectiveDateRaw.state === "present" && match.effectiveDateRaw.value.trim() !== ""
+        && playedOn === null) {
+        add(diagnostics, "mobile_effective_date_unparsed", `${path}.effectiveDateRaw`);
       }
     }
   }
 
-  const byMatch = Object.fromEntries(matches.map((match) => [match.ref, "unknown" as const]));
   return {
     normalizedData: {
       competition: { ...input.competition },
@@ -182,12 +249,13 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       manifest: {
         participants: input.coverage.participants,
         calendar: input.coverage.calendar,
-        score: "unsupported",
+        score: facts.length > 0 ? "incomplete" : "unsupported",
         goal: "unsupported",
         yellow_card: "unsupported",
         red_card: "unsupported",
       },
-      officiality: { byMatch },
+      officiality: { byMatch: officialityByMatch },
+      ...(facts.length > 0 ? { facts } : {}),
     },
     validAcquisition: valid,
     officiality: "unknown",
@@ -196,7 +264,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       participants: participants.length,
       matchdays: input.matchdays.length,
       matches: matches.length,
-      officialResultsDeferred,
+      officialResults,
     },
   };
 }

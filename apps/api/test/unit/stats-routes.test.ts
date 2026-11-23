@@ -65,6 +65,36 @@ class FakePool implements StatsPool {
         }] as unknown as R[],
       };
     }
+    if (text.includes("visibility_overrides v")) return { rows: [] as R[] };
+    if (text.includes("FROM match_lineup_subjects")) return { rows: [] as R[] };
+    if (text.includes("FROM match_lineups")) {
+      return {
+        rows: [{
+          match_id: "match-win",
+          subject_id: "subject-1",
+          player_id: "player-1",
+          present: true,
+          starter: true,
+          player_name: "Mario Rossi",
+          extra_first_name: null,
+          extra_last_name: null,
+        }] as unknown as R[],
+      };
+    }
+    if (text.includes("FROM match_participation_intervals")) {
+      return {
+        rows: [{
+          match_id: "match-win",
+          lineup_subject_id: "subject-1",
+          entered_at_total_ms: 0,
+          exited_at_total_ms: 60000,
+        }] as unknown as R[],
+      };
+    }
+    if (text.includes("FROM match_participation_facts")) return { rows: [] as R[] };
+    if (text.includes("FROM match_sport_clock")) {
+      return { rows: [{ match_id: "match-win" }] as unknown as R[] };
+    }
     if (text.includes("FROM matches")) {
       return {
         rows: [{
@@ -97,6 +127,7 @@ describe("public stats route", () => {
     try {
       const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
       assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["cache-control"], "no-store", "public stats must not be cached across D6 changes");
       const body = response.json();
 
       assert.equal(body.scope.publishedOnly, true);
@@ -109,7 +140,8 @@ describe("public stats route", () => {
 
       // Public response snapshot: no backend coverage/diagnostic object, raw
       // match/event rows, PII or unsupported derived metrics may cross the API.
-      assert.deepEqual(Object.keys(body).sort(), ["leaderboards", "players", "scope", "team"]);
+      assert.deepEqual(Object.keys(body).sort(), ["incompleteCategories", "leaderboards", "players", "scope", "team"]);
+      assert.deepEqual(body.incompleteCategories, []);
       assert.deepEqual(
         Object.keys(body.scope).sort(),
         ["competitionId", "includeFriendlies", "officialOnly", "publishedOnly", "seasonId", "status"],
@@ -163,7 +195,8 @@ describe("public stats route", () => {
       // Exercise the adapter directly too: Fastify schema serialization must not
       // be the only thing hiding an accidental extra field.
       const direct = adaptPublicStats(await loadPublicStats(pool), { includeFriendlies: false });
-      assert.deepEqual(Object.keys(direct).sort(), ["leaderboards", "players", "scope", "team"]);
+      assert.deepEqual(Object.keys(direct).sort(), ["incompleteCategories", "leaderboards", "players", "scope", "team"]);
+      assert.deepEqual(direct.incompleteCategories, []);
       assert.equal(direct.scope.officialOnly, true);
       assert.equal("coverage" in direct, false);
     } finally {
@@ -180,6 +213,7 @@ describe("public stats route", () => {
         url: "/api/v1/public/stats?publishedOnly=false",
       });
       assert.equal(response.statusCode, 400);
+      assert.equal(response.headers["cache-control"], "no-store", "rejected public stats requests must not be cached either");
       assert.doesNotMatch(response.body, /Mario Rossi|recordedMatches/);
       assert.equal(pool.connects, 0);
     } finally {

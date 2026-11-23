@@ -10,6 +10,15 @@ import { createApp } from "../../src/app.js";
 import { DomainError } from "../../src/platform/errors.js";
 
 const databaseUrl = process.env.TEST_DATABASE_URL;
+const campaignPolicy = {
+  enabled: true as const,
+  campaignId: "offline-mobile-preview-test",
+  scope: { committeeCode: "0001", sportCode: "G0001", competitionCode: "C0001", groupCode: "F" },
+  operations: ["discover", "snapshot"] as const,
+  expiresAt: "2030-11-22T13:00:00.000Z",
+  maxAttempts: 8,
+  automaticSync: false as const,
+};
 const migrationsDirectory = fileURLToPath(new URL("../../../../db/migrations/", import.meta.url));
 const expectedMigrations = (): string[] =>
   readdirSync(migrationsDirectory).filter((name) => /^\d{4}-[a-z0-9-]+\.sql$/.test(name)).sort();
@@ -110,6 +119,7 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     csiIngestionEnabled: true,
     csiHtmlNetworkEnabled: true,
     csiMobileNetworkEnabled: true,
+    csiMobileCampaignPolicy: campaignPolicy,
     csiMobileCooldownSeconds: 0,
     csiMobileClient: mobileClient,
     csiDocumentClient: forbiddenDocumentClient,
@@ -129,7 +139,7 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     await pool.query("INSERT INTO competitions(id,name,category,is_official) VALUES($1,'CSI mobile league','league',true)", [competitionId]);
     await pool.query("INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES(1,'MyTeam',$1,now())", [seasonId]);
 
-    const body = { seasonId, competitionId, appVersion: "0.0.0-test", segreteria: "0000" };
+    const body = { seasonId, competitionId, appVersion: "0.0.0-test", segreteria: "0000", timeZone: "Europe/Rome" };
     const previewPath = "/api/v1/admin/integrations/csi/mobile/sync-preview";
     const bindingPath = `/api/v1/admin/integrations/csi/bindings/${seasonId}/${competitionId}`;
     const mobileScope = { comitato: "0001", campionato: "C0001", gruppo: "G0001", girone: "F" };
@@ -162,11 +172,19 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(binding.competitionSegment, "C0001");
     assert.equal(requests.length, 0, "binding configuration must never reach the provider");
 
+    const missingTimeZone = await app.inject({ method: "POST", url: previewPath, headers, payload: { seasonId, competitionId, appVersion: "0.0.0-test", segreteria: "0000" } });
+    assert.equal(missingTimeZone.statusCode, 422, missingTimeZone.payload);
+    assert.equal(missingTimeZone.json<{ error: string }>().error, "cutoff_time_zone_missing");
+    const invalidTimeZone = await app.inject({ method: "POST", url: previewPath, headers, payload: { ...body, timeZone: "Mars/Olympus" } });
+    assert.equal(invalidTimeZone.statusCode, 422, invalidTimeZone.payload);
+    assert.equal(invalidTimeZone.json<{ error: string }>().error, "cutoff_time_zone_invalid");
+    assert.equal(requests.length, 0, "missing or invalid time zones must fail before acquiring a lease or making a request");
+
     const previewResponse = await app.inject({ method: "POST", url: previewPath, headers, payload: body });
     assert.equal(previewResponse.statusCode, 200, previewResponse.payload);
     const preview = previewResponse.json<{
       previewId: string; digest: string; applicable: boolean; mappingStatus: string; partial: boolean;
-      acquisition: { surface: string; operation: string; requestPath: string; status: number };
+      acquisition: { surface: string; operation: string; requestPath: string; status: number; timeZone: string };
       plan: { teams: Array<{ externalId: string; name: string; action: string }>; matches: Array<{ externalId: string; action: string; reasons: string[] }>; safeMatchCount: number };
     }>();
     assert.equal(preview.mappingStatus, "mapped");
@@ -176,6 +194,7 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(preview.acquisition.operation, "incontro_list");
     assert.equal(preview.acquisition.requestPath, "/risultati.php");
     assert.equal(preview.acquisition.status, 200);
+    assert.equal(preview.acquisition.timeZone, "Europe/Rome");
     assert.deepEqual(preview.plan.matches.map((match) => [match.externalId, match.action]).sort(), [
       ["9000001", "create"],
       ["9000002", "create"],

@@ -46,6 +46,25 @@ test("the authenticated LIVE command route acks an applied event only after the 
         [matchId, seasonId, opponentId],
       );
     }
+    // Canonical event identity lives on the current lineup revision; a legacy
+    // playerId resolves only through the match's lineup subject.
+    const lineupId = randomUUID();
+    const subjectId = randomUUID();
+    await pool.query(
+      `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+       VALUES ($1, $2, 1, 'admin_entry', 'integration-test', 'fixture')`,
+      [lineupId, liveMatchId],
+    );
+    await pool.query(
+      "INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1, $2, $3)",
+      [subjectId, liveMatchId, playerId],
+    );
+    await pool.query(
+      `INSERT INTO match_lineup_entries
+         (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+       VALUES ($1, $2, $3, $4, 0, true, false)`,
+      [lineupId, liveMatchId, playerId, subjectId],
+    );
 
     const rawProof = randomBytes(32).toString("base64url");
     const session: ActiveLiveSession = {
@@ -176,20 +195,29 @@ test("the authenticated LIVE command route acks an applied event only after the 
     });
     assert.equal(stateAfterApply.statusCode, 200, stateAfterApply.body);
     const snapshot = stateAfterApply.json<{
-      session: { sessionId: string; matchId: string; clientId: string; state: string; startedAt: string; endedAt: string | null };
+      session: { sessionId: string; matchId: string; clientId: string; state: string; startedAt: string;
+        autoCloseAt: string | null; endedAt: string | null };
       match: { id: string; status: string };
-      recordedResult: unknown;
+      recordedResult: {
+        matchId: string; teamScore: number; opponentScore: number; homeScore: number | null;
+        awayScore: number | null; revision: number; sourceKind: string;
+        recordedAt: string; updatedAt: string;
+      };
       events: { receiptId: string; commandId: string | null; createdAt: string }[];
       clock: null;
     }>();
     assert.deepEqual(snapshot.session, {
       sessionId: session.sessionId, matchId: liveMatchId, clientId: session.clientId,
-      state: "active", startedAt: snapshot.session.startedAt, endedAt: null,
+      state: "active", startedAt: snapshot.session.startedAt, autoCloseAt: null, endedAt: null,
     });
     assert.ok(Number.isFinite(Date.parse(snapshot.session.startedAt)));
     assert.equal(snapshot.match.id, liveMatchId);
     assert.equal(snapshot.match.status, "scheduled");
-    assert.equal(snapshot.recordedResult, null);
+    assert.deepEqual(snapshot.recordedResult, {
+      matchId: liveMatchId, teamScore: 1, opponentScore: 0, homeScore: null, awayScore: null,
+      revision: 1, sourceKind: "live_goal",
+      recordedAt: snapshot.recordedResult.recordedAt, updatedAt: snapshot.recordedResult.updatedAt,
+    });
     assert.deepEqual(snapshot.events.map((event) => ({ receiptId: event.receiptId, commandId: event.commandId, createdAt: event.createdAt })), [
       { receiptId: String(ack.receiptId), commandId, createdAt: String(ack.receivedAt) },
     ]);
@@ -200,7 +228,7 @@ test("the authenticated LIVE command route acks an applied event only after the 
       method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer integration-admin-a" },
     });
     assert.deepEqual(reloadedState.json(), snapshot);
-    assert.equal((await pool.query("SELECT 1 FROM match_results WHERE match_id = $1", [liveMatchId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM match_results WHERE match_id = $1", [liveMatchId])).rowCount, 1);
     assert.equal((await pool.query("SELECT 1 FROM live_offline_commands")).rowCount, 0);
 
     // Identical retry is stable: same receipt, same persisted timestamp, no duplicate audit.
@@ -263,11 +291,10 @@ test("the authenticated LIVE command route acks an applied event only after the 
     assert.equal(scoreApply.body.includes(rawProof), false);
     assert.equal(scoreApply.body.includes(session.possessionProofHash), false);
     assert.deepEqual(await scoreRows(), [{
-      team_score: 2, opponent_score: 1, source_kind: "admin_entry", live_command_id: scoreCommandId,
+      team_score: 2, opponent_score: 1, source_kind: "live_score_command", live_command_id: scoreCommandId,
     }]);
-    assert.deepEqual(await scoreAuditRows(), [
-      { entity_id: liveMatchId, actor_subject: "verified-admin-a", operation: "create" },
-    ]);
+    // Two goal deltas (create + update) and the explicit score command.
+    assert.deepEqual((await scoreAuditRows()).map((row) => row.operation), ["create", "update", "update"]);
     assert.equal(
       (await pool.query("SELECT 1 FROM matches WHERE id = $1 AND status = 'scheduled'", [liveMatchId])).rowCount,
       1,

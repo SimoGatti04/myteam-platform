@@ -1,7 +1,12 @@
+import { PlatformService } from "./platform/service.js";
 import { createApp } from "./app.js";
 import { loadConfig, loadOidcAdminConfig, loadTrustProxy } from "./config.js";
 import { createDatabasePool } from "./persistence/pool.js";
 import { createOidcAdminTokenVerifier } from "./platform/auth.js";
+import { ProviderScheduler } from "./platform/providers/provider-scheduler.js";
+import { createBootProviderRegistry } from "./platform/providers/boot-registry.js";
+import { expireDueLiveSessions } from "./persistence/live-session-timeout-dispatcher.js";
+import { purgeExpiredLiveTransferInvitations } from "./persistence/live-transfer-invitation-retention.js";
 
 const config = loadConfig();
 // Throws at boot on a trust-all or malformed value instead of trusting a header.
@@ -13,17 +18,88 @@ if (!pool) throw new Error("Unable to create PostgreSQL connection pool");
 
 const oidcConfig = loadOidcAdminConfig();
 const verifyAdminToken = oidcConfig ? await createOidcAdminTokenVerifier(oidcConfig) : undefined;
+let providerService: import("./platform/providers/provider-service.js").ProviderService | undefined;
 const app = createApp({
   pool,
+  providerServiceCreated: (service) => { providerService = service; },
   csiIngestionEnabled: config.csiIngestionEnabled,
   csiHtmlNetworkEnabled: config.csiHtmlNetworkEnabled,
   csiMobileNetworkEnabled: config.csiMobileNetworkEnabled,
+  ...(config.csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy: config.csiMobileCampaignPolicy }),
   csiMobileCooldownSeconds: config.csiMobileCooldownSeconds,
   liveAcquireEnabled: config.liveAcquireEnabled,
+  liveTransferInvitesEnabled: config.liveTransferInvitesEnabled,
+  ...(config.liveTransferInviteHmacKey === undefined ? {} : { liveTransferInviteHmacKey: config.liveTransferInviteHmacKey }),
+  providerNetworkEnabled: config.providerNetworkEnabled,
+  providerRegistry: createBootProviderRegistry({
+    pool,
+    ...(config.csiMobileCampaignPolicy === undefined ? {} : { campaign: config.csiMobileCampaignPolicy }),
+    cooldownSeconds: config.csiMobileCooldownSeconds,
+  }),
   trustProxy,
   ...(verifyAdminToken ? { verifyAdminToken } : {}),
 });
-app.addHook("onClose", async () => pool.end());
+// Recover expired LIVE sessions before serving traffic after a process restart.
+await expireDueLiveSessions(pool);
+const liveTimeoutTimer = setInterval(() => {
+  void expireDueLiveSessions(pool).catch((error: unknown) => app.log.error(error, "LIVE timeout sweep failed"));
+}, 1000);
+liveTimeoutTimer.unref();
+let purgingTransferInvitations = false;
+const purgeTransferInvitations = async () => {
+  if (!config.liveTransferInvitesEnabled || purgingTransferInvitations) return;
+  purgingTransferInvitations = true;
+  try {
+    await purgeExpiredLiveTransferInvitations(pool);
+  } catch (error) {
+    app.log.error(error, "LIVE transfer invitation retention failed");
+  } finally {
+    purgingTransferInvitations = false;
+  }
+};
+await purgeTransferInvitations();
+const transferInvitationRetentionTimer = setInterval(() => { void purgeTransferInvitations(); }, 60_000);
+transferInvitationRetentionTimer.unref();
+const pollService = new PlatformService(pool);
+let processingPolls = false;
+const pollTimer = setInterval(() => {
+  if (processingPolls) return;
+  processingPolls = true;
+  void pollService.processScheduledPolls()
+    .catch((error: unknown) => app.log.error(error, "Scheduled poll transition failed"))
+    .finally(() => { processingPolls = false; });
+}, 1000);
+pollTimer.unref();
+// A4: the provider job runs only when network acquisitions are enabled; under
+// the current HOLD it never attempts an acquisition (see ProviderScheduler).
+const providerScheduler = config.providerNetworkEnabled && config.csiMobileCampaignPolicy === undefined
+  ? new ProviderScheduler(
+      pool,
+      { networkEnabled: true, offlineProviderIds: new Set() },
+      () => new Date(),
+      async (runId) => {
+        // The download/apply path only exists when network access is enabled;
+        // under HOLD this scheduler is never constructed.
+        if (providerService) await providerService.executeSyncRun("provider-scheduler", runId);
+      },
+    )
+  : null;
+let providerTickRunning = false;
+const providerTimer = setInterval(() => {
+  if (!providerScheduler || providerTickRunning) return;
+  providerTickRunning = true;
+  void providerScheduler.runOnce()
+    .catch((error: unknown) => app.log.error(error, "Provider scheduler tick failed"))
+    .finally(() => { providerTickRunning = false; });
+}, 60_000);
+providerTimer.unref();
+app.addHook("onClose", async () => {
+  clearInterval(pollTimer);
+  clearInterval(providerTimer);
+  clearInterval(liveTimeoutTimer);
+  clearInterval(transferInvitationRetentionTimer);
+  await pool.end();
+});
 if (trustProxy === false) {
   app.log.warn("TRUST_PROXY is not configured; X-Forwarded-* headers are ignored");
 }

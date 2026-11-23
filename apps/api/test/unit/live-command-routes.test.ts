@@ -25,13 +25,31 @@ interface StoredEvent {
   match_id: string;
   kind: string;
   team_side: string;
-  period: number;
-  minute: number;
+  credited_side: string;
+  subtype: string | null;
+  period: number | null;
+  minute: number | null;
   player_id: string | null;
   player_name: string | null;
   assist_player_id: string | null;
   assist_player_name: string | null;
+  subject_id: string | null;
+  subject_player_id: string | null;
+  subject_name: string | null;
+  scorer_subject_id: string | null;
+  scorer_subject_player_id: string | null;
+  scorer_subject_name: string | null;
+  assist_subject_id: string | null;
+  assist_subject_player_id: string | null;
+  assist_subject_name: string | null;
+  out_subject_id: string | null;
+  out_subject_player_id: string | null;
+  out_subject_name: string | null;
+  in_subject_id: string | null;
+  in_subject_player_id: string | null;
+  in_subject_name: string | null;
   client_event_id: string | null;
+  source_kind: string;
   created_at: Date;
 }
 
@@ -39,6 +57,9 @@ interface StoredScore {
   match_id: string;
   team_score: number;
   opponent_score: number;
+  home_score: number | null;
+  away_score: number | null;
+  revision: number;
   recorded_at: Date;
   updated_at: Date;
   source_kind: string;
@@ -85,6 +106,7 @@ interface LiveRow {
   possession_proof_hash: string;
   state: "active" | "terminated";
   started_at: Date;
+  auto_close_at: Date | null;
   ended_at: Date | null;
 }
 
@@ -99,9 +121,13 @@ class ScriptedClient {
   audits: { entityId: string; actor: string }[] = [];
   active: LiveRow | null = {
     id: SESSION, match_id: MATCH, owner_subject: "admin-a", client_id: CLIENT_ID, possession_proof_hash: HASH,
-    state: "active", started_at: new Date("2026-11-19T12:00:00.000Z"), ended_at: null,
+    state: "active", started_at: new Date("2026-11-19T12:00:00.000Z"), auto_close_at: null, ended_at: null,
   };
   scores = new Map<string, StoredScore>();
+  deltas = new Map<string, {
+    team_score_after: number; opponent_score_after: number;
+    home_score_after: number | null; away_score_after: number | null; result_revision_after: number;
+  }>();
   scoreCommands = new Map<string, StoredScoreCommand>();
   clockState = new Map<string, StoredClock>();
   clockCommands = new Map<string, StoredClockCommand>();
@@ -113,7 +139,12 @@ class ScriptedClient {
     this.calls.push({ sql: normalized, params });
 
     if (normalized.startsWith("BEGIN") || normalized === "COMMIT" || normalized === "ROLLBACK") return rows<T>([]);
+    if (normalized.includes("FROM match_sport_clock")) return rows<T>([]);
+    if (normalized.includes("FROM live_session_transfers")) return rows<T>([]);
+    if (normalized.includes("clock_timestamp() AS server_now_utc")) return rows([{ server_now_utc: CLOCK_RECORDED_AT } as unknown as T]);
+    if (normalized.includes("clock_timestamp() AS now")) return rows([{ now: CLOCK_RECORDED_AT } as unknown as T]);
     if (normalized.includes("pg_advisory_xact_lock")) return rows<T>([]);
+    if (normalized.includes("auto_close_at IS NOT NULL")) return rows<T>([]);
     if (normalized.includes("FROM live_sessions WHERE state = 'active'")) {
       return rows(this.active ? [this.active] as unknown as T[] : []);
     }
@@ -122,6 +153,32 @@ class ScriptedClient {
     }
     if (normalized.includes("FROM matches WHERE id = $1 FOR UPDATE")) {
       const match = { id: String(params[0]) === MATCH ? MATCH : OTHER_MATCH, status: "scheduled" };
+      return rows([match] as unknown as T[]);
+    }
+    if (normalized.includes("FROM matches m") && normalized.includes("WHERE m.id = $1")) {
+      const match = {
+        id: String(params[0]) === MATCH ? MATCH : OTHER_MATCH,
+        season_id: "66666666-6666-4666-8666-666666666666",
+        opponent_id: "77777777-7777-4777-8777-777777777777",
+        competition_id: null,
+        home_participant_id: null,
+        away_participant_id: null,
+        our_participant_id: null,
+        home_display_name: null,
+        home_provider_key: null,
+        home_external_ref: null,
+        home_logo_ref: null,
+        home_source_kind: null,
+        away_display_name: null,
+        away_provider_key: null,
+        away_external_ref: null,
+        away_logo_ref: null,
+        away_source_kind: null,
+        is_official: false,
+        scheduled_at: null,
+        status: "scheduled",
+        published_at: null,
+      };
       return rows([match] as unknown as T[]);
     }
     if (normalized.includes("FROM matches WHERE id = $1")) {
@@ -213,17 +270,37 @@ class ScriptedClient {
     if (normalized.startsWith("INSERT INTO match_results")) {
       const matchId = String(params[0]);
       const previous = this.scores.get(matchId);
+      const scoreCommand = normalized.includes("'live_score_command'");
       const score: StoredScore = {
         match_id: matchId,
         team_score: Number(params[1]),
         opponent_score: Number(params[2]),
+        home_score: params[3] as number | null,
+        away_score: params[4] as number | null,
+        revision: (previous?.revision ?? 0) + 1,
         recorded_at: previous?.recorded_at ?? SCORE_APPLIED_AT,
         updated_at: SCORE_APPLIED_AT,
-        source_kind: "admin_entry",
-        live_command_id: String(params[4]),
+        source_kind: scoreCommand ? "live_score_command" : String(params[5]),
+        live_command_id: scoreCommand
+          ? String(params[6])
+          : previous?.live_command_id ?? null,
       };
       this.scores.set(matchId, score);
       return rows([score] as unknown as T[]);
+    }
+    if (normalized.startsWith("INSERT INTO match_score_deltas")) {
+      this.deltas.set(`${String(params[1])}:${String(params[2])}`, {
+        team_score_after: params[9] as number,
+        opponent_score_after: params[10] as number,
+        home_score_after: params[11] as number | null,
+        away_score_after: params[12] as number | null,
+        result_revision_after: params[8] as number,
+      });
+      return rows<T>([]);
+    }
+    if (normalized.includes("FROM match_score_deltas WHERE match_id = $1 AND event_id = $2")) {
+      const delta = this.deltas.get(`${String(params[0])}:${String(params[1])}`);
+      return rows(delta ? [delta] as unknown as T[] : []);
     }
     if (normalized.includes("WHERE e.match_id = $1 ORDER BY e.period")) {
       const timeline = this.events.filter((event) => event.match_id === params[0]);
@@ -246,13 +323,31 @@ class ScriptedClient {
         match_id: String(params[1]),
         kind: String(params[2]),
         team_side: String(params[3]),
-        period: Number(params[4]),
-        minute: Number(params[5]),
-        player_id: params[6] === null ? null : String(params[6]),
+        credited_side: String(params[4]),
+        subtype: params[5] === null ? null : String(params[5]),
+        period: params[6] === null ? null : Number(params[6]),
+        minute: params[7] === null ? null : Number(params[7]),
+        player_id: params[8] === null ? null : String(params[8]),
         player_name: null,
-        assist_player_id: params[7] === null ? null : String(params[7]),
+        assist_player_id: params[9] === null ? null : String(params[9]),
         assist_player_name: null,
-        client_event_id: params[8] === null ? null : String(params[8]),
+        subject_id: params[10] === null ? null : String(params[10]),
+        subject_player_id: null,
+        subject_name: null,
+        scorer_subject_id: params[11] === null ? null : String(params[11]),
+        scorer_subject_player_id: null,
+        scorer_subject_name: null,
+        assist_subject_id: params[12] === null ? null : String(params[12]),
+        assist_subject_player_id: null,
+        assist_subject_name: null,
+        out_subject_id: params[13] === null ? null : String(params[13]),
+        out_subject_player_id: null,
+        out_subject_name: null,
+        in_subject_id: params[14] === null ? null : String(params[14]),
+        in_subject_player_id: null,
+        in_subject_name: null,
+        client_event_id: params[15] === null ? null : String(params[15]),
+        source_kind: String(params[16]),
         created_at: CREATED_AT,
       };
       this.events.push(created);
@@ -263,7 +358,7 @@ class ScriptedClient {
       return rows(hydrated ? [hydrated] as unknown as T[] : []);
     }
     if (normalized.startsWith("INSERT INTO audit_events")) {
-      this.audits.push({ entityId: String(params[2]), actor: String(params[4]) });
+      this.audits.push({ entityId: String(params[2]), actor: String(params[5]) });
       return rows<T>([]);
     }
     throw new Error(`Unexpected SQL in fake client: ${normalized}`);
@@ -336,13 +431,31 @@ test("admin LIVE state reload projects persisted session, match and event timeli
     match_id: MATCH,
     kind: "goal",
     team_side: "team",
+    credited_side: "team",
+    subtype: null,
     period: 1,
     minute: 15,
     player_id: null,
     player_name: null,
     assist_player_id: null,
     assist_player_name: null,
+    subject_id: null,
+    subject_player_id: null,
+    subject_name: null,
+    scorer_subject_id: null,
+    scorer_subject_player_id: null,
+    scorer_subject_name: null,
+    assist_subject_id: null,
+    assist_subject_player_id: null,
+    assist_subject_name: null,
+    out_subject_id: null,
+    out_subject_player_id: null,
+    out_subject_name: null,
+    in_subject_id: null,
+    in_subject_player_id: null,
+    in_subject_name: null,
     client_event_id: COMMAND,
+    source_kind: "live_command",
     created_at: CREATED_AT,
   });
   const app = buildApp(client);
@@ -353,18 +466,22 @@ test("admin LIVE state reload projects persisted session, match and event timeli
   assert.deepEqual(response.json(), {
     session: {
       sessionId: SESSION, matchId: MATCH, clientId: CLIENT_ID,
-      state: "active", startedAt: "2026-11-19T12:00:00.000Z", endedAt: null,
+      state: "active", startedAt: "2026-11-19T12:00:00.000Z", autoCloseAt: null, endedAt: null,
     },
     match: {
       id: MATCH, seasonId: "66666666-6666-4666-8666-666666666666",
       opponentId: "77777777-7777-4777-8777-777777777777", competitionId: null,
-      isOfficial: false, scheduledAt: null, status: "scheduled", publishedAt: null,
+      homeParticipant: null, awayParticipant: null, isOurTeam: true,
+      isOfficial: false, scheduledAt: null, scheduledDate: null, scheduledTime: null,
+      venue: null, scheduleRevision: 0, status: "scheduled", publishedAt: null,
     },
     recordedResult: null,
     score: null,
     events: [{
       receiptId: "55555555-5555-4555-8555-555555555555", commandId: COMMAND, matchId: MATCH,
-      kind: "goal", side: "team", period: 1, minute: 15, player: null, assist: null,
+      kind: "goal", side: "team", creditedSide: "team", subtype: null,
+      period: 1, periodIndex: 1, minute: 15, player: null, assist: null,
+      subject: null, scorerSubject: null, assistSubject: null, outSubject: null, inSubject: null,
       createdAt: CREATED_AT.toISOString(),
     }],
     clock: null,
@@ -518,13 +635,31 @@ test("a concurrent unique-index loser re-reads the committed event instead of fa
     match_id: MATCH,
     kind: "yellow_card",
     team_side: "opponent",
+    credited_side: "opponent",
+    subtype: null,
     period: 1,
     minute: 15,
     player_id: null,
     player_name: null,
     assist_player_id: null,
     assist_player_name: null,
+    subject_id: null,
+    subject_player_id: null,
+    subject_name: null,
+    scorer_subject_id: null,
+    scorer_subject_player_id: null,
+    scorer_subject_name: null,
+    assist_subject_id: null,
+    assist_subject_player_id: null,
+    assist_subject_name: null,
+    out_subject_id: null,
+    out_subject_player_id: null,
+    out_subject_name: null,
+    in_subject_id: null,
+    in_subject_player_id: null,
+    in_subject_name: null,
     client_event_id: COMMAND,
+    source_kind: "live_command",
     created_at: CREATED_AT,
   });
   const app = buildApp(client);

@@ -12,7 +12,7 @@ type FakePoll = { kind: "generic" | "potm" | "player_of_month"; match_id: string
 interface Fixture {
   poll?: FakePoll;
   matchEligible?: boolean;
-  lineup?: string[];
+  eventPlayers?: string[];
   players: { id: string; display_name: string }[];
   statements: string[];
 }
@@ -25,16 +25,17 @@ function fakePool(fixture: Fixture): Pool {
       if (sql.includes("FROM polls WHERE id = $1")) {
         return { rows: fixture.poll ? [{ id: pollId, ...fixture.poll }] : [], rowCount: fixture.poll ? 1 : 0 } as QueryResult<any>;
       }
-      if (sql.includes("WHERE id = $1 AND is_official = true")) {
-        const rows = fixture.matchEligible ? [{ id: fixture.poll?.match_id }] : [];
+      if (sql.includes("WHERE m.id = $1")) {
+        const rows = fixture.matchEligible ? [{ id: fixture.poll?.match_id, started: false }] : [];
         return { rows, rowCount: rows.length } as QueryResult<any>;
       }
-      if (sql.includes("FROM match_lineups l") && sql.includes("MAX(latest.revision)")) {
-        const rows = (fixture.lineup ?? []).map((player_id) => ({ player_id }));
+      if (sql.includes("m.played_on BETWEEN")) {
+        const rows = fixture.eventPlayers?.length ? [{ id: pollId, started: false }] : [];
         return { rows, rowCount: rows.length } as QueryResult<any>;
       }
-      if (sql.includes("SELECT DISTINCT e.player_id")) {
-        const rows = (fixture.lineup ?? []).map((player_id) => ({ player_id }));
+      if (sql.includes("FROM match_events")) {
+        assert.match(sql, /team_side = 'team'/);
+        const rows = (fixture.eventPlayers ?? []).map((player_id) => ({ player_id }));
         return { rows, rowCount: rows.length } as QueryResult<any>;
       }
       if (sql.includes("FROM matches") && sql.includes("FOR SHARE")) return { command: "", oid: 0, fields: [], rows: [], rowCount: 0 } as QueryResult<any>;
@@ -65,33 +66,52 @@ test("generic eligible-candidates read returns the administrative player list", 
   assert.deepEqual(result, {
     pollId,
     candidates: [{ playerId: playerA, displayName: "Alpha" }, { playerId: playerB, displayName: "Beta" }],
+    warning: null,
   });
 });
 
-test("POTM eligible-candidates read uses lineup identities and returns names only", async () => {
+test("POTM eligible-candidates read uses event evidence and exposes an incompleteness warning", async () => {
   const fixture: Fixture = {
     poll: { kind: "potm", match_id: pollId, period_start: null, period_end: null },
     matchEligible: true,
-    lineup: [playerA],
+    eventPlayers: [playerA],
     players: [{ id: playerA, display_name: "Alpha" }, { id: playerB, display_name: "Beta" }],
     statements: [],
   };
   const result = await createService(fixture).listEligiblePollCandidates(pollId);
-  assert.deepEqual(result, { pollId, candidates: [{ playerId: playerA, displayName: "Alpha" }] });
+  assert.deepEqual(result, {
+    pollId,
+    candidates: [{ playerId: playerA, displayName: "Alpha" }],
+    warning: "participation_data_incomplete",
+  });
   assert.equal(fixture.statements.some((sql) => /INSERT|UPDATE|DELETE/.test(sql)), false);
 });
 
-test("missing poll is 404 and a missing lineup remains a readable 409", async () => {
+test("missing poll is 404 and no participation evidence gives a non-blocking warning", async () => {
   const missing: Fixture = { players: [], statements: [] };
   await assert.rejects(createService(missing).listEligiblePollCandidates(pollId),
     (error: unknown) => error instanceof DomainError && error.statusCode === 404 && error.code === "poll_not_found");
 
-  const noLineup: Fixture = {
+  const noEvidence: Fixture = {
     poll: { kind: "potm", match_id: pollId, period_start: null, period_end: null },
     matchEligible: true,
     players: [],
     statements: [],
   };
-  await assert.rejects(createService(noLineup).listEligiblePollCandidates(pollId),
-    (error: unknown) => error instanceof DomainError && error.statusCode === 409 && error.code === "poll_potm_lineup_required");
+  assert.deepEqual(await createService(noEvidence).listEligiblePollCandidates(pollId), {
+    pollId, candidates: [], warning: "participation_data_incomplete",
+  });
+});
+
+test("Player of the Month suggestions use events for actual play dates", async () => {
+  const fixture: Fixture = {
+    poll: { kind: "player_of_month", match_id: null, period_start: "2026-10-01", period_end: "2026-10-31" },
+    eventPlayers: [playerA],
+    players: [{ id: playerA, display_name: "Alpha" }],
+    statements: [],
+  };
+  assert.deepEqual(await createService(fixture).listEligiblePollCandidates(pollId), {
+    pollId, candidates: [{ playerId: playerA, displayName: "Alpha" }], warning: "participation_data_incomplete",
+  });
+  assert.ok(fixture.statements.some((sql) => sql.includes("m.played_on BETWEEN")));
 });

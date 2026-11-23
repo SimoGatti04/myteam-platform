@@ -11,6 +11,8 @@ import {
   type PublicStatsFilter,
   type StatsPool,
 } from "./stats-read-model.js";
+import { PublicPlayerStatisticsQuerySchema, PublicPlayerStatisticsResponseSchema, type PublicPlayerStatisticsQuery } from "@myteam/contracts";
+import { loadPublicPlayerStatistics, PublicPlayerStatisticsNotFound } from "./public-player-statistics.js";
 
 const publicStatsErrorSchema = {
   type: "object",
@@ -49,6 +51,7 @@ export function registerPublicStatsRoutes(
       // Reject them explicitly so a hostile `publishedOnly` cannot even be
       // mistaken for an accepted public option.
       onRequest: async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
         const url = new URL(request.raw.url ?? "/", "http://localhost");
         if ([...url.searchParams.keys()].some((key) => !publicQueryKeys.has(key))) {
           return reply.code(400).send({ error: "request_validation_failed" });
@@ -77,6 +80,44 @@ export function registerPublicStatsRoutes(
         // unpublished team profile are indistinguishable to anonymous callers.
         if (error instanceof PublicTeamVisibilityError) {
           return reply.code(404).send({ error: "public_team_not_found" });
+        }
+        throw error;
+      }
+    },
+  );
+
+  app.get<{ Querystring: PublicPlayerStatisticsQuery }>(
+    "/api/v1/public/player-statistics",
+    {
+      onRequest: async (request, reply) => {
+        reply.header("Cache-Control", "no-store");
+        const params = new URL(request.raw.url ?? "/", "http://localhost").searchParams;
+        const keys = [...params.keys()];
+        const scopes = keys.filter((key) => key === "matchId" || key === "competitionId" || key === "seasonId");
+        if (keys.some((key) => !["matchId", "competitionId", "seasonId", "includeFriendlies"].includes(key))
+          || scopes.length !== 1
+          || new Set(keys).size !== keys.length) {
+          return reply.code(400).send({ error: "request_validation_failed" });
+        }
+      },
+      schema: {
+        querystring: PublicPlayerStatisticsQuerySchema,
+        response: {
+          200: PublicPlayerStatisticsResponseSchema,
+          400: publicStatsErrorSchema,
+          404: publicStatsErrorSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        return await loadPublicPlayerStatistics(pool, request.query);
+      } catch (error) {
+        if (error instanceof PublicTeamVisibilityError) {
+          return reply.code(404).send({ error: "public_team_not_found" });
+        }
+        if (error instanceof PublicPlayerStatisticsNotFound) {
+          return reply.code(404).send({ error: error.kind === "match" ? "public_match_statistics_not_found" : "public_statistics_scope_not_found" });
         }
         throw error;
       }

@@ -4,15 +4,15 @@ import { DomainError } from "../../src/platform/errors.js";
 import {
   assertAnnouncementPolicy,
   assertAnnounceRequest,
+  adminPollDto,
   effectivePollStatus,
-  assertUniqueCandidateIds,
+  validatePollOptions,
   computeShares,
   hashVoterKey,
   isVoteWindowOpen,
   publicPollDto,
   validateOpenRequest,
   validatePollCreateRequest,
-  validateVoterName,
 } from "../../src/platform/polls.js";
 
 const playerA = "11111111-1111-4111-8111-111111111111";
@@ -100,12 +100,12 @@ test("generic polls cannot smuggle a match or month context", () => {
   });
 });
 
-test("named polls require a voter name and anonymous polls forbid one", () => {
-  assert.equal(validateVoterName("named", "  Mario  "), "Mario");
-  assert.equal(validateVoterName("anonymous", null), null);
-  invalid(() => validateVoterName("named", "   "), 400, "poll_voter_name_required");
-  invalid(() => validateVoterName("anonymous", "Mario"), 400, "poll_voter_name_not_allowed");
-  invalid(() => validateVoterName("named", "x".repeat(81)), 400, "poll_voter_name_too_long");
+test("creating a new poll only permits anonymous voting", () => {
+  invalid(
+    () => validatePollCreateRequest({ kind: "generic", title: "Best chant", voteMode: "named" }),
+    400,
+    "poll_named_voting_not_supported",
+  );
 });
 
 test("voter keys are stored only as a deterministic SHA-256 digest", () => {
@@ -117,14 +117,19 @@ test("voter keys are stored only as a deterministic SHA-256 digest", () => {
   assert.notEqual(hashVoterKey(`${key} `), hash);
 });
 
-test("candidate lists are bounded and free of duplicates", () => {
-  assert.deepEqual(assertUniqueCandidateIds([playerA, playerB]), [playerA, playerB]);
-  invalid(() => assertUniqueCandidateIds([playerA]), 400, "poll_candidates_count_invalid");
-  invalid(() => assertUniqueCandidateIds([playerA, playerA]), 400, "poll_candidates_duplicated");
-  const many = Array.from({ length: 61 }, (_value, index) =>
-    `${String(index).padStart(8, "0")}-1111-4111-8111-111111111111`,
-  );
-  invalid(() => assertUniqueCandidateIds(many), 400, "poll_candidates_count_invalid");
+test("mixed options use one limit and reject duplicate or blank options", () => {
+  assert.deepEqual(validatePollOptions([]), []);
+  assert.deepEqual(validatePollOptions([{ playerId: playerA }]), [{ playerId: playerA, label: null }]);
+  assert.deepEqual(validatePollOptions([{ playerId: playerA }, { text: "  Nessuno  " }]), [
+    { playerId: playerA, label: null },
+    { playerId: null, label: "Nessuno" },
+  ]);
+  invalid(() => validatePollOptions([{ playerId: playerA }, { playerId: playerA }]), 400, "poll_candidates_duplicated");
+  invalid(() => validatePollOptions([{ text: "Sì" }, { text: "  SI\u0300  " }]), 400, "poll_candidates_duplicated");
+  invalid(() => validatePollOptions([{ text: "  " }]), 400, "poll_candidate_text_required");
+  const limit = Array.from({ length: 59 }, (_value, index) => ({ text: String(index) }));
+  assert.equal(validatePollOptions([{ playerId: playerA }, ...limit]).length, 60);
+  invalid(() => validatePollOptions([{ playerId: playerA }, ...limit, { text: "extra" }]), 400, "poll_candidates_count_invalid");
 });
 
 test("announcement winners must be distinct candidates of that poll", () => {
@@ -140,7 +145,7 @@ test("announcement winners must be distinct candidates of that poll", () => {
   invalid(() => assertAnnounceRequest([playerA, playerA], candidates), 400, "poll_winner_duplicated");
 });
 
-test("a poll that received no votes cannot be announced", () => {
+test("a poll with no votes cannot designate a winner", () => {
   const tally = [
     { candidateId: playerA, votes: 0 },
     { candidateId: playerB, votes: 0 },
@@ -181,6 +186,15 @@ test("a tie allows one of the leaders or every leader, never a partial subset", 
     "poll_winner_selection_invalid",
   );
   invalid(() => assertAnnouncementPolicy(twoWay, [playerA, playerC]), 409, "poll_winner_not_top");
+});
+
+test("a text option can lead the tally without receiving a player award", () => {
+  const text = { candidateId: "text", votes: 6, awardable: false };
+  const player = { candidateId: "player", votes: 5, awardable: true };
+  invalid(() => assertAnnouncementPolicy([text, player], ["text"]), 409, "poll_winner_not_top");
+  invalid(() => assertAnnouncementPolicy([text, player], ["player"]), 409, "poll_winner_not_top");
+  assert.deepEqual(assertAnnouncementPolicy([text, { ...player, votes: 6 }], ["player"]), ["player"]);
+  assert.deepEqual(assertAnnouncementPolicy([{ ...text, awardable: true }, player], ["text"]), ["text"]);
 });
 
 test("vote shares are normalized and survive an empty tally", () => {
@@ -294,6 +308,54 @@ test("public projections never leak live vote counts before the announcement", (
   );
 });
 
+test("published results and admin candidates use competition positions", () => {
+  const playerC = "44444444-4444-4444-8444-444444444444";
+  const playerD = "55555555-5555-4555-8555-555555555555";
+  const candidates = [candidate(playerA, 15), candidate(playerB, 10), candidate(playerC, 10), candidate(playerD, 6)];
+  const announced = publicPollDto(row("announced"), candidates, []);
+  assert.deepEqual(announced.results.map((entry) => [entry.votes, entry.position]), [
+    [15, 1], [10, 2], [10, 2], [6, 4],
+  ]);
+
+  const adminCandidates = candidates.map((entry) => ({
+    id: entry.id,
+    playerId: entry.player_id,
+    displayName: entry.display_name,
+    sortOrder: entry.sort_order,
+    voteCount: entry.vote_count,
+  }));
+  const admin = adminPollDto(row("open"), adminCandidates, []);
+  assert.deepEqual(admin.candidates.map((entry) => [entry.voteCount, entry.position]), [
+    [15, 1], [10, 2], [10, 2], [6, 4],
+  ]);
+  const noVotes = adminPollDto(row("closed"), adminCandidates.map((candidate) => ({ ...candidate, voteCount: 0 })), []);
+  assert.deepEqual(noVotes.candidates.map(({ position }) => position), [null, null, null, null]);
+});
+
+test("text options are visible and can lead published results without a player identity", () => {
+  const option = { id: playerA, player_id: null, display_name: "Nessuno", sort_order: 0, vote_count: 4 };
+  const open = publicPollDto(row("open"), [option], []);
+  assert.deepEqual(open.candidates, [{ id: playerA, playerId: null, displayName: "Nessuno" }]);
+  assert.deepEqual(open.results, []);
+  const announced = publicPollDto(row("announced"), [option], [option]);
+  assert.equal(announced.winners[0]?.playerId, null);
+  assert.equal(announced.results[0]?.position, 1);
+  assert.equal(announced.results[0]?.votes, 4);
+});
+
 test("draft and cancelled polls are never exposed publicly", () => {
   assert.throws(() => publicPollDto(row("draft"), [], []), /not exposed publicly/);
+});
+
+test("result visibility exposes only the selected public projection", () => {
+  const candidate = { id: playerA, player_id: playerA, display_name: "A", sort_order: 0, vote_count: 2 };
+  const hidden = publicPollDto({ ...row("announced"), result_visibility: "hidden" }, [candidate], [candidate]);
+  assert.deepEqual(hidden.results, []);
+  assert.deepEqual(hidden.winners, []);
+  const winners = publicPollDto({ ...row("announced"), result_visibility: "winners" }, [candidate], [candidate]);
+  assert.deepEqual(winners.results, []);
+  assert.equal(winners.totalVotes, 0);
+  assert.equal(winners.winners.length, 1);
+  const full = publicPollDto({ ...row("announced"), result_visibility: "full" }, [candidate], [candidate]);
+  assert.equal(full.results[0]?.votes, 2);
 });

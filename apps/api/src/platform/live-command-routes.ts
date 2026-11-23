@@ -8,6 +8,12 @@ import {
   LiveMatchScoreCommandSchema,
   LiveMatchClockAckSchema,
   LiveMatchClockCommandSchema,
+  LiveSportClockAckSchema,
+  LiveSportClockCommandSchema,
+  LiveMatchSubstitutionAckSchema,
+  LiveMatchSubstitutionCommandSchema,
+  type LiveMatchSubstitutionCommand,
+  type LiveSportClockCommand,
   LiveMatchStateSchema,
   type LiveMatchEventCommand,
   type LiveMatchScoreCommand,
@@ -17,6 +23,8 @@ import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { DomainError } from "./errors.js";
 import { readLiveWriteProof } from "./live-write-proof.js";
 import { PlatformService } from "./service.js";
+import { applyLiveSportClockCommand } from "./live-sport-clock.js";
+import { applyLiveMatchSubstitution } from "./live-substitution.js";
 
 /**
  * D4/W9 active-owner command route (first vertical slice).
@@ -34,14 +42,20 @@ const errorResponses = {
   403: ApiErrorSchema,
   404: ApiErrorSchema,
   409: ApiErrorSchema,
+  422: ApiErrorSchema,
   500: ApiErrorSchema,
   503: ApiErrorSchema,
 };
 
 const commandKeys = new Set(["commandId", "matchId", "kind", "payload"]);
-const payloadKeys = new Set(["kind", "side", "period", "minute", "playerId", "assistPlayerId"]);
+const payloadKeys = new Set([
+  "kind", "side", "creditedSide", "subtype", "period", "periodIndex", "minute",
+  "playerId", "assistPlayerId", "subjectId", "scorerSubjectId", "assistSubjectId",
+  "outSubjectId", "inSubjectId",
+]);
 const scoreCommandKeys = new Set(["commandId", "matchId", "teamScore", "opponentScore"]);
 const clockCommandKeys = new Set(["commandId", "matchId", "expectedPreviousCommandId", "period", "elapsedSeconds", "running"]);
+const substitutionCommandKeys = new Set(["commandId", "matchId", "outSubjectId", "inSubjectId"]);
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 
@@ -90,15 +104,24 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
         request.body.matchId,
         {
           kind: payload.kind,
-          side: payload.side,
-          period: payload.period,
-          minute: payload.minute,
+          ...(payload.side === undefined ? {} : { side: payload.side }),
+          ...(payload.creditedSide === undefined ? {} : { creditedSide: payload.creditedSide }),
+          ...(payload.subtype === undefined ? {} : { subtype: payload.subtype }),
+          ...(payload.period === undefined ? {} : { period: payload.period }),
+          ...(payload.periodIndex === undefined ? {} : { periodIndex: payload.periodIndex }),
+          ...(payload.minute === undefined ? {} : { minute: payload.minute }),
           ...(payload.playerId === undefined ? {} : { playerId: payload.playerId }),
           ...(payload.assistPlayerId === undefined ? {} : { assistPlayerId: payload.assistPlayerId }),
+          ...(payload.subjectId === undefined ? {} : { subjectId: payload.subjectId }),
+          ...(payload.scorerSubjectId === undefined ? {} : { scorerSubjectId: payload.scorerSubjectId }),
+          ...(payload.assistSubjectId === undefined ? {} : { assistSubjectId: payload.assistSubjectId }),
+          ...(payload.outSubjectId === undefined ? {} : { outSubjectId: payload.outSubjectId }),
+          ...(payload.inSubjectId === undefined ? {} : { inSubjectId: payload.inSubjectId }),
           clientEventId: request.body.commandId,
         },
         actor,
         proof,
+        "live_command",
       );
 
       return reply.code(outcome.created ? 201 : 200).send({
@@ -110,6 +133,7 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
         kind: "match.event",
         status: "applied",
         receivedAt: outcome.createdAt,
+        ...(outcome.score === null ? {} : { score: outcome.score }),
       });
     },
   );
@@ -135,6 +159,52 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
         actor,
         proof,
       );
+      return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
+    },
+  );
+
+  app.post<{ Body: LiveSportClockCommand }>(
+    "/api/v1/admin/live/commands/sport-clock",
+    {
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveSportClockCommandSchema,
+        response: { 200: LiveSportClockAckSchema, 201: LiveSportClockAckSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const proof = readLiveWriteProof(request.headers, actor.subject, request.body.matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+      if (request.body.sessionId !== proof.sessionId || request.body.clientId !== proof.clientId) {
+        throw new DomainError(409, "live_session_owner_required");
+      }
+      const outcome = await applyLiveSportClockCommand(deps.pool, request.body.matchId, request.body, actor, proof);
+      return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
+    },
+  );
+
+  app.post<{ Body: LiveMatchSubstitutionCommand }>(
+    "/api/v1/admin/live/commands/substitution",
+    {
+      preValidation: async (request) => {
+        const body = request.body;
+        if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+        if (Object.keys(body as Record<string, unknown>).some((key) => !substitutionCommandKeys.has(key))) {
+          throw new DomainError(400, "request_validation_failed");
+        }
+      },
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveMatchSubstitutionCommandSchema,
+        response: { 200: LiveMatchSubstitutionAckSchema, 201: LiveMatchSubstitutionAckSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const proof = readLiveWriteProof(request.headers, actor.subject, request.body.matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+      const outcome = await applyLiveMatchSubstitution(deps.pool, request.body.matchId, request.body, actor, proof);
       return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
     },
   );

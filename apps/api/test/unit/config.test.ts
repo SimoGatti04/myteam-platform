@@ -88,6 +88,7 @@ test("CSI network transports stay off by default and the admin plane is separate
   assert.equal(defaults.csiHtmlNetworkEnabled, false, "web-html stays on HOLD until explicitly authorised");
   assert.equal(defaults.csiMobileNetworkEnabled, false);
   assert.equal(defaults.csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
+  assert.equal(defaults.csiMobileCampaignPolicy, undefined);
 
   const enabled = loadConfig({
     CSI_INGESTION_ENABLED: "true",
@@ -112,5 +113,34 @@ test("the global mobile gap defaults to 45 s and never drops below 30 s from env
   // fail at boot. Only AppOptions may inject 0, and only for test stubs.
   for (const bad of ["-1", "0", "29", "1.5", "abc", "90000"]) {
     assert.throws(() => loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: bad }), /CSI_MOBILE_COOLDOWN_SECONDS/);
+  }
+});
+
+
+test("CSI mobile campaign config is server-only and invalid values remain HOLD", () => {
+  const policy = { enabled: true, campaignId: "b1-test", scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" }, operations: ["discover"], expiresAt: "2030-11-24T12:00:00.000Z", maxAttempts: 8, automaticSync: false };
+  assert.deepEqual(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify(policy) }).csiMobileCampaignPolicy, policy);
+  assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: "invalid" }).csiMobileCampaignPolicy, undefined);
+  assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify({ ...policy, enabled: false }) }).csiMobileCampaignPolicy, undefined);
+});
+
+test("LIVE transfer invitation secret is required only when enabled and stays server-side", () => {
+  const disabled = loadConfig({ LIVE_TRANSFER_INVITE_HMAC_KEY: "not-a-key" });
+  assert.equal(disabled.liveTransferInvitesEnabled, false);
+  assert.equal(disabled.liveTransferInviteHmacKey, undefined);
+
+  const key = "0123456789abcdef".repeat(4);
+  const enabled = loadConfig({
+    LIVE_TRANSFER_INVITES_ENABLED: "true",
+    LIVE_TRANSFER_INVITE_HMAC_KEY: key.toUpperCase(),
+  });
+  assert.equal(enabled.liveTransferInvitesEnabled, true);
+  assert.equal(enabled.liveTransferInviteHmacKey, key);
+
+  for (const invalid of [undefined, "", "f".repeat(63), "g".repeat(64)]) {
+    assert.throws(() => loadConfig({
+      LIVE_TRANSFER_INVITES_ENABLED: "true",
+      ...(invalid === undefined ? {} : { LIVE_TRANSFER_INVITE_HMAC_KEY: invalid }),
+    }), /LIVE_TRANSFER_INVITE_HMAC_KEY/);
   }
 });

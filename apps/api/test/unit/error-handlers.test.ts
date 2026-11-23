@@ -27,6 +27,12 @@ test("createApp preserves shared HTTP error and not-found responses", async (t) 
     throw new Error("private test detail");
   });
 
+  app.post(
+    "/__test/body-too-large",
+    { bodyLimit: 16 },
+    async () => ({ ok: true }),
+  );
+
   const domain = await app.inject({ method: "GET", url: "/__test/domain-error" });
   assert.equal(domain.statusCode, 409);
   assert.deepEqual(domain.json(), { error: "test_conflict" });
@@ -39,6 +45,15 @@ test("createApp preserves shared HTTP error and not-found responses", async (t) 
   assert.equal(unhandled.statusCode, 500);
   assert.deepEqual(unhandled.json(), { error: "internal_error" });
   assert.equal(unhandled.body.includes("private test detail"), false);
+
+  const tooLarge = await app.inject({
+    method: "POST",
+    url: "/__test/body-too-large",
+    payload: { value: "x".repeat(100) },
+  });
+  assert.equal(tooLarge.statusCode, 413);
+  assert.deepEqual(tooLarge.json(), { error: "payload_too_large" });
+  assert.equal(tooLarge.body.includes("x".repeat(20)), false);
 
   const missing = await app.inject({ method: "GET", url: "/__test/missing" });
   assert.equal(missing.statusCode, 404);

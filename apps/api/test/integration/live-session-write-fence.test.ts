@@ -219,9 +219,12 @@ test("the authenticated schedule HTTP route carries LIVE proof through the Postg
     );
     assert.deepEqual(history.rows, [{ actor_subject: "verified-admin-a", status: "postponed" }]);
     const audit = await pool.query<{ actor_subject: string; operation: string }>(
-      "SELECT actor_subject, operation FROM audit_events WHERE entity_id = $1::text", [liveMatchId],
+      "SELECT actor_subject, operation FROM audit_events WHERE entity_id = $1::text ORDER BY recorded_at, id", [liveMatchId],
     );
-    assert.deepEqual(audit.rows, [{ actor_subject: "verified-admin-a", operation: "reschedule" }]);
+    assert.deepEqual(audit.rows, [
+      { actor_subject: "verified-admin-a", operation: "reschedule" },
+      { actor_subject: "verified-admin-a", operation: "field_authority_admin" },
+    ]);
 
     // Other matches remain writable; explicit emergency termination does not erase sports history.
     const otherWrite = await app.inject({
@@ -276,5 +279,5 @@ async function assertDeniedWithoutMutationAfterTermination(
   assert.equal(response.json<{ error: string }>().error, "live_session_owner_required");
   assert.equal((await pool.query<{ status: string }>("SELECT status FROM matches WHERE id = $1", [matchId])).rows[0]?.status, "postponed");
   assert.equal((await pool.query("SELECT 1 FROM match_schedule_history WHERE match_id = $1", [matchId])).rowCount, 1);
-  assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE entity_id = $1::text", [matchId])).rowCount, 1);
+  assert.equal((await pool.query("SELECT 1 FROM audit_events WHERE entity_id = $1::text", [matchId])).rowCount, 2);
 }

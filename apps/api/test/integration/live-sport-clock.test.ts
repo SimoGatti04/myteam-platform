@@ -158,6 +158,48 @@ test("PostgreSQL server-authoritative LIVE clock advances, pauses, changes perio
     await new Promise((resolve) => setTimeout(resolve, 35));
     state = await app.inject({ method: "GET", url: "/api/v1/admin/live/state", headers });
     assert.equal(state.json<{ clock: { elapsedTotalMs: number } }>().clock.elapsedTotalMs, frozen.elapsedTotalMs);
+    const completed = await app.inject({
+      method: "PUT", url: `/api/v1/admin/matches/${match.id}/result`, headers,
+      payload: { teamScore: 1, opponentScore: 0, reason: "match conclusion" },
+    });
+    assert.equal(completed.statusCode, 200, completed.body);
+    const closedInterval = (await pool.query<{ exited_at_total_ms: number; end_clock_revision: number }>(
+      "SELECT exited_at_total_ms::int, end_clock_revision::int FROM match_participation_intervals WHERE match_id = $1 AND lineup_subject_id = $2",
+      [match.id, starterSubjectId],
+    )).rows[0];
+    const frozenClockRevision = (await pool.query<{ revision: number }>(
+      "SELECT revision::int FROM match_sport_clock WHERE match_id = $1", [match.id],
+    )).rows[0]!.revision;
+    assert.deepEqual(closedInterval, {
+      exited_at_total_ms: frozen.elapsedTotalMs, end_clock_revision: frozenClockRevision,
+    }, "sport completion closes the open interval at the frozen authoritative total");
+
+    const secondMatch = await post("/api/v1/admin/matches", {
+      seasonId: season.id, competitionId: competition.id, homeParticipantId: home, awayParticipantId: away,
+      isOfficial: true, status: "scheduled", scheduledAt: "2026-11-21T18:00:00.000Z",
+    });
+    const secondAcquired = await post("/api/v1/admin/live/acquire", { matchId: secondMatch.id, clientId: "clock-browser-2" });
+    const secondHeaders = { ...headers, "x-live-session-id": secondAcquired.sessionId,
+      "x-live-client-id": secondAcquired.clientId, "x-live-possession-proof": secondAcquired.possessionProof };
+    const secondStart = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/sport-clock", headers: secondHeaders,
+      payload: { commandId: randomUUID(), matchId: secondMatch.id, sessionId: secondAcquired.sessionId,
+        clientId: secondAcquired.clientId, expectedClockRevision: 0, kind: "start", periodIndex: 1 } });
+    assert.equal(secondStart.statusCode, 201, secondStart.body);
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    const secondCompleted = await app.inject({ method: "PUT", url: `/api/v1/admin/matches/${secondMatch.id}/result`, headers: secondHeaders,
+      payload: { teamScore: 0, opponentScore: 0, reason: "complete while running" } });
+    assert.equal(secondCompleted.statusCode, 200, secondCompleted.body);
+    const runningFrozen = (await pool.query<{ running: boolean; elapsed_total_ms: number; revision: number }>(
+      "SELECT running, elapsed_total_ms::int, revision::int FROM match_sport_clock WHERE match_id = $1", [secondMatch.id],
+    )).rows[0]!;
+    assert.equal(runningFrozen.running, false);
+    assert.ok(runningFrozen.elapsed_total_ms >= 20);
+    assert.equal(runningFrozen.revision, 2);
+    const freezeLedger = (await pool.query<{ kind: string; reason: string }>(
+      "SELECT kind, reason FROM live_match_sport_clock_commands WHERE match_id = $1 ORDER BY applied_at DESC, command_id DESC LIMIT 1",
+      [secondMatch.id],
+    )).rows[0];
+    assert.deepEqual(freezeLedger, { kind: "session_freeze", reason: "complete while running" });
   } finally {
     await app?.close();
     await pool?.end();

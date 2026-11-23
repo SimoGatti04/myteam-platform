@@ -5,17 +5,58 @@ import type { Pool } from "pg";
 import type { OfflineCommandInboxDetail, OfflineCommandInboxPage } from "@myteam/contracts";
 import { createApp } from "../../src/app.js";
 import { DomainError } from "../../src/platform/errors.js";
+import type { PlatformService } from "../../src/platform/service.js";
 import type {
   OfflineCommandCustodyCommand,
   OfflineCommandCustodyPort,
   OfflineCustodyResult,
   OfflineCommandInboxFilter,
+  OfflineCommandResolutionCommand,
+  OfflineCommandResolutionResult,
 } from "../../src/persistence/offline-command-postgres.js";
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const MATCH = "22222222-2222-4222-8222-222222222222";
 const COMMAND = "33333333-3333-4333-8333-333333333333";
+const RECEIPT = "99999999-9999-4999-8999-999999999999";
+const EVENT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const RAW_PROOF = "Z".repeat(43);
+
+type CreateMatchEvent = PlatformService["createMatchEvent"];
+
+class FakePlatform implements Pick<PlatformService, "createMatchEvent"> {
+  calls: Parameters<CreateMatchEvent>[] = [];
+  error: Error | null = null;
+  next: Awaited<ReturnType<CreateMatchEvent>> = {
+    event: {
+      id: EVENT,
+      matchId: MATCH,
+      kind: "goal",
+      side: "team",
+      creditedSide: "team",
+      subtype: null,
+      period: 1,
+      periodIndex: 1,
+      minute: 12,
+      player: null,
+      assist: null,
+      subject: null,
+      scorerSubject: null,
+      assistSubject: null,
+      outSubject: null,
+      inSubject: null,
+    },
+    created: true,
+    createdAt: "2026-11-19T12:30:00.000Z",
+    score: null,
+  };
+
+  async createMatchEvent(...args: Parameters<CreateMatchEvent>): ReturnType<CreateMatchEvent> {
+    this.calls.push(args);
+    if (this.error) throw this.error;
+    return this.next;
+  }
+}
 
 class FakeCustody implements OfflineCommandCustodyPort {
   received: OfflineCommandCustodyCommand[] = [];
@@ -23,6 +64,16 @@ class FakeCustody implements OfflineCommandCustodyPort {
   listResult: OfflineCommandInboxPage = { items: [], nextOffset: null };
   detailCalls: string[] = [];
   detailResult: OfflineCommandInboxDetail | null = null;
+  resolveCalls: OfflineCommandResolutionCommand[] = [];
+  resolveResult: OfflineCommandResolutionResult = {
+    resolved: true,
+    resolution: {
+      receiptId: "99999999-9999-4999-8999-999999999999",
+      resolution: "archived",
+      resolvedAt: "2026-11-19T12:30:00.000Z",
+      appliedEventId: null,
+    },
+  };
   next: OfflineCustodyResult = {
     accepted: true,
     receipt: {
@@ -51,6 +102,11 @@ class FakeCustody implements OfflineCommandCustodyPort {
     this.detailCalls.push(receiptId);
     return this.detailResult;
   }
+
+  async resolve(command: OfflineCommandResolutionCommand): Promise<OfflineCommandResolutionResult> {
+    this.resolveCalls.push(command);
+    return this.resolveResult;
+  }
 }
 
 const verifyAdminToken = async (header: string | undefined) => {
@@ -60,11 +116,12 @@ const verifyAdminToken = async (header: string | undefined) => {
   throw new DomainError(401, "authentication_required");
 };
 
-function buildApp(custody: FakeCustody, extra: { verifier?: boolean } = {}) {
+function buildApp(custody: FakeCustody, extra: { verifier?: boolean; platform?: FakePlatform } = {}) {
   return createApp({
     logger: false,
     pool: {} as Pool,
     offlineCommandCustody: custody,
+    ...(extra.platform === undefined ? {} : { offlineCommandPlatform: extra.platform }),
     ...(extra.verifier === false ? {} : { verifyAdminToken }),
   });
 }
@@ -316,4 +373,233 @@ test("admin inbox returns an empty page with safe defaults when no receipts exis
   assert.equal(response.statusCode, 200);
   assert.deepEqual(custody.listCalls, [{ limit: 50, offset: 0 }]);
   assert.deepEqual(response.json(), { items: [], nextOffset: null });
+});
+
+test("archived reconciliation records one motivated terminal decision without touching sport data", async (t) => {
+  const custody = new FakeCustody();
+  custody.detailResult = {
+    receiptId: RECEIPT,
+    commandId: COMMAND,
+    sessionId: SESSION,
+    matchId: MATCH,
+    clientId: "ios-client-1",
+    kind: "match.event",
+    enqueuedAt: null,
+    receivedAt: "2026-11-19T12:20:00.000Z",
+    status: "acceptedForReconciliation",
+    payload: { kind: "goal", creditedSide: "team" },
+  };
+  const platform = new FakePlatform();
+  const app = buildApp(custody, { platform });
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/api/v1/admin/live/offline-commands/${RECEIPT}/resolution`,
+    headers: { authorization: "Bearer admin-a" },
+    payload: { resolution: "archived", reason: "Doppione già inserito dall'arbitro" },
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), custody.resolveResult.resolved ? custody.resolveResult.resolution : null);
+  assert.deepEqual(custody.resolveCalls, [{
+    receiptId: RECEIPT,
+    resolution: "archived",
+    reason: "Doppione già inserito dall'arbitro",
+    actorSubject: "admin-a",
+    appliedEventId: null,
+  }]);
+  assert.equal(platform.calls.length, 0);
+});
+
+test("applied reconciliation materializes one match event with the original command ID", async (t) => {
+  const custody = new FakeCustody();
+  custody.detailResult = {
+    receiptId: RECEIPT,
+    commandId: COMMAND,
+    sessionId: SESSION,
+    matchId: MATCH,
+    clientId: "ios-client-1",
+    kind: "match.event",
+    enqueuedAt: null,
+    receivedAt: "2026-11-19T12:20:00.000Z",
+    status: "acceptedForReconciliation",
+    payload: {
+      kind: "goal",
+      creditedSide: "team",
+      periodIndex: 1,
+      minute: 12,
+      scorerSubjectId: "44444444-4444-4444-8444-444444444444",
+    },
+  };
+  custody.resolveResult = {
+    resolved: true,
+    resolution: {
+      receiptId: RECEIPT,
+      resolution: "applied",
+      resolvedAt: "2026-11-19T12:30:00.000Z",
+      appliedEventId: EVENT,
+    },
+  };
+  const platform = new FakePlatform();
+  const app = buildApp(custody, { platform });
+  t.after(() => app.close());
+
+  const response = await app.inject({
+    method: "POST",
+    url: `/api/v1/admin/live/offline-commands/${RECEIPT}/resolution`,
+    headers: { authorization: "Bearer admin-a" },
+    payload: { resolution: "applied", reason: "Verificato sul referto cartaceo" },
+  });
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json(), custody.resolveResult.resolved ? custody.resolveResult.resolution : null);
+  assert.equal(platform.calls.length, 1);
+  const [matchId, input, actor, proof, sourceKind] = platform.calls[0]!;
+  assert.equal(matchId, MATCH);
+  assert.deepEqual(input, {
+    kind: "goal",
+    creditedSide: "team",
+    periodIndex: 1,
+    minute: 12,
+    scorerSubjectId: "44444444-4444-4444-8444-444444444444",
+    clientEventId: COMMAND,
+  });
+  assert.deepEqual(actor, { subject: "admin-a" });
+  assert.equal(proof, null);
+  assert.equal(sourceKind, "admin_entry");
+  assert.deepEqual(custody.resolveCalls, [{
+    receiptId: RECEIPT,
+    resolution: "applied",
+    reason: "Verificato sul referto cartaceo",
+    actorSubject: "admin-a",
+    appliedEventId: EVENT,
+  }]);
+});
+
+test("reconciliation fails closed for missing, unsupported, active-LIVE and already-resolved receipts", async (t) => {
+  const cases: Array<{
+    label: string;
+    configure: (custody: FakeCustody, platform: FakePlatform) => void;
+    body: { resolution: "applied" | "archived"; reason: string };
+    status: number;
+  }> = [
+    {
+      label: "missing",
+      configure: () => undefined,
+      body: { resolution: "archived", reason: "Non applicabile" },
+      status: 404,
+    },
+    {
+      label: "unsupported kind",
+      configure: (custody) => {
+        custody.detailResult = {
+          receiptId: RECEIPT,
+          commandId: COMMAND,
+          sessionId: SESSION,
+          matchId: MATCH,
+          clientId: "ios-client-1",
+          kind: "match.substitution",
+          enqueuedAt: null,
+          receivedAt: "2026-11-19T12:20:00.000Z",
+          status: "acceptedForReconciliation",
+          payload: { outSubjectId: "44444444-4444-4444-8444-444444444444" },
+        };
+      },
+      body: { resolution: "applied", reason: "Applica" },
+      status: 422,
+    },
+    {
+      label: "already resolved",
+      configure: (custody) => {
+        custody.detailResult = {
+          receiptId: RECEIPT,
+          commandId: COMMAND,
+          sessionId: SESSION,
+          matchId: MATCH,
+          clientId: "ios-client-1",
+          kind: "match.event",
+          enqueuedAt: null,
+          receivedAt: "2026-11-19T12:20:00.000Z",
+          status: "acceptedForReconciliation",
+          payload: { kind: "goal", creditedSide: "team" },
+        };
+        custody.resolveResult = { resolved: false, reason: "already_resolved" };
+      },
+      body: { resolution: "archived", reason: "Già deciso" },
+      status: 409,
+    },
+    {
+      label: "active LIVE",
+      configure: (custody, platform) => {
+        custody.detailResult = {
+          receiptId: RECEIPT,
+          commandId: COMMAND,
+          sessionId: SESSION,
+          matchId: MATCH,
+          clientId: "ios-client-1",
+          kind: "match.event",
+          enqueuedAt: null,
+          receivedAt: "2026-11-19T12:20:00.000Z",
+          status: "acceptedForReconciliation",
+          payload: { kind: "goal", creditedSide: "team" },
+        };
+        platform.error = new DomainError(409, "live_session_owner_required");
+      },
+      body: { resolution: "applied", reason: "Applica" },
+      status: 409,
+    },
+  ];
+
+  for (const item of cases) {
+    const custody = new FakeCustody();
+    custody.detailResult = null;
+    const platform = new FakePlatform();
+    item.configure(custody, platform);
+    const app = buildApp(custody, { platform });
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/v1/admin/live/offline-commands/${RECEIPT}/resolution`,
+      headers: { authorization: "Bearer admin-a" },
+      payload: item.body,
+    });
+    await app.close();
+    assert.equal(response.statusCode, item.status, item.label);
+    assert.equal(custody.resolveCalls.length, item.label === "already resolved" ? 1 : 0, item.label);
+  }
+});
+
+test("reconciliation rejects malformed payloads and unknown request fields before applying", async (t) => {
+  const custody = new FakeCustody();
+  custody.detailResult = {
+    receiptId: RECEIPT,
+    commandId: COMMAND,
+    sessionId: SESSION,
+    matchId: MATCH,
+    clientId: "ios-client-1",
+    kind: "match.event",
+    enqueuedAt: null,
+    receivedAt: "2026-11-19T12:20:00.000Z",
+    status: "acceptedForReconciliation",
+    payload: { kind: "goal", creditedSide: "team", unexpected: true },
+  };
+  const platform = new FakePlatform();
+  const app = buildApp(custody, { platform });
+  t.after(() => app.close());
+
+  const invalidBodies: Array<[Record<string, unknown>, number]> = [
+    [{ resolution: "applied", reason: "Applica" }, 422],
+    [{ resolution: "archived", reason: "Archivia", actorSubject: "forged" }, 400],
+  ];
+  for (const [body, status] of invalidBodies) {
+    const response = await app.inject({
+      method: "POST",
+      url: `/api/v1/admin/live/offline-commands/${RECEIPT}/resolution`,
+      headers: { authorization: "Bearer admin-a" },
+      payload: body,
+    });
+    assert.equal(response.statusCode, status);
+  }
+  assert.equal(platform.calls.length, 0);
+  assert.deepEqual(custody.resolveCalls, []);
 });

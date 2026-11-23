@@ -53,7 +53,14 @@ export async function assertLiveSportWriteAllowed(
     active && proof.sessionId === active.sessionId && proof.matchId === active.matchId &&
     proof.matchId === matchId && proof.ownerSubject === active.ownerSubject &&
     proof.clientId === active.clientId && proof.possessionProofHash === active.possessionProofHash
-  ) return;
+  ) {
+    const pending = await client.query(
+      "SELECT 1 FROM live_session_transfers WHERE session_id=$1 AND status='pending' LIMIT 1",
+      [active.sessionId],
+    );
+    if (pending.rows[0]) throw new DomainError(409, "live_transfer_pending");
+    return;
+  }
   throw new DomainError(409, "live_session_owner_required");
 }
 

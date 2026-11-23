@@ -8,7 +8,9 @@ export type MatchStatus =
   | "to_be_scheduled"
   | "postponed"
   | "cancelled"
-  | "completed";
+  | "completed"
+  /** Read-side technical value: the provider did not attest a status. */
+  | "unknown";
 
 export type EventKind = "goal" | "yellow_card" | "red_card";
 export type TeamSide = "team" | "opponent";
@@ -28,6 +30,11 @@ export interface StatMatchEvent {
   readonly assist?: StatEventPerson | null;
   readonly minute?: number | null;
   readonly period?: number | null;
+  /**
+   * Un override D6 participation/lineup ha nascosto la presenza del soggetto:
+   * l'evento resta valido (gol/cartellino) ma non prova una presenza pubblica.
+   */
+  readonly presenceHidden?: boolean;
 }
 
 /**
@@ -53,6 +60,11 @@ export interface StatRosterEntry {
    * Utile per referti storici o semplificati dove non sono tracciati i minuti.
    */
   readonly playedInMatch?: boolean;
+  /**
+   * Minuti effettivi ricavati dagli intervalli di partecipazione affidabili.
+   * `null`/assente quando la durata non è attendibile: non viene mai convertito in 0.
+   */
+  readonly minutesPlayedMs?: number | null;
 }
 
 /**
@@ -203,6 +215,15 @@ export interface PlayerStatsRecord {
    * Numero di presenze del giocatore avvenute in partite con copertura parziale della distinta.
    */
   readonly recordedAppearancesCount: number;
+  /**
+   * Somma dei minuti effettivi conosciuti (millisecondi) sulle presenze del perimetro.
+   * `null` quando nessuna presenza ha una durata attendibile: un dato incerto non diventa 0.
+   */
+  readonly minutesPlayedMs: number | null;
+  /**
+   * True solo se ogni presenza del perimetro ha minuti attendibili.
+   */
+  readonly minutesAreComplete: boolean;
 }
 
 export interface CoverageReport {

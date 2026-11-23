@@ -15,6 +15,15 @@ if (!databaseUrl && process.env.REQUIRE_POSTGRES_INTEGRATION === "1") throw new 
 
 const headers = { authorization: "Bearer discovery-admin" };
 const APP_VERSION = "4.0.5+67";
+const campaignPolicy = {
+  enabled: true as const,
+  campaignId: "offline-discovery-test",
+  scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
+  operations: ["discover", "snapshot"] as const,
+  expiresAt: "2030-11-22T13:00:00.000Z",
+  maxAttempts: 8,
+  automaticSync: false as const,
+};
 
 const option = (id: string, label: string) => ({ ID: id, Text: label });
 
@@ -166,6 +175,7 @@ function app(data: Fixture, options: { networkEnabled?: boolean; cooldownSeconds
     pool: data.pool,
     csiIngestionEnabled: true,
     csiMobileNetworkEnabled: options.networkEnabled === true,
+    csiMobileCampaignPolicy: campaignPolicy,
     csiMobileCooldownSeconds: options.cooldownSeconds ?? 0,
     csiMobileClient: options.client,
     verifyAdminToken: verifier(),

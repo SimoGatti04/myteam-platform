@@ -110,8 +110,9 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     );
     await pool.query(
       `INSERT INTO match_participation_facts (match_id,lineup_subject_id,status,minutes_override_ms,reason,actor_subject)
-       VALUES ($1,$2,'confirmed',2400000,'fixture','test'),($1,$3,'confirmed',NULL,'fixture','test')`,
-      [officialMatchId,subjectId,assistSubjectId],
+       VALUES ($1,$2,'confirmed',2400000,'fixture','test'),($1,$3,'confirmed',NULL,'fixture','test'),
+              ($1,$4,'confirmed',1200000,'fixture extra','test')`,
+      [officialMatchId,subjectId,assistSubjectId,extraSubjectId],
     );
     await pool.query(
       `INSERT INTO match_events (id,match_id,kind,team_side,period,minute,player_id,assist_player_id,source_kind,recorded_by,credited_side,scorer_subject_id,assist_subject_id)
@@ -226,7 +227,31 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     assert.equal(body.players.find((row: {playerId:string}) => row.playerId === assistId).minutesPlayedMs, null);
     assert.equal(body.matchExtras.length, 1);
     assert.equal(body.matchExtras[0].subjectId, extraSubjectId);
+    assert.equal(body.matchExtras[0].appearanceStatus, "confirmed");
+    assert.equal(body.matchExtras[0].minutesPlayedMs, 1200000);
     assert.deepEqual(JSON.parse(JSON.stringify(body)).hidden, undefined);
+
+    for (const fieldName of ["appearance", "status"] as const) {
+      const overrideId = randomUUID();
+      await pool.query(
+        `INSERT INTO visibility_overrides (id,scope_type,scope_id,category,subject_id,field_name,mode,actor_subject)
+         VALUES ($1,'match',$2,'participation',$3,$4,'hidden','test')`,
+        [overrideId,officialMatchId,extraSubjectId,fieldName],
+      );
+      const hiddenExtraResponse: { statusCode: number; body: string; json<T = unknown>(): T } = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${officialMatchId}` });
+      assert.equal(hiddenExtraResponse.statusCode, 200, hiddenExtraResponse.body);
+      const hiddenExtra = hiddenExtraResponse.json<{
+        isIncomplete: boolean;
+        matchExtras: Array<{ subjectId: string; appearanceStatus: string; minutesPlayedMs: number | null }>;
+      }>();
+      assert.equal(hiddenExtra.isIncomplete, true);
+      const projectedExtra = hiddenExtra.matchExtras.find(({ subjectId }) => subjectId === extraSubjectId)!;
+      assert.equal(projectedExtra.appearanceStatus, "unknown",
+        `hidden participation.${fieldName} must not leak through matchExtras`);
+      assert.equal(projectedExtra.minutesPlayedMs, 1200000,
+        "hiding appearance status must preserve independently visible minutes");
+      await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [overrideId]);
+    }
 
     const thresholds = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${thresholdMatchId}` });
     assert.equal(thresholds.statusCode, 200, thresholds.body);
@@ -315,6 +340,25 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
         }
       }
     }
+
+    const broadMissingId = randomUUID();
+    const narrowHiddenId = randomUUID();
+    await pool.query(
+      `INSERT INTO visibility_overrides (id,scope_type,scope_id,category,subject_id,field_name,mode,actor_subject) VALUES
+       ($1,'competition',$2,'goals',NULL,NULL,'missing','test'),
+       ($3,'match',$4,'goals',$5,'scorer','hidden','test')`,
+      [broadMissingId,competitionId,narrowHiddenId,thresholdMatchId,thresholdGoalId],
+    );
+    const hiddenOverridesMissing = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${thresholdMatchId}` });
+    assert.equal(hiddenOverridesMissing.statusCode, 200, hiddenOverridesMissing.body);
+    const precedenceBody = hiddenOverridesMissing.json<{
+      isIncomplete: boolean;
+      players: Array<{ playerId: string; goals: number | null }>;
+    }>();
+    assert.equal(precedenceBody.isIncomplete, true);
+    assert.equal(precedenceBody.players.find((row) => row.playerId === playerId)?.goals, null,
+      "a narrower hidden scorer override must suppress the fact despite a broader missing marker");
+    await pool.query("DELETE FROM visibility_overrides WHERE id = ANY($1::uuid[])", [[broadMissingId,narrowHiddenId]]);
 
     const live = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${liveMatchId}` });
     assert.equal(live.statusCode, 200, live.body);

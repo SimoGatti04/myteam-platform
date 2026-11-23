@@ -13,6 +13,8 @@ import { acquireCsiMobileNetworkLease, csiMobileStopReason, withCsiMobileLease }
 import { readCsiMobileBindingCatalog } from "./csi-mobile-catalog.js";
 import { DEFAULT_CSI_MOBILE_APP_VERSION, registerCsiMobileDiscoveryRoutes } from "./csi-mobile-discovery.js";
 import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
+import { csiMobileCampaignAllowsSnapshot, type CsiMobileCampaignPolicy } from "./csi-mobile-campaign.js";
+import { isValidIanaTimeZone } from "./providers/provider-cutoff.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
@@ -148,6 +150,8 @@ export interface CsiMobilePreviewRequest {
 
 /** Runtime knobs for the `mobile-api` surface; never supplied by an HTTP request. */
 export interface CsiMobileRuntimeConfig {
+  /** Server-only authorization for one scoped mobile campaign. */
+  campaignPolicy?: CsiMobileCampaignPolicy;
   /** Prudent cooldown between two attempts on the same binding. */
   cooldownSeconds: number;
   /** Builds the transport for one guarded attempt; defaults to the real client. */
@@ -201,32 +205,42 @@ export async function createServerCsiMobilePreview(
   if (scope === null || binding.ourTeam.namespace !== "mobile-team-code") {
     throw new DomainError(409, "csi_mobile_binding_mismatch");
   }
-  const observedAt = new Date().toISOString();
+  const campaignPolicy = runtime.campaignPolicy;
+  if (campaignPolicy === undefined || !csiMobileCampaignAllowsSnapshot(campaignPolicy, scope)) {
+    throw new DomainError(503, "provider_access_hold");
+  }
+  const timeZone = body.timeZone;
+  if (timeZone === undefined) throw new DomainError(422, "cutoff_time_zone_missing");
+  if (!isValidIanaTimeZone(timeZone)) throw new DomainError(422, "cutoff_time_zone_invalid");
   // Durable serial guard runs *before* any transport is created, so a fresh
-  // per-request client can never reset the attempt budget. Any failure closes
-  // the circuit until an operator clears it.
+  // per-request client can never reset the attempt budget. Parsing and critical
+  // mapping stay inside the lease so an unusable 200 response also trips STOP.
   const scopeKey = `${binding.seasonId}:${binding.competitionId}`;
-  const { document, parsed, matchdays } = await withCsiMobileLease(
+  const { document, parsed, mapped, snapshot } = await withCsiMobileLease(
     pool,
     scopeKey,
     runtime.cooldownSeconds,
     actor.subject,
-    () => acquireMobileCalendar(runtime, scope, body),
+    { campaignId: campaignPolicy.campaignId, maxAttempts: campaignPolicy.maxAttempts },
+    async () => {
+      const acquired = await acquireMobileCalendar(runtime, scope, body);
+      const mapped = mobileMatchdaysToSnapshot({
+        matchdays: acquired.matchdays,
+        scope,
+        ourTeamCode: binding.ourTeam.value,
+        seasonId: body.seasonId,
+        competitionId: body.competitionId,
+        observedAt: acquired.document.fetchedAt,
+        timeZone,
+      });
+      if (mapped.snapshot === null) {
+        throw new DomainError(502, "csi_mobile_snapshot_not_mappable");
+      }
+      const snapshot = mapped.snapshot as unknown as CsiSnapshot;
+      assertCsiSnapshotValid(snapshot);
+      return { ...acquired, mapped, snapshot };
+    },
   );
-  const mapped = mobileMatchdaysToSnapshot({
-    matchdays,
-    scope,
-    ourTeamCode: binding.ourTeam.value,
-    seasonId: body.seasonId,
-    competitionId: body.competitionId,
-    observedAt,
-    timeZone: body.timeZone ?? "Europe/Rome",
-  });
-  if (mapped.snapshot === null) {
-    throw new DomainError(502, "csi_mobile_snapshot_not_mappable");
-  }
-  const snapshot = mapped.snapshot as unknown as CsiSnapshot;
-  assertCsiSnapshotValid(snapshot);
   const plan = await buildPlan(pool, snapshot);
   const previewId = randomUUID();
   const snapshotDigest = digest(snapshot);
@@ -242,6 +256,7 @@ export async function createServerCsiMobilePreview(
       status: document.status,
       bytes: document.bytes,
       fetchedAt: document.fetchedAt,
+      timeZone,
       stats: mapped.stats,
     },
   };
@@ -293,6 +308,8 @@ export async function createServerCsiPreview(
 
 /** Network/runtime gating for the single CSI provider routes. */
 export interface CsiRouteRuntimeOptions {
+  /** Server-only authorization for one scoped CSI mobile campaign. */
+  mobileCampaignPolicy?: CsiMobileCampaignPolicy;
   /** Enables the real `web-html` transport; blocked by default (site on HOLD). */
   htmlNetworkEnabled?: boolean;
   /** Enables the real `mobile-api` transport; off by default. */
@@ -331,6 +348,7 @@ export function registerCsiIngestionRoutes(
     cooldownSeconds: mobileCooldownSeconds,
     appVersion: runtime.mobileAppVersion ?? DEFAULT_CSI_MOBILE_APP_VERSION,
     clientFactory: () => mobileClient ?? createMobileCsiClient({ maxRequests: 1 }),
+    ...(runtime.mobileCampaignPolicy === undefined ? {} : { campaignPolicy: runtime.mobileCampaignPolicy }),
   });
   const bindingCommon = {
     seasonSegment: { type: "string", minLength: 1, maxLength: 160 },
@@ -433,6 +451,7 @@ export function registerCsiIngestionRoutes(
     async (request) => {
       if (!mobileNetworkEnabled) throw new DomainError(503, "csi_mobile_network_disabled");
       return createServerCsiMobilePreview(pool, actors.get(request)!, request.body, {
+        ...(runtime.mobileCampaignPolicy === undefined ? {} : { campaignPolicy: runtime.mobileCampaignPolicy }),
         cooldownSeconds: mobileCooldownSeconds,
         clientFactory: () => mobileClient ?? createMobileCsiClient({ maxRequests: 1 }),
       });

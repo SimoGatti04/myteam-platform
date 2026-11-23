@@ -64,12 +64,30 @@ test("an owner can run one complete LIVE match across an API restart", {
       label: "Lifecycle season", startsOn: "2026-07-01", endsOn: "2027-06-30",
     });
     const opponent = await create("/api/v1/admin/opponents", { name: "Lifecycle opponent" });
-    const player = await create("/api/v1/admin/players", { displayName: "Lifecycle scorer" });
+    const player = await create("/api/v1/admin/players", { firstName: "Lifecycle", lastName: "scorer" });
     const match = await create("/api/v1/admin/matches", {
       seasonId: season.id, opponentId: opponent.id, isOfficial: true,
       scheduledAt: "2026-11-20T18:00:00.000Z", status: "scheduled",
     });
     const matchId = String(match.id);
+    // Goals resolve the canonical lineup subject, never a bare player id.
+    const lineupId = randomUUID();
+    const subjectId = randomUUID();
+    await dbPool.query(
+      `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+       VALUES ($1, $2, 1, 'admin_entry', 'integration-test', 'fixture')`,
+      [lineupId, matchId],
+    );
+    await dbPool.query(
+      "INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1, $2, $3)",
+      [subjectId, matchId, String(player.id)],
+    );
+    await dbPool.query(
+      `INSERT INTO match_lineup_entries
+         (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+       VALUES ($1, $2, $3, $4, 0, true, false)`,
+      [lineupId, matchId, String(player.id), subjectId],
+    );
 
     // Select the scheduled match through the public admin read surface.
     const listed = await app.inject({

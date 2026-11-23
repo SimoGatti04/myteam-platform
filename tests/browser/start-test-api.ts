@@ -1,6 +1,8 @@
 import { createApp } from "../../apps/api/src/app.js";
 import { applyMigrations } from "../../apps/api/src/persistence/migrate.js";
 import { DomainError } from "../../apps/api/src/platform/errors.js";
+import { createBootProviderRegistry } from "../../apps/api/src/platform/providers/boot-registry.js";
+import { createFixtureProviderRegistry, FIXTURE_PROVIDER_ID } from "./fixture-provider.js";
 import { createRequire } from "node:module";
 import { existsSync, lstatSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -21,6 +23,9 @@ if (!Number.isInteger(API_PORT) || API_PORT < 0 || API_PORT > 65535) {
   throw new Error("QA_TEST_API_PORT must be an integer from 0 through 65535");
 }
 const SCHEMA_MARKER = join(tmpdir(), `myteam-qa-test-api-${API_PORT}.schema`);
+// Opt-in offline provider fixture for the G6 browser gate. Default composition
+// stays identical to the API boot (csi-mobile + HOLD transport).
+const USE_PROVIDER_FIXTURE = process.env.QA_PROVIDER_FIXTURE === "1";
 const CLEANUP_STEP_TIMEOUT_MS = 8_000;
 const SHUTDOWN_DEADLINE_MS = 25_000;
 
@@ -203,9 +208,26 @@ async function main(): Promise<void> {
     app = createApp({
       logger: false,
       pool: ctx.scopedPool,
+      // Mirror the production boot composition: the provider registry is static
+      // code wiring, and csi-mobile is registered with the HOLD transport.
+      providerRegistry: USE_PROVIDER_FIXTURE ? createFixtureProviderRegistry() : createBootProviderRegistry(),
+      // The fixture adapter is network-free by construction; marking it as an
+      // offline provider is what lets the Admin plane acquire its static snapshot.
+      providerOfflineProviderIds: USE_PROVIDER_FIXTURE ? [FIXTURE_PROVIDER_ID] : [],
+      // The LIVE owner flow is exercised by the browser E2E suite; keep it
+      // opt-in exactly like the production server flag.
+      liveAcquireEnabled: process.env.LIVE_ACQUIRE_ENABLED === "true" || process.env.LIVE_ACQUIRE_ENABLED === "1",
       verifyAdminToken: async (header) => {
         if (header === "Bearer forbidden-token") {
           throw new DomainError(403, "insufficient_permissions");
+        }
+        // Unsigned JWT-shaped test token: the Web Admin reads `sub` from the
+        // payload to bind the LIVE possession proof to an actor. The harness
+        // still verifies the exact bearer value, so the signature is irrelevant
+        // and this token never leaves the test database.
+        const e2eAdminJwt = "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJicm93c2VyLWFkbWluLXRlc3RlciIsInNjb3BlIjoicGxhdGZvcm06YWRtaW4iLCJleHAiOjQxMDI0NDQ4MDB9.";
+        if (header === `Bearer ${e2eAdminJwt}`) {
+          return { subject: "browser-admin-tester" };
         }
         if (header === "Bearer test-admin-token") {
           return { subject: "browser-admin-tester" };
@@ -215,7 +237,7 @@ async function main(): Promise<void> {
     });
 
     const address = await app.listen({ host: "127.0.0.1", port: API_PORT });
-    console.log("FASTIFY_API_READY at", address);
+    console.log("FASTIFY_API_READY at", address, USE_PROVIDER_FIXTURE ? "PROVIDER_FIXTURE=stub-mobile" : "PROVIDER_FIXTURE=off");
   } catch (error) {
     console.error("Error starting test API:", error);
     if (ctx && markerContent !== null) {

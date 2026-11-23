@@ -12,6 +12,7 @@ const session: ActiveLiveSession = {
   possessionProofHash: "a".repeat(64),
   state: "active",
   startedAt: "2026-11-19T12:00:00.000Z",
+  autoCloseAt: null,
 };
 
 interface Call { sql: string; values?: unknown[] }
@@ -48,6 +49,7 @@ function activeRow() {
     ended_by: null,
     termination: null,
     reason: null,
+    auto_close_at: null,
   };
 }
 
@@ -64,7 +66,10 @@ function terminatedRow(): TerminatedLiveSession {
 
 test("PostgreSQL acquisition serializes globally and commits only after match/slot checks", async () => {
   const client = new FakeClient((sql) => {
-    if (sql.includes("SELECT status FROM matches")) return { rows: [{ status: "scheduled" }], rowCount: 1 };
+    if (sql.includes("FROM matches m LEFT JOIN competitions c")) return {
+      rows: [{ status: "scheduled", opponent_id: "opponent", home_participant_id: null, away_participant_id: null, our_participant_id: null }],
+      rowCount: 1,
+    };
     if (sql.includes("SELECT id FROM live_sessions")) return { rows: [], rowCount: 0 };
     if (sql.includes("INSERT INTO live_sessions")) return { rows: [activeRow()], rowCount: 1 };
     return { rows: [], rowCount: 0 };
@@ -81,6 +86,8 @@ test("PostgreSQL acquisition serializes globally and commits only after match/sl
 test("PostgreSQL emergency close compare-and-sets ownership and audits in the same transaction", async () => {
   const closed = terminatedRow();
   const client = new FakeClient((sql) => {
+    if (sql.includes("clock_timestamp() AS now")) return { rows: [{ now: new Date("2026-11-19T12:30:00.000Z") }], rowCount: 1 };
+    if (sql.includes("FROM match_sport_clock")) return { rows: [], rowCount: 0 };
     if (sql.includes("FROM live_sessions WHERE state = 'active' FOR UPDATE")) return { rows: [activeRow()], rowCount: 1 };
     if (sql.includes("UPDATE live_sessions")) return {
       rows: [{ ...activeRow(), state: "terminated", ended_at: new Date(closed.endedAt), ended_by: closed.endedBy,
@@ -101,6 +108,8 @@ test("PostgreSQL emergency close compare-and-sets ownership and audits in the sa
 
 test("PostgreSQL close rolls back ownership if durable audit insertion fails", async () => {
   const client = new FakeClient((sql) => {
+    if (sql.includes("clock_timestamp() AS now")) return { rows: [{ now: new Date("2026-11-19T12:30:00.000Z") }], rowCount: 1 };
+    if (sql.includes("FROM match_sport_clock")) return { rows: [], rowCount: 0 };
     if (sql.includes("FROM live_sessions WHERE state = 'active' FOR UPDATE")) return { rows: [activeRow()], rowCount: 1 };
     if (sql.includes("UPDATE live_sessions")) return {
       rows: [{ ...activeRow(), state: "terminated", ended_at: new Date(), ended_by: "admin-subject",
@@ -119,7 +128,10 @@ test("PostgreSQL close rolls back ownership if durable audit insertion fails", a
 
 test("PostgreSQL adapter maps only the global-active unique index to an ownership conflict", async () => {
   const client = new FakeClient((sql) => {
-    if (sql.includes("SELECT status FROM matches")) return { rows: [{ status: "scheduled" }], rowCount: 1 };
+    if (sql.includes("FROM matches m LEFT JOIN competitions c")) return {
+      rows: [{ status: "scheduled", opponent_id: "opponent", home_participant_id: null, away_participant_id: null, our_participant_id: null }],
+      rowCount: 1,
+    };
     if (sql.includes("SELECT id FROM live_sessions")) return { rows: [], rowCount: 0 };
     if (sql.includes("INSERT INTO live_sessions")) {
       throw Object.assign(new Error("unique violation"), { constraint: "live_sessions_one_global_active_idx" });
@@ -133,8 +145,8 @@ test("PostgreSQL adapter maps only the global-active unique index to an ownershi
 
 test("PostgreSQL adapter rejects sportingly completed matches without inserting a session", async () => {
   const client = new FakeClient((sql) =>
-    sql.includes("SELECT status FROM matches")
-      ? { rows: [{ status: "completed" }], rowCount: 1 }
+    sql.includes("FROM matches m LEFT JOIN competitions c")
+      ? { rows: [{ status: "completed", opponent_id: "opponent", home_participant_id: null, away_participant_id: null, our_participant_id: null }], rowCount: 1 }
       : { rows: [], rowCount: 0 },
   );
   assert.deepEqual(await new PostgresLiveSessionOwnershipPort(fakePool(client)).acquireIfEmpty(session), {

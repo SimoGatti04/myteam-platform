@@ -1,6 +1,8 @@
 /** Provider-neutral boundary for acquisition adapters. Provider-specific facts stay opaque. */
 export interface ProviderContext {
   readonly now: Date;
+  /** Verified server-side actor identity; never derived from provider request data. */
+  readonly actorSubject?: string;
 }
 
 export interface ProviderCapabilities {

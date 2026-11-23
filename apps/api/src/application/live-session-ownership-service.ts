@@ -9,7 +9,7 @@ import {
 
 export type AcquireLiveSessionPortResult =
   | { acquired: true; session: ActiveLiveSession }
-  | { acquired: false; reason: "live_already_active" | "match_sportingly_concluded" | "match_not_found" };
+  | { acquired: false; reason: "live_already_active" | "match_sportingly_concluded" | "match_not_found" | "third_party_match_not_live_eligible" };
 
 export type TerminateLiveSessionPortResult =
   | { terminated: true; session: TerminatedLiveSession }

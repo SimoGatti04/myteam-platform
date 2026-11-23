@@ -170,6 +170,8 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       totalAwards: 0,
       goalsPerAppearance: 1.0,
       recordedAppearancesCount: 0,
+      minutesPlayedMs: null,
+      minutesAreComplete: false,
     };
     const playerB = {
       playerId: "p-b",
@@ -183,6 +185,8 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       totalAwards: 0,
       goalsPerAppearance: 0.5,
       recordedAppearancesCount: 0,
+      minutesPlayedMs: null,
+      minutesAreComplete: false,
     };
 
     const leaderboards = computeLeaderboards([playerB, playerA]);

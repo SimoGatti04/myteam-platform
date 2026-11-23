@@ -19,7 +19,11 @@ interface QueryCall {
 class FakePool implements StatsPool {
   readonly calls: QueryCall[] = [];
   pollTablesPresent = false;
+  recognitionTablesPresent = false;
   awardRows: QueryResultRow[] = [];
+  recognitionRows: QueryResultRow[] = [];
+  subjectPlayerRows: QueryResultRow[] = [];
+  visibilityRows: QueryResultRow[] = [];
   teamVisibility: "published" | "unpublished" | "missing" = "published";
   connects = 0;
   releases = 0;
@@ -61,12 +65,25 @@ class FakePool implements StatsPool {
       return { rows: rows as unknown as R[] };
     }
     if (text.includes("to_regclass")) {
+      if (text.includes("recognition_players")) {
+        const rows = this.recognitionTablesPresent
+          ? [{ recognitions: "recognitions", recognition_players: "recognition_players" }]
+          : [{ recognitions: null, recognition_players: null }];
+        return { rows: rows as unknown as R[] };
+      }
       const rows = this.pollTablesPresent
         ? [{ polls: "polls", poll_candidates: "poll_candidates", poll_winners: "poll_winners" }]
         : [{ polls: null, poll_candidates: null, poll_winners: null }];
       return { rows: rows as unknown as R[] };
     }
+    if (text.includes("visibility_overrides v")) return { rows: this.visibilityRows as R[] };
+    if (text.includes("FROM recognitions r")) return { rows: this.recognitionRows as R[] };
     if (text.includes("FROM match_events")) return { rows: this.eventRows as R[] };
+    if (text.includes("FROM match_lineup_subjects")) return { rows: this.subjectPlayerRows as R[] };
+    if (text.includes("FROM match_lineups")) return { rows: [] as R[] };
+    if (text.includes("FROM match_participation_intervals")) return { rows: [] as R[] };
+    if (text.includes("FROM match_participation_facts")) return { rows: [] as R[] };
+    if (text.includes("FROM match_sport_clock")) return { rows: [] as R[] };
     if (text.includes("FROM polls")) return { rows: this.awardRows as R[] };
     if (text.includes("FROM matches")) return { rows: this.matchRows as R[] };
     throw new Error(`Unexpected SQL in fake pool: ${text.slice(0, 80)}`);
@@ -104,13 +121,17 @@ const TEAM_EVENT = {
   player_name: "Mario Rossi",
 };
 
+function callIsEventQuery(call: QueryCall): boolean {
+  return call.text.includes("FROM match_events e");
+}
+
 function assertPublicSourceQueries(fake: FakePool): void {
   const sourceQueries = fake.calls.filter(
     (call) =>
       !call.text.startsWith("BEGIN") &&
       call.text !== "COMMIT" &&
       call.text !== "ROLLBACK" &&
-      (call.text.includes("FROM matches m") ||
+      ((call.text.includes("FROM matches m") && !call.text.includes("visibility_overrides")) ||
         call.text.includes("FROM match_events e") ||
         call.text.includes("FROM polls p")),
   );
@@ -132,7 +153,9 @@ describe("Stats SQL read model", () => {
 
     assertPublicSourceQueries(fake);
     for (const call of fake.calls.filter(
-      (candidate) => candidate.text.includes("FROM matches m") || candidate.text.includes("FROM match_events e"),
+      (candidate) =>
+        (candidate.text.includes("FROM matches m") && !candidate.text.includes("visibility_overrides")) ||
+        callIsEventQuery(candidate),
     )) {
       assert.deepEqual(call.values, [false, null, null]);
       assert.match(call.text, /m\.status = 'completed'/);
@@ -197,7 +220,9 @@ describe("Stats SQL read model", () => {
     await loadPublicStats(fake, { publishedOnly: false } as never);
 
     assertPublicSourceQueries(fake);
-    for (const call of fake.calls.filter((candidate) => candidate.text.includes("FROM matches m"))) {
+    for (const call of fake.calls.filter(
+      (candidate) => candidate.text.includes("FROM matches m") && !candidate.text.includes("visibility_overrides"),
+    )) {
       assert.deepEqual(call.values, [false, null, null]);
     }
   });
@@ -211,7 +236,9 @@ describe("Stats SQL read model", () => {
     });
 
     const matchQueries = fake.calls.filter(
-      (call) => call.text.includes("FROM matches m") || call.text.includes("FROM match_events e"),
+      (call) =>
+        (call.text.includes("FROM matches m") && !call.text.includes("visibility_overrides")) ||
+        callIsEventQuery(call),
     );
     assert.equal(matchQueries.length, 2);
     for (const call of matchQueries) {
@@ -227,6 +254,43 @@ describe("Stats SQL read model", () => {
     assert.ok(eventQuery);
     assert.doesNotMatch(eventQuery.text, /assist_player_id|assist_player_name/);
     assert.doesNotMatch(eventQuery.text, /\be\.minute\b/);
+  });
+
+  it("loads standalone recognitions with stored player IDs and enforces scope-specific status", async () => {
+    const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    fake.recognitionTablesPresent = true;
+    fake.recognitionRows = [{
+      recognition_id: "recognition-1",
+      kind: "potm",
+      reference_kind: "match",
+      match_id: "match-win",
+      scoped_match_id: "match-win",
+      player_id: "player-actual-id",
+      player_name: "Mario Rossi",
+      match_season_id: "season-1",
+      period_season_id: null,
+      winner_count: 1,
+      is_official_match: true,
+    }];
+
+    const admin = await loadAdminStatsSource(fake);
+    const manualAward = admin.awards[0];
+    assert.equal(manualAward?.playerId, "player-actual-id");
+    assert.equal(manualAward?.kind, "potm");
+    assert.equal(manualAward?.matchId, "match-win");
+    assert.equal(admin.diagnostics.awardsCoverage, "manual_recognitions");
+    const adminQuery = fake.calls.find((call) => call.text.includes("FROM recognitions r"));
+    assert.ok(adminQuery);
+    assert.match(adminQuery.text, /r\.status IN \('private', 'published'\)/);
+    assert.doesNotMatch(adminQuery.text, /'revoked'/);
+
+    const publicFake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
+    publicFake.recognitionTablesPresent = true;
+    await loadStatsSource(publicFake);
+    const publicQuery = publicFake.calls.find((call) => call.text.includes("FROM recognitions r"));
+    assert.ok(publicQuery);
+    assert.match(publicQuery.text, /r\.status IN \('published'\)/);
+    assert.match(publicQuery.text, /direct_match\.published_at IS NOT NULL/);
   });
 
   it("reports missing results as partial coverage instead of inventing a score", async () => {
@@ -257,7 +321,46 @@ describe("Stats SQL read model", () => {
 
     const serialized = JSON.stringify(result);
     assert.doesNotMatch(serialized, /assist/);
-    assert.doesNotMatch(serialized, /minute/);
+    assert.doesNotMatch(serialized, /"minutesPlayedMs":\s*\d/);
+  });
+
+  it("resolves a subject-scoped goal hide through the legacy player mapping without hiding other players", async () => {
+    const otherEvent = {
+      ...TEAM_EVENT,
+      id: "event-goal-2",
+      player_id: "player-2",
+      player_name: "Luigi Bianchi",
+    };
+    const visibleFake = new FakePool([MATCH_WIN], [TEAM_EVENT, otherEvent]);
+    visibleFake.visibilityRows = [{
+      match_id: "match-win",
+      category: "goals",
+      subject_id: "subject-1",
+      field_name: null,
+      mode: "hidden",
+      scope_type: "match",
+      scope_id: "match-win",
+    }];
+    const visible = await loadPublicStats(visibleFake);
+    assert.equal(visible.aggregate.players.find((player) => player.playerId === "player-1")?.goals, 1);
+    assert.equal(visible.aggregate.players.find((player) => player.playerId === "player-2")?.goals, 1);
+
+    const hiddenFake = new FakePool([MATCH_WIN], [TEAM_EVENT, otherEvent]);
+    hiddenFake.visibilityRows = visibleFake.visibilityRows;
+    hiddenFake.subjectPlayerRows = [{
+      match_id: "match-win",
+      subject_id: "subject-1",
+      player_id: "player-1",
+    }];
+    const hidden = await loadPublicStats(hiddenFake);
+    assert.equal(hidden.aggregate.players.find((player) => player.playerId === "player-1")?.goals ?? 0, 0);
+    assert.equal(hidden.aggregate.players.find((player) => player.playerId === "player-2")?.goals, 1);
+    assert.equal(hidden.aggregate.team.goalsFor, 2);
+    const source = await loadStatsSource(hiddenFake);
+    assert.deepEqual(source.matches[0]?.events?.map((event) => event.player?.id), ["player-2"]);
+    const subjectQuery = hiddenFake.calls.find((call) => call.text.includes("FROM match_lineup_subjects"));
+    assert.ok(subjectQuery);
+    assert.deepEqual(subjectQuery.values, [["match-win"]]);
   });
 
   it("keeps admin diagnostics separate even when the team profile is unpublished", async () => {

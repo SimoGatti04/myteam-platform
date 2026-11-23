@@ -54,15 +54,26 @@ test("normalizes the complete group including third-party matches without invent
     ]),
   });
 
-  assert.equal(result.validAcquisition, false);
-  assert.ok(result.diagnostics.some((item) => item.code === "mobile_match_status_not_attested"));
+  assert.equal(result.validAcquisition, true);
+  assert.equal(result.diagnostics.some((item) => item.code === "mobile_match_status_not_attested"), false);
   assert.equal(result.officiality, "unknown");
   assert.deepEqual(result.normalizedData.participants.map(({ ref }) => ref), ["10", "20", "30", "40"]);
   assert.deepEqual(result.normalizedData.matches, [
-    { ref: "match-own", homeRef: "10", awayRef: "20", scheduledDate: "2026-10-04" },
-    { ref: "match-third-party", homeRef: "30", awayRef: "40", scheduledDate: "2026-10-11" },
+    { ref: "match-own", homeRef: "10", awayRef: "20", status: "unknown", scheduledDate: "2026-10-04" },
+    { ref: "match-third-party", homeRef: "30", awayRef: "40", status: "unknown", scheduledDate: "2026-10-11" },
   ]);
-  assert.equal("facts" in result.normalizedData, false);
+  assert.deepEqual(result.normalizedData.facts, [{
+    matchRef: "match-own",
+    scheduledDate: "2026-10-04",
+    playedOn: "2026-10-05",
+    officiality: "confirmed",
+    score: { homeRef: "10", awayRef: "20", homeScore: 3, awayScore: 1 },
+    manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
+    events: { goal: [], yellow_card: [], red_card: [] },
+  }]);
+  assert.deepEqual(result.normalizedData.officiality.byMatch, {
+    "match-own": "confirmed", "match-third-party": "unknown",
+  });
   assert.equal(result.normalizedData.provenance.sourceSurface, "mobile-api");
   assert.equal(result.normalizedData.sourceReference, "csi-mobile-api:incontro_list:0001/C001/G01/F");
   assert.equal(result.stats.matches, 2);
@@ -84,17 +95,36 @@ test("does not mark calendar complete when coverage is unknown or a match refere
   assert.ok(foreignParticipant.diagnostics.some((item) => item.code === "mobile_match_identity_or_participant_invalid"));
 });
 
-test("date-only normalization ignores effective date/time and defers official-score side mapping", () => {
+test("maps an attested official result to a home/away fact using the effective date", () => {
   const result = mobileFactsToProviderNormalizedData({
     ...base,
     matchdays: parsed([match("m-official", "10", "20")]),
   });
   assert.deepEqual(result.normalizedData.matches[0], {
-    ref: "m-official", homeRef: "10", awayRef: "20", scheduledDate: "2026-10-04",
+    ref: "m-official", homeRef: "10", awayRef: "20", status: "unknown", scheduledDate: "2026-10-04",
   });
-  assert.equal(result.stats.officialResultsDeferred, 1);
-  assert.ok(result.diagnostics.some((item) => item.code === "mobile_official_score_deferred_orientation_contract"));
-  assert.deepEqual(result.normalizedData.officiality.byMatch, { "m-official": "unknown" });
+  assert.equal(result.stats.officialResults, 1);
+  assert.deepEqual(result.normalizedData.facts, [{
+    matchRef: "m-official",
+    scheduledDate: "2026-10-04",
+    playedOn: "2026-10-05",
+    officiality: "confirmed",
+    score: { homeRef: "10", awayRef: "20", homeScore: 3, awayScore: 1 },
+    manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
+    events: { goal: [], yellow_card: [], red_card: [] },
+  }]);
+  assert.deepEqual(result.normalizedData.officiality.byMatch, { "m-official": "confirmed" });
+});
+
+test("an official result without a usable effective date keeps the fact but flags the cutoff gap", () => {
+  const result = mobileFactsToProviderNormalizedData({
+    ...base,
+    matchdays: parsed([match("m-official", "10", "20", { DATA_EFFETTIVA: "31/02/2026" })]),
+  });
+  assert.equal(result.validAcquisition, true);
+  assert.equal(result.stats.officialResults, 1);
+  assert.equal(result.normalizedData.facts?.[0]?.playedOn, null);
+  assert.ok(result.diagnostics.some((item) => item.code === "mobile_effective_date_missing_for_official_result"));
 });
 
 test("invalid calendar dates remain absent rather than becoming a guessed date", () => {
@@ -103,6 +133,6 @@ test("invalid calendar dates remain absent rather than becoming a guessed date",
     matchdays: parsed([match("m-invalid-date", "10", "20", { DATA_CALENDARIO: "31/02/2026" })]),
   });
   assert.equal(result.validAcquisition, false);
-  assert.deepEqual(result.normalizedData.matches[0], { ref: "m-invalid-date", homeRef: "10", awayRef: "20" });
+  assert.deepEqual(result.normalizedData.matches[0], { ref: "m-invalid-date", homeRef: "10", awayRef: "20", status: "unknown" });
   assert.ok(result.diagnostics.some((item) => item.code === "mobile_calendar_date_unparsed"));
 });

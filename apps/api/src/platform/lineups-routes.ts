@@ -6,12 +6,15 @@ import {
   LineupMatchParamsSchema,
   LineupPeriodQuerySchema,
   MatchLineupReplaceRequestSchema,
+  MatchLineupInitializeResultSchema,
+  MatchLineupPatchRequestSchema,
   MatchLineupSchema,
 } from "@myteam/contracts";
 import type {
   LineupMatchParams,
   LineupPeriodQuery,
   MatchLineupReplaceRequest,
+  MatchLineupPatchRequest,
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 import { readLiveWriteProof } from "./live-write-proof.js";
@@ -21,6 +24,8 @@ import {
   getPlayerOfMonthLineupEligibility,
   getPotmLineupEligibility,
   replaceMatchLineup,
+  initializeMatchLineup,
+  patchMatchLineup,
 } from "./lineups.js";
 
 /**
@@ -47,6 +52,7 @@ const errorResponses = {
 
 const nullableLineupSchema = { anyOf: [MatchLineupSchema, { type: "null" }] } as const;
 const replaceBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "playerIds", "reason"]);
+const patchBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "changes", "addExtras", "reason"]);
 
 /**
  * Fastify's default Ajv configuration can strip unknown body properties before
@@ -61,6 +67,11 @@ function rejectClientControlledProvenance(body: unknown): void {
       throw new DomainError(400, "lineup_provenance_not_client_controlled");
     }
   }
+}
+
+function rejectUnexpectedBodyKeys(body: unknown, allowed: ReadonlySet<string>): void {
+  if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+  for (const key of Object.keys(body)) if (!allowed.has(key)) throw new DomainError(400, "lineup_provenance_not_client_controlled");
 }
 
 async function getAdminMatchLineup(pool: Pool, matchId: string) {
@@ -102,6 +113,24 @@ export function registerLineupsRoutes(
         async (request) => getAdminMatchLineup(pool, request.params.matchId),
       );
 
+      admin.post<{ Params: LineupMatchParams }>(
+        "/matches/:matchId/lineup/initialize",
+        {
+          schema: {
+            params: LineupMatchParamsSchema,
+            response: { 200: MatchLineupInitializeResultSchema, ...errorResponses },
+          },
+        },
+        async (request) => {
+          const actor = requireActor(request);
+          return initializeMatchLineup(pool, {
+            matchId: request.params.matchId,
+            actor,
+            liveProof: readLiveWriteProof(request.headers, actor.subject, request.params.matchId),
+          });
+        },
+      );
+
       admin.put<{ Params: LineupMatchParams; Body: MatchLineupReplaceRequest }>(
         "/matches/:matchId/lineup",
         {
@@ -124,6 +153,30 @@ export function registerLineupsRoutes(
             reason: request.body.reason ?? null,
             liveProof: readLiveWriteProof(request.headers, requireActor(request).subject, request.params.matchId),
           }),
+      );
+
+      admin.patch<{ Params: LineupMatchParams; Body: MatchLineupPatchRequest }>(
+        "/matches/:matchId/lineup",
+        {
+          schema: {
+            params: LineupMatchParamsSchema,
+            body: MatchLineupPatchRequestSchema,
+            response: { 200: MatchLineupSchema, ...errorResponses },
+          },
+          preValidation: async (request) => rejectUnexpectedBodyKeys(request.body, patchBodyKeys),
+        },
+        async (request) => {
+          const actor = requireActor(request);
+          return patchMatchLineup(pool, {
+            matchId: request.params.matchId,
+            expectedRevision: request.body.expectedRevision,
+            changes: request.body.changes,
+            addExtras: request.body.addExtras,
+            actor,
+            reason: request.body.reason ?? null,
+            liveProof: readLiveWriteProof(request.headers, actor.subject, request.params.matchId),
+          });
+        },
       );
 
       admin.get<{ Params: LineupMatchParams }>(

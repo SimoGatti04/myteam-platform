@@ -1,9 +1,29 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { PublicStandingSchema, StandingParamsSchema, StandingPublishBodySchema, StandingSnapshotInputSchema, type StandingSnapshotInput } from "@myteam/contracts";
+import {
+  CompetitionPointAdjustmentInputSchema,
+  CompetitionPointAdjustmentSchema,
+  CompetitionStandingsRulesInputSchema,
+  CompetitionStandingsRulesSchema,
+  DerivedCompetitionStandingSchema,
+  ApiErrorSchema,
+  PublicStandingSchema,
+  StandingParamsSchema,
+  StandingPublishBodySchema,
+  StandingSnapshotInputSchema,
+  type CompetitionPointAdjustmentInput,
+  type CompetitionStandingsRulesInput,
+  type StandingSnapshotInput,
+} from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 import type { AdminActor, AdminTokenVerifier } from "./auth.js";
 import { getAdminStandings, getPublishedStandings, publishStandings, saveStandings } from "./standings.js";
+import {
+  addCompetitionPointAdjustment,
+  getCompetitionStandingsRules,
+  getDerivedCompetitionStandings,
+  updateCompetitionStandingsRules,
+} from "./derived-standings.js";
 
 const actors = new WeakMap<FastifyRequest, AdminActor>();
 type Params = { seasonId: string; competitionId: string };
@@ -23,6 +43,54 @@ export function registerStandingsRoutes(app: FastifyInstance, pool: Pool, verify
     actors.set(request, await verifyAdminToken(request.headers.authorization));
   };
   const paramSchema = { params: StandingParamsSchema };
+  const errorResponses = { 400: ApiErrorSchema, 401: ApiErrorSchema, 403: ApiErrorSchema, 404: ApiErrorSchema, 409: ApiErrorSchema, 500: ApiErrorSchema, 503: ApiErrorSchema } as const;
+  const derivedResponse = { type: "object", properties: { standing: DerivedCompetitionStandingSchema }, required: ["standing"], additionalProperties: false } as const;
+  const rulesResponse = { type: "object", properties: { rules: CompetitionStandingsRulesSchema }, required: ["rules"], additionalProperties: false } as const;
+  const adjustmentResponse = { type: "object", properties: { adjustment: CompetitionPointAdjustmentSchema }, required: ["adjustment"], additionalProperties: false } as const;
+  for (const { admin: adminPrefix, public: publicPrefix } of [
+    { admin: "/admin/v1", public: "/public/v1" },
+    { admin: "/api/v1/admin", public: "/api/v1/public" },
+  ]) {
+    app.get(`${adminPrefix}/seasons/:seasonId/competitions/:competitionId/standings/current`, { schema: { ...paramSchema, response: { 200: derivedResponse, ...errorResponses } }, preHandler: admin }, async (request, reply) => {
+      const { seasonId, competitionId } = params(request);
+      const standing = await getDerivedCompetitionStandings(pool, seasonId, competitionId);
+      if (!standing) return reply.code(404).send({ error: "standing_scope_not_found" });
+      return { standing };
+    });
+    app.get(`${publicPrefix}/seasons/:seasonId/competitions/:competitionId/standings/current`, { schema: { ...paramSchema, response: { 200: derivedResponse, ...errorResponses } } }, async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      const { seasonId, competitionId } = params(request);
+      const standing = await getDerivedCompetitionStandings(pool, seasonId, competitionId, true);
+      if (!standing) return reply.code(404).send({ error: "standing_not_found" });
+      return { standing };
+    });
+    app.get(`${adminPrefix}/seasons/:seasonId/competitions/:competitionId/standings/rules`, { schema: { ...paramSchema, response: { 200: rulesResponse, ...errorResponses } }, preHandler: admin }, async (request, reply) => {
+      const { seasonId, competitionId } = params(request);
+      const exists = await pool.query("SELECT 1 FROM competitions WHERE id=$1 AND season_id=$2", [competitionId, seasonId]);
+      if (!exists.rowCount) return reply.code(404).send({ error: "standing_scope_not_found" });
+      const rules = await getCompetitionStandingsRules(pool, competitionId);
+      if (!rules) return reply.code(404).send({ error: "competition_standings_rules_missing" });
+      return { rules };
+    });
+    app.put(`${adminPrefix}/seasons/:seasonId/competitions/:competitionId/standings/rules`, {
+      schema: { ...paramSchema, body: CompetitionStandingsRulesInputSchema, response: { 200: rulesResponse, ...errorResponses } },
+      preValidation: async (request) => rejectUnknownBody(request.body, ["pointsWin", "pointsDraw", "pointsLoss", "tiebreakPriority"]),
+      preHandler: admin,
+    }, async (request) => {
+      const { seasonId, competitionId } = params(request);
+      const rules = await updateCompetitionStandingsRules(pool, actors.get(request)!, seasonId, competitionId, request.body as CompetitionStandingsRulesInput);
+      return { rules };
+    });
+    app.post(`${adminPrefix}/seasons/:seasonId/competitions/:competitionId/standings/adjustments`, {
+      schema: { ...paramSchema, body: CompetitionPointAdjustmentInputSchema, response: { 201: adjustmentResponse, ...errorResponses } },
+      preValidation: async (request) => rejectUnknownBody(request.body, ["participantId", "pointsDelta", "reason"]),
+      preHandler: admin,
+    }, async (request, reply) => {
+      const { seasonId, competitionId } = params(request);
+      const adjustment = await addCompetitionPointAdjustment(pool, actors.get(request)!, seasonId, competitionId, request.body as CompetitionPointAdjustmentInput);
+      return reply.code(201).send({ adjustment });
+    });
+  }
   app.get("/admin/v1/seasons/:seasonId/competitions/:competitionId/standings", { schema: paramSchema, preHandler: admin }, async (request) => {
     const { seasonId, competitionId } = params(request);
     return { standing: await getAdminStandings(pool, seasonId, competitionId) };
@@ -43,12 +111,14 @@ export function registerStandingsRoutes(app: FastifyInstance, pool: Pool, verify
       200: { type: "object", properties: { standing: PublicStandingSchema }, required: ["standing"], additionalProperties: false },
       404: { type: "object", properties: { error: { type: "string" } }, required: ["error"], additionalProperties: false },
     } } }, async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
     const { seasonId, competitionId } = params(request);
     const standing = await getPublishedStandings(pool, seasonId, competitionId);
     if (!standing) return reply.code(404).send({ error: "standing_not_found" });
     return { standing };
   });
   app.get("/public/v1/standings/positions", async (request, reply) => {
+    reply.header("Cache-Control", "no-store");
     const q = request.query as Record<string, unknown>;
     const keys = Object.keys(q ?? {});
     const scope = q?.scope;

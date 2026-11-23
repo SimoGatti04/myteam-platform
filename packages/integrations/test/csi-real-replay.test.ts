@@ -24,7 +24,7 @@ import { parseMatchDetailPage, parseTeamDetailPage } from "../src/csi/detail.js"
 import { CSI_MATCH_DETAIL_LIVE_V1, CSI_TEAM_DETAIL_LIVE_V1 } from "../src/csi/profile.js";
 import { CSI_PROFILE_LIVE_V1 } from "../src/csi/profile.js";
 import { getAttribute, parseHtml } from "../src/html/dom.js";
-import { selectAll } from "../src/html/selector.js";
+import { selectAll, selectOne } from "../src/html/selector.js";
 import { createSnapshot } from "../src/csi/snapshot.js";
 import type { CsiLocator } from "../src/types.js";
 
@@ -33,8 +33,19 @@ const MANIFEST_PATH = `${FIXTURE_DIR}manifest.json`;
 const TIME_ZONE = "Europe/Rome";
 const ALLOWED_HOST = "live.centrosportivoitaliano.it";
 
-/** Real sample floors the owner gate asks for. Below these the suite FAILS. */
-const FLOOR = { seasons: 3, disciplines: 2, groups: 3, matchDetails: 2, teamDetails: 2, teamIdentifiers: 2, groupsWithCalendar: 2 };
+/**
+ * S2 floors. The slice is Calcio a 5 only (never another sport) and asks for two
+ * differentiated public paths, i.e. two committees/groups on the captured
+ * season. Below these the suite FAILS.
+ */
+const FLOOR = { committees: 2, groups: 2, seasons: 1, disciplines: 1, matchDetails: 2, teamDetails: 2, teamIdentifiers: 2, groupsWithCalendar: 2 };
+
+/**
+ * Broader sample tracked separately from the S2 gate: several seasons and a
+ * second discipline. It is *not* met by the current captures and must never be
+ * reported as covered; the dedicated test below skips with the reason.
+ */
+const BROADER_SAMPLE = { seasons: 3, disciplines: 2 };
 
 interface CaptureEntry {
   id: string;
@@ -251,23 +262,46 @@ if (!available) {
     }
     assert.ok(crossCheckedMatches >= FLOOR.matchDetails, `only ${crossCheckedMatches} match detail page(s) cross-checked`);
 
-    // 3) Team detail: identity when the page publishes it, explicit diagnostic when not.
+    // 3) Team detail: identity only where the source publishes it, plus the card
+    // facts that are really printed (colours, usual slot, championship, club,
+    // crest, home venue, season overview).
     let identifiedTeams = 0;
+    let teamsWithCode = 0;
+    let factsExtracted = 0;
+    let teamsWithOverview = 0;
     for (const detail of teams) {
       const parent = parentOfDetail(detail);
-      const parsed = parseTeamDetailPage(body(detail), {
+      const raw = body(detail);
+      const parsed = parseTeamDetailPage(raw, {
         baseUrl: detail.requestUrl,
         timeZone: TIME_ZONE,
         referenceDate: detail.referenceDate,
         profile: CSI_TEAM_DETAIL_LIVE_V1,
       });
-      const segment = detail.requestPath.split("/").filter(Boolean).pop() ?? "";
-      assert.equal(parsed.csiTeamId, segment, `${detail.id} team id differs from its own URL segment`);
-      const parentIds = new Set([
-        ...parseEntry(parent).teams.map((team) => team.csiTeamId),
-        ...parseEntry(parent).standings.map((row) => row.team.csiTeamId),
-      ]);
-      assert.ok(parentIds.has(segment), `${detail.id} team id is absent from the parent group`);
+      assert.equal(parsed.sourceReference, detail.requestUrl, `${detail.id} sourceReference must be the captured URL`);
+
+      // Identity is re-derived from the URL by the test, not by the parser: the
+      // slug exists only when the committee publishes it. Alessandria publishes
+      // team pages with no `/Sxxxx/` code at all, so the only honest answer is
+      // null plus a diagnostic (name remains the sole handle).
+      const slug = /\/S(\d{1,8})\/?$/.exec(new URL(detail.requestUrl).pathname);
+      const expectedId = slug === null ? null : `S${slug[1]}`;
+      assert.equal(parsed.csiTeamId, expectedId, `${detail.id} team id must match the published URL slug`);
+      if (expectedId === null) {
+        assert.ok(
+          parsed.diagnostics.some((item) => item.code === "team_detail_id_missing"),
+          `${detail.id} has no URL slug and must record team_detail_id_missing`,
+        );
+        t.diagnostic(`TEAM_ID_NOT_PUBLISHED: ${detail.id} committee prints no CSI team code (name-only identity)`);
+      } else {
+        teamsWithCode += 1;
+        const parentIds = new Set([
+          ...parseEntry(parent).teams.map((team) => team.csiTeamId),
+          ...parseEntry(parent).standings.map((row) => row.team.csiTeamId),
+        ]);
+        assert.ok(parentIds.has(expectedId), `${detail.id} team id is absent from the parent group`);
+      }
+
       if (parsed.name === null) {
         assert.ok(
           parsed.diagnostics.some((item) => item.code === "team_detail_identity_missing"),
@@ -278,9 +312,102 @@ if (!available) {
         identifiedTeams += 1;
         assert.ok(!/^\s|\s$/.test(parsed.name), `${detail.id} club name is not trimmed`);
       }
+
+      // Every extracted string must be a verbatim slice of the page: no
+      // normalisation, no transliteration, no invented value.
+      const published = [
+        ["name", parsed.name],
+        ["committeeLabel", parsed.committeeLabel],
+        ["colours", parsed.colours],
+        ["usualSlot", parsed.usualSlot],
+        ["championship", parsed.championship],
+        ["club", parsed.club],
+        ["venue", parsed.venue],
+      ] as const;
+      for (const [field, value] of published) {
+        if (value === null) continue;
+        factsExtracted += 1;
+        assert.ok(raw.includes(value), `${detail.id} ${field} is not published verbatim by the page`);
+      }
+      // An absent fact must be reported, never silently dropped to a placeholder.
+      for (const [field, value] of published) {
+        if (field !== "colours" && field !== "usualSlot" && field !== "championship" && field !== "club") continue;
+        if (value !== null) continue;
+        const reported =
+          parsed.diagnostics.some((item) => item.code === "team_detail_fact_missing") ||
+          parsed.diagnostics.some((item) => item.code === "team_detail_fact_empty");
+        assert.ok(reported, `${detail.id} ${field} is null without a fact diagnostic`);
+      }
+
+      // Crest vs decorative cover: they are different assets and must not be conflated.
+      if (parsed.crestUrl !== null) {
+        assert.ok(raw.includes(parsed.crestUrl), `${detail.id} crest URL is not published verbatim`);
+        assert.notEqual(parsed.crestUrl, parsed.coverImageUrl, `${detail.id} crest and cover are not distinguished`);
+      } else {
+        assert.ok(
+          parsed.diagnostics.some((item) => item.code === "team_detail_crest_missing"),
+          `${detail.id} publishes no crest without recording the gap`,
+        );
+      }
+
+      // Season overview: published numbers only, with arithmetic that catches a
+      // mis-scaled decimal (Italian comma, e.g. `20,5`).
+      const overview = parsed.overview;
+      if (overview === null) {
+        assert.ok(
+          parsed.diagnostics.some((item) => item.code === "team_detail_overview_missing"),
+          `${detail.id} publishes no overview without recording the gap`,
+        );
+        continue;
+      }
+      teamsWithOverview += 1;
+      if (overview.played !== null && overview.won !== null && overview.drawn !== null && overview.lost !== null) {
+        assert.equal(overview.played, overview.won + overview.drawn + overview.lost, `${detail.id} overview played != W+D+L`);
+      }
+      if (overview.played !== null && overview.played > 0 && overview.goalsFor !== null && overview.goalsForPerMatch !== null) {
+        assert.ok(
+          Math.abs(overview.goalsFor / overview.played - overview.goalsForPerMatch) < 0.05,
+          `${detail.id} goalsForPerMatch does not equal GF/played (decimal separator mis-scaled)`,
+        );
+      }
+      if (overview.played !== null && overview.played > 0 && overview.goalsAgainst !== null && overview.goalsAgainstPerMatch !== null) {
+        assert.ok(
+          Math.abs(overview.goalsAgainst / overview.played - overview.goalsAgainstPerMatch) < 0.05,
+          `${detail.id} goalsAgainstPerMatch does not equal GA/played (decimal separator mis-scaled)`,
+        );
+      }
+      if (overview.points !== null) assert.ok(Number.isInteger(overview.points) && overview.points >= 0, `${detail.id} overview points invalid`);
     }
-    assert.ok(identifiedTeams >= 2, `only ${identifiedTeams} team detail page(s) publish a club name`);
-    t.diagnostic(`DETAIL_PARSER: ${matches.length} match pages fully cross-checked, ${identifiedTeams}/${teams.length} team pages publish identity`);
+    assert.ok(identifiedTeams >= FLOOR.teamDetails, `only ${identifiedTeams} team detail page(s) publish a club name`);
+    assert.ok(teamsWithCode >= 1, "no captured team page exposes a published CSI team code");
+    assert.ok(factsExtracted >= FLOOR.teamDetails * 3, `only ${factsExtracted} card fact(s) extracted from real team pages`);
+    assert.ok(teamsWithOverview >= FLOOR.teamDetails, `only ${teamsWithOverview} team page(s) publish a season overview`);
+    t.diagnostic(
+      `DETAIL_PARSER: ${matches.length} match pages cross-checked; ${teamsWithCode}/${teams.length} team pages publish a CSI code; ${factsExtracted} verbatim card facts; ${teamsWithOverview}/${teams.length} overview blocks`,
+    );
+  });
+
+  test("match pages publish no player-level events: recorded as a source limit, not parsed", (t) => {
+    let rows = 0;
+    let rowsWithPlayerAnchor = 0;
+    for (const detail of byType("match")) {
+      const document = parseHtml(body(detail));
+      for (const row of selectAll(document, "div.event-row")) {
+        rows += 1;
+        assert.ok(selectOne(row, "div.event-time") !== null, `${detail.id} timeline row publishes no minute`);
+        assert.ok(selectOne(row, "div.event-details") !== null, `${detail.id} timeline row publishes no score detail`);
+        if (selectAll(row, "a[href]").length > 0) rowsWithPlayerAnchor += 1;
+      }
+    }
+    assert.ok(rows > 0, "no match timeline rows captured");
+    assert.equal(
+      rowsWithPlayerAnchor,
+      0,
+      "a player anchor appeared in the timeline: scorers/cards may become extractable and the profile must be revised",
+    );
+    t.diagnostic(
+      `NO_PLAYER_EVENTS: ${rows} real timeline rows publish minute + running score only; no scorer, card or player name is published, so none is modelled`,
+    );
   });
 
   test("parsed standings and fixtures satisfy source-level integrity invariants", () => {
@@ -328,6 +455,34 @@ if (!available) {
     }
   });
 
+  /**
+   * Evidence gate for the official/provisional question, recorded now and *not*
+   * resolved here: every sampled page prints "I dati visualizzati sono da
+   * ritenersi ufficiosi sino ad avvenuta omologazione" plus a notice that some
+   * content may be AI-generated. That is the source's own statement that what it
+   * publishes is provisional, so no status may be promoted — and the AI-written
+   * match recap must never be parsed as a fact.
+   */
+  test("the source declares its own data provisional: no captured status is promoted", (t) => {
+    const DISCLAIMER = "ufficiosi sino ad avvenuta omologazione";
+    assert.ok(entries.length > 0, "no captures to check");
+    for (const entry of entries) {
+      assert.ok(
+        body(entry).toLowerCase().includes(DISCLAIMER),
+        `${entry.id} does not carry the source provisional disclaimer the other pages carry`,
+      );
+      if (entry.pageType !== "group") continue;
+      const parsed = parseEntry(entry);
+      for (const match of parsed.matches) {
+        assert.notEqual(match.resultStatus, "official", `${entry.id} promotes a match result to official`);
+      }
+      assert.notEqual(parsed.standingsStatus, "official", `${entry.id} promotes standings to official`);
+    }
+    t.diagnostic(
+      `SOURCE_DISCLAIMER: "ufficiosi sino ad avvenuta omologazione" on ${entries.length} real pages; every captured status stays unmarked/unknown (S3 evidence, not a decision)`,
+    );
+  });
+
   test("crest extraction: every mapped logo is a URL the page really publishes", (t) => {
     let mapped = 0;
     let rows = 0;
@@ -369,6 +524,27 @@ if (!available) {
     }
   });
 
+  test("venue coverage is measured per committee and never zero-filled", (t) => {
+    const groups = byType("group");
+    const summary: string[] = [];
+    let groupsPublishingVenue = 0;
+    for (const entry of groups) {
+      const parsed = parseEntry(entry);
+      const withVenue = parsed.matches.filter((match) => match.venue !== null).length;
+      if (withVenue > 0) groupsPublishingVenue += 1;
+      summary.push(`${entry.id}=${withVenue}/${parsed.matches.length}`);
+      // A null venue must be null, never a placeholder string that would look like data.
+      for (const match of parsed.matches) {
+        if (match.venue === null) continue;
+        assert.ok(match.venue.trim().length > 3, `${entry.id} publishes a venue that is not a real place name`);
+      }
+    }
+    assert.ok(groupsPublishingVenue > 0, "no captured group publishes any venue: venue support would be unproven");
+    t.diagnostic(
+      `VENUE_COVERAGE: ${summary.join(" | ")} — a committee that prints no venue stays null with a diagnostic, it is not defaulted`,
+    );
+  });
+
   test("measured coverage of real captures meets the release floors (no synthetic substitution)", (t) => {
     const indexes = byType("index");
     const groups = byType("group");
@@ -387,9 +563,19 @@ if (!available) {
       const parsed = parseEntry(entry);
       return parsed.matches.length > 0 && parsed.standings.length > 0;
     });
+    const committees = [
+      ...new Set(
+        groups.map((entry) => {
+          const parts = new URL(entry.requestUrl).pathname.split("/").filter(Boolean);
+          return `${parts[2] ?? "?"}/${parts[3] ?? "?"}`;
+        }),
+      ),
+    ];
     const coverage = {
       pages: entries.length,
       seasons: seasons.length,
+      committees: committees.length,
+      committeePaths: committees,
       seasonSegments: seasons,
       disciplines: disciplines.length,
       disciplineSlugs: disciplines,
@@ -405,6 +591,9 @@ if (!available) {
 
     assert.ok(seasons.length >= FLOOR.seasons, `only ${seasons.length} season(s) captured, floor ${FLOOR.seasons}`);
     assert.ok(disciplines.length >= FLOOR.disciplines, `only ${disciplines.length} discipline(s) captured, floor ${FLOOR.disciplines}`);
+    // Scope guard: this slice never widens to another discipline.
+    assert.deepEqual(disciplines, ["calcio-a-5"], `unexpected discipline(s) captured: ${disciplines.join(", ")}`);
+    assert.ok(committees.length >= FLOOR.committees, `only ${committees.length} committee path(s) captured, floor ${FLOOR.committees}`);
     assert.ok(groups.length >= FLOOR.groups, `only ${groups.length} group(s) captured, floor ${FLOOR.groups}`);
     assert.ok(labels.length >= FLOOR.groups, `only ${labels.length} distinct group label(s), floor ${FLOOR.groups}`);
     assert.ok(groupsWithCalendar.length >= FLOOR.groupsWithCalendar, `only ${groupsWithCalendar.length} group(s) with calendar+standings`);
@@ -413,5 +602,28 @@ if (!available) {
     assert.ok(byType("team").length >= FLOOR.teamDetails, `only ${byType("team").length} team detail page(s), floor ${FLOOR.teamDetails}`);
     // Distinct groups, not one page counted twice.
     assert.equal(new Set(groupsWithCalendar.map((entry) => entry.requestUrl)).size, groupsWithCalendar.length);
+
+    // The broader sample is measured here but never silently claimed.
+    if (seasons.length < BROADER_SAMPLE.seasons || disciplines.length < BROADER_SAMPLE.disciplines) {
+      t.diagnostic(
+        `BROADER_SAMPLE_NOT_MET: ${seasons.length}/${BROADER_SAMPLE.seasons} season(s), ${disciplines.length}/${BROADER_SAMPLE.disciplines} discipline(s)`,
+      );
+    }
+  });
+
+  test("broader multi-season and second-discipline sample (tracked, never assumed)", (t) => {
+    const indexes = byType("index");
+    const seasons = [...new Set(indexes.map((entry) => new URL(entry.requestUrl).pathname.split("/").filter(Boolean)[0] ?? "?"))];
+    const disciplines = [
+      ...new Set(indexes.map((entry) => (new URL(entry.requestUrl).pathname.split("/").filter(Boolean)[1] ?? "?").toLowerCase())),
+    ];
+    if (seasons.length >= BROADER_SAMPLE.seasons && disciplines.length >= BROADER_SAMPLE.disciplines) {
+      assert.ok(seasons.length >= BROADER_SAMPLE.seasons);
+      assert.ok(disciplines.length >= BROADER_SAMPLE.disciplines);
+      return;
+    }
+    t.skip(
+      `MULTI_SEASON_AND_SECOND_DISCIPLINE_NOT_CAPTURED: captured ${seasons.length} season(s) [${seasons.join(", ")}] and ${disciplines.length} discipline(s) [${disciplines.join(", ")}]; S1/S2 scope is Calcio a 5 on two committee indices of one season. Extend the capture seeds before claiming the broader sample.`,
+    );
   });
 }

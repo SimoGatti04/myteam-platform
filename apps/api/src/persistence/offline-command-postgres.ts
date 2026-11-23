@@ -33,6 +33,26 @@ export interface OfflineCommandInboxFilter {
   offset: number;
 }
 
+export interface OfflineCommandResolutionCommand {
+  receiptId: string;
+  resolution: "applied" | "archived";
+  reason: string;
+  actorSubject: string;
+  appliedEventId?: string | null;
+}
+
+export type OfflineCommandResolutionResult =
+  | {
+      resolved: true;
+      resolution: {
+        receiptId: string;
+        resolution: "applied" | "archived";
+        resolvedAt: string;
+        appliedEventId: string | null;
+      };
+    }
+  | { resolved: false; reason: "not_found" | "already_resolved" | "applied_event_required" };
+
 export interface OfflineCommandCustodyPort {
   /** Persists one pending reconciliation command; never mutates sporting data. */
   enqueue(command: OfflineCommandCustodyCommand): Promise<OfflineCustodyResult>;
@@ -40,6 +60,8 @@ export interface OfflineCommandCustodyPort {
   listInbox(filter: OfflineCommandInboxFilter): Promise<OfflineCommandInboxPage>;
   /** Reads one authorized detail projection from the same custody ledger. */
   getInboxDetail(receiptId: string): Promise<OfflineCommandInboxDetail | null>;
+  /** Records the one terminal administrative decision for a custody receipt. */
+  resolve(command: OfflineCommandResolutionCommand): Promise<OfflineCommandResolutionResult>;
 }
 
 interface LiveSessionRow {
@@ -72,6 +94,9 @@ interface InboxRow {
   enqueued_at: Date | string | null;
   received_at: Date | string;
   payload?: unknown;
+  resolution?: "applied" | "archived" | null;
+  resolved_at?: Date | string | null;
+  applied_event_id?: string | null;
 }
 
 /**
@@ -89,10 +114,12 @@ export class PostgresOfflineCommandCustodyPort implements OfflineCommandCustodyP
 
   async listInbox(filter: OfflineCommandInboxFilter): Promise<OfflineCommandInboxPage> {
     const result = await this.pool.query<InboxRow & QueryResultRow>(
-      `SELECT id, command_id, session_id, match_id, client_id, kind, enqueued_at, received_at
-       FROM live_offline_commands
-       WHERE ($1::uuid IS NULL OR match_id = $1)
-       ORDER BY received_at DESC, id ASC
+      `SELECT c.id, c.command_id, c.session_id, c.match_id, c.client_id, c.kind,
+              c.enqueued_at, c.received_at, r.resolution, r.resolved_at, r.applied_event_id
+       FROM live_offline_commands c
+       LEFT JOIN live_offline_command_resolutions r ON r.receipt_id = c.id
+       WHERE ($1::uuid IS NULL OR c.match_id = $1)
+       ORDER BY c.received_at DESC, c.id ASC
        LIMIT $2 OFFSET $3`,
       [filter.matchId ?? null, filter.limit + 1, filter.offset],
     );
@@ -108,8 +135,12 @@ export class PostgresOfflineCommandCustodyPort implements OfflineCommandCustodyP
 
   async getInboxDetail(receiptId: string): Promise<OfflineCommandInboxDetail | null> {
     const result = await this.pool.query<InboxRow & QueryResultRow>(
-      `SELECT id, command_id, session_id, match_id, client_id, kind, enqueued_at, received_at, payload
-       FROM live_offline_commands WHERE id = $1`,
+      `SELECT c.id, c.command_id, c.session_id, c.match_id, c.client_id, c.kind,
+              c.enqueued_at, c.received_at, c.payload,
+              r.resolution, r.resolved_at, r.applied_event_id
+       FROM live_offline_commands c
+       LEFT JOIN live_offline_command_resolutions r ON r.receipt_id = c.id
+       WHERE c.id = $1`,
       [receiptId],
     );
     const row = result.rows[0];
@@ -229,6 +260,96 @@ export class PostgresOfflineCommandCustodyPort implements OfflineCommandCustodyP
     );
     return result.rows[0] ?? null;
   }
+
+  async resolve(command: OfflineCommandResolutionCommand): Promise<OfflineCommandResolutionResult> {
+    if (command.resolution === "applied" && !command.appliedEventId) {
+      return { resolved: false, reason: "applied_event_required" };
+    }
+    if (!command.reason.trim() || command.reason.length > 500) {
+      throw new Error("Offline command resolution requires a motivation of at most 500 characters");
+    }
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const receipt = await client.query<{ id: string; match_id: string; command_id: string }>(
+        "SELECT id, match_id, command_id FROM live_offline_commands WHERE id = $1 FOR UPDATE",
+        [command.receiptId],
+      );
+      if (!receipt.rows[0]) {
+        await client.query("ROLLBACK");
+        return { resolved: false, reason: "not_found" };
+      }
+      const existing = await client.query<{ resolution: string; resolved_at: Date | string; applied_event_id: string | null }>(
+        "SELECT resolution, resolved_at, applied_event_id FROM live_offline_command_resolutions WHERE receipt_id = $1",
+        [command.receiptId],
+      );
+      if (existing.rows[0]) {
+        await client.query("ROLLBACK");
+        return { resolved: false, reason: "already_resolved" };
+      }
+      if (command.resolution === "applied") {
+        const event = await client.query<{ id: string }>(
+          "SELECT id FROM match_events WHERE id = $1 AND match_id = $2",
+          [command.appliedEventId, receipt.rows[0].match_id],
+        );
+        if (!event.rows[0]) {
+          await client.query("ROLLBACK");
+          return { resolved: false, reason: "applied_event_required" };
+        }
+      }
+      const inserted = await client.query<{ resolved_at: Date | string }>(
+        `INSERT INTO live_offline_command_resolutions
+           (receipt_id, resolution, reason, actor_subject, applied_event_id)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING resolved_at`,
+        [
+          command.receiptId,
+          command.resolution,
+          command.reason.trim(),
+          command.actorSubject,
+          command.resolution === "applied" ? command.appliedEventId : null,
+        ],
+      );
+      await client.query(
+        `INSERT INTO audit_events (id, entity_type, entity_id, operation, source_kind,
+                                   actor_subject, reason, changes)
+         VALUES ($1, 'live_offline_command', $2, $3, 'admin_entry', $4, $5, $6::jsonb)`,
+        [
+          randomUUID(),
+          command.receiptId,
+          command.resolution === "applied" ? "reconciliation_applied" : "reconciliation_archived",
+          command.actorSubject,
+          command.reason.trim(),
+          JSON.stringify({
+            sessionId: null,
+            matchId: receipt.rows[0].match_id,
+            commandId: receipt.rows[0].command_id,
+            resolution: command.resolution,
+            appliedEventId: command.appliedEventId ?? null,
+          }),
+        ],
+      );
+      await client.query("COMMIT");
+      return {
+        resolved: true,
+        resolution: {
+          receiptId: command.receiptId,
+          resolution: command.resolution,
+          resolvedAt: new Date(inserted.rows[0]!.resolved_at).toISOString(),
+          appliedEventId: command.resolution === "applied" ? command.appliedEventId! : null,
+        },
+      };
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      if ((error as { code?: string; constraint?: string }).code === "23505" &&
+          (error as { constraint?: string }).constraint === "live_offline_command_resolutions_pkey") {
+        return { resolved: false, reason: "already_resolved" };
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
 }
 
 function toReceipt(row: ReceiptRow): OfflineCommandReceipt {
@@ -245,6 +366,7 @@ function toReceipt(row: ReceiptRow): OfflineCommandReceipt {
 }
 
 
+
 function toInboxItem(row: InboxRow): OfflineCommandInboxItem {
   return {
     receiptId: row.id,
@@ -256,5 +378,10 @@ function toInboxItem(row: InboxRow): OfflineCommandInboxItem {
     enqueuedAt: row.enqueued_at === null ? null : new Date(row.enqueued_at).toISOString(),
     receivedAt: new Date(row.received_at).toISOString(),
     status: OFFLINE_COMMAND_ACCEPTED,
+    ...(row.resolution == null ? {} : {
+      resolution: row.resolution,
+      resolvedAt: row.resolved_at == null ? null : new Date(row.resolved_at).toISOString(),
+      appliedEventId: row.applied_event_id ?? null,
+    }),
   };
 }

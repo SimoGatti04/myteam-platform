@@ -2,12 +2,12 @@ import { createHash } from "node:crypto";
 import type {
   AdminPollCandidateDto,
   AdminPollDto,
-  AdminPollVoteDto,
   PollCancelRequest,
   PollCreateRequest,
   PollDto,
   PollKind,
   PollOpenRequest,
+  PollOptionInput,
   PollStatus,
   PollVoteMode,
   PublicPollCandidateDto,
@@ -16,9 +16,6 @@ import type {
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
 
-/** Cookie carrying the random per-browser voting key. Only its hash is stored. */
-export const VOTER_COOKIE_NAME = "mp_voter";
-export const VOTER_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 export const MAX_CANDIDATES_PER_POLL = 60;
 export const MIN_CANDIDATES_TO_OPEN = 2;
 
@@ -44,6 +41,7 @@ function trimmedOrNull(value: string | null | undefined): string | null {
  * Month is checked against persisted match lineups in the save transaction.
  */
 export function validatePollCreateRequest(input: PollCreateRequest): NormalizedPollCreate {
+  if (input.voteMode === "named") throw new DomainError(400, "poll_named_voting_not_supported");
   const title = input.title.trim();
   if (title.length === 0) throw new DomainError(400, "poll_title_required");
 
@@ -66,7 +64,7 @@ export function validatePollCreateRequest(input: PollCreateRequest): NormalizedP
     kind: input.kind,
     title,
     description: trimmedOrNull(input.description),
-    voteMode: input.voteMode ?? "anonymous",
+    voteMode: "anonymous",
     matchId,
     periodStart,
     periodEnd,
@@ -87,15 +85,6 @@ export function validateCancelReason(input: PollCancelRequest): string | null {
   const reason = trimmedOrNull(input.reason);
   if (reason !== null && reason.length > 500) throw new DomainError(400, "poll_cancel_reason_too_long");
   return reason;
-}
-
-/** Named polls require a voter name; anonymous polls must not carry one. */
-export function validateVoterName(mode: PollVoteMode, raw: string | null | undefined): string | null {
-  const name = trimmedOrNull(raw);
-  if (mode === "named" && name === null) throw new DomainError(400, "poll_voter_name_required");
-  if (mode === "anonymous" && name !== null) throw new DomainError(400, "poll_voter_name_not_allowed");
-  if (name !== null && name.length > 80) throw new DomainError(400, "poll_voter_name_too_long");
-  return name;
 }
 
 export function hashVoterKey(voterKey: string): string {
@@ -123,16 +112,20 @@ export function isVoteWindowOpen(status: PollStatus, closesAt: Date | string | n
   return new Date(closesAt).getTime() > now.getTime();
 }
 
-export function assertUniqueCandidateIds(playerIds: readonly string[]): string[] {
-  if (playerIds.length < MIN_CANDIDATES_TO_OPEN || playerIds.length > MAX_CANDIDATES_PER_POLL) {
+export function validatePollOptions(options: readonly PollOptionInput[]) {
+  if (options.length > MAX_CANDIDATES_PER_POLL) {
     throw new DomainError(400, "poll_candidates_count_invalid");
   }
   const seen = new Set<string>();
-  for (const id of playerIds) {
-    if (seen.has(id)) throw new DomainError(400, "poll_candidates_duplicated");
-    seen.add(id);
-  }
-  return [...playerIds];
+  return options.map((option) => {
+    const playerId = "playerId" in option ? option.playerId.toLowerCase() : null;
+    const label = "text" in option ? option.text.trim().normalize("NFC") : null;
+    if (label === "") throw new DomainError(400, "poll_candidate_text_required");
+    const key = playerId !== null ? `player:${playerId}` : `text:${label?.toLowerCase()}`;
+    if (seen.has(key)) throw new DomainError(400, "poll_candidates_duplicated");
+    seen.add(key);
+    return { playerId, label };
+  });
 }
 
 export function assertAnnounceRequest(
@@ -152,15 +145,17 @@ export function assertAnnounceRequest(
 export interface CandidateTally {
   candidateId: string;
   votes: number;
+  awardable?: boolean;
 }
 
 /**
- * Encodes the approved announcement policy (docs/platform/PUBLIC-WEB.md):
- * a poll is announced only if it received votes, and the winner must come from
- * the leading tally. On a tie the admin may confirm either one of the tied
- * candidates or *all* of them as shared winners; picking a strict subset of a
- * three-way tie is not one of the approved outcomes. Nothing is chosen
- * automatically and no tally is rewritten.
+ * Applies winner-designation rules against the actual tally. A winner must come
+ * from the leading tally and a zero-vote poll has no winner. On a tie the admin
+ * may confirm either one of the tied candidates or *all* of them as shared
+ * winners; picking a strict subset of a three-way tie is not an approved
+ * outcome. Nothing is chosen automatically and no tally is rewritten. A zero-
+ * vote poll may still publish its full zero-count results without winners via
+ * the separate result-visibility operation.
  */
 export function assertAnnouncementPolicy(
   tally: readonly CandidateTally[],
@@ -169,7 +164,8 @@ export function assertAnnouncementPolicy(
   const totalVotes = tally.reduce((sum, entry) => sum + entry.votes, 0);
   if (totalVotes === 0) throw new DomainError(409, "poll_no_votes");
   const leaderVotes = Math.max(...tally.map((entry) => entry.votes));
-  const leaders = tally.filter((entry) => entry.votes === leaderVotes).map((entry) => entry.candidateId);
+  const leaders = tally.filter((entry) => entry.votes === leaderVotes && entry.awardable !== false)
+    .map((entry) => entry.candidateId);
   const leaderSet = new Set(leaders);
   if (requested.some((candidateId) => !leaderSet.has(candidateId))) {
     throw new DomainError(409, "poll_winner_not_top");
@@ -197,10 +193,14 @@ interface PollRowLike {
   period_start: string | null;
   period_end: string | null;
   opens_at: Date | string | null;
+  scheduled_opens_at?: Date | string | null;
   closes_at: Date | string | null;
   candidates_frozen_at: Date | string | null;
   closed_at: Date | string | null;
   announced_at: Date | string | null;
+  result_visibility?: "hidden" | "full" | "winners";
+  recognition_match_ids?: string[] | null;
+  recognition_scope_status?: "captured" | "incomplete_dates" | null;
   cover_image_url: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -223,10 +223,14 @@ export function pollDto(row: PollRowLike): PollDto {
     periodStart: row.period_start,
     periodEnd: row.period_end,
     opensAt: iso(row.opens_at),
+    scheduledOpensAt: iso(row.scheduled_opens_at ?? null),
     closesAt: iso(row.closes_at),
     candidatesFrozenAt: iso(row.candidates_frozen_at),
     closedAt: iso(row.closed_at),
     announcedAt: iso(row.announced_at),
+    resultVisibility: row.result_visibility ?? "hidden",
+    recognitionMatchIds: row.recognition_match_ids ?? null,
+    recognitionScopeStatus: row.recognition_scope_status ?? null,
     coverImageUrl: row.cover_image_url,
     createdAt: iso(row.created_at) as string,
     updatedAt: iso(row.updated_at) as string,
@@ -235,13 +239,13 @@ export function pollDto(row: PollRowLike): PollDto {
 
 export interface CandidateRowLike {
   id: string;
-  player_id: string;
+  player_id: string | null;
   display_name: string;
   sort_order: number;
   vote_count: number | string;
 }
 
-export function adminCandidateDto(row: CandidateRowLike): AdminPollCandidateDto {
+export function adminCandidateDto(row: CandidateRowLike): Omit<AdminPollCandidateDto, "position"> {
   return {
     id: row.id,
     playerId: row.player_id,
@@ -251,34 +255,32 @@ export function adminCandidateDto(row: CandidateRowLike): AdminPollCandidateDto 
   };
 }
 
+/** Competition positions preserve tied places (e.g. 1, 2, 2, 4). */
+function rankVotes<T extends { votes: number }>(entries: T[]) {
+  const sorted = entries.sort((a, b) => b.votes - a.votes);
+  const hasVotes = sorted.some(({ votes }) => votes > 0);
+  let previousVotes: number | undefined;
+  let position = 0;
+  return sorted.map((entry, index) => {
+    if (entry.votes !== previousVotes) position = index + 1;
+    previousVotes = entry.votes;
+    return { ...entry, position: hasVotes ? position : null };
+  });
+}
+
 export function adminPollDto(
   row: PollRowLike,
-  candidates: AdminPollCandidateDto[],
+  candidates: Omit<AdminPollCandidateDto, "position">[],
   winners: AdminPollDto["winners"],
 ): AdminPollDto {
   const totalVotes = candidates.reduce((sum, candidate) => sum + candidate.voteCount, 0);
-  return { ...pollDto(row), candidates, winners, totalVotes };
-}
-
-export interface VoteRowLike {
-  id: string;
-  poll_id: string;
-  candidate_id: string;
-  player_id: string;
-  display_name: string;
-  voter_name: string | null;
-  created_at: Date | string;
-}
-
-export function adminVoteDto(row: VoteRowLike): AdminPollVoteDto {
+  const ranked = rankVotes(candidates.map(({ id, voteCount }) => ({ id, votes: voteCount })));
+  const positions = new Map(ranked.map(({ id, position }) => [id, position]));
   return {
-    id: row.id,
-    pollId: row.poll_id,
-    candidateId: row.candidate_id,
-    playerId: row.player_id,
-    playerDisplayName: row.display_name,
-    voterName: row.voter_name,
-    createdAt: iso(row.created_at) as string,
+    ...pollDto(row),
+    candidates: candidates.map((candidate) => ({ ...candidate, position: positions.get(candidate.id) ?? null })),
+    winners,
+    totalVotes,
   };
 }
 
@@ -317,7 +319,7 @@ export function publicPollDto(
 
   // Results are published only after the manual announcement; before that the
   // public payload carries no counts at all.
-  if (row.status !== "announced") {
+  if (row.status !== "announced" || row.result_visibility === "hidden") {
     return { ...summary, candidates: candidateDtos, winners: [], results: [], totalVotes: 0 };
   }
 
@@ -331,13 +333,13 @@ export function publicPollDto(
       playerId: candidate.player_id,
       displayName: candidate.display_name,
     })),
-    results: candidates.map((candidate, index) => ({
+    results: row.result_visibility === "winners" ? [] : rankVotes(candidates.map((candidate, index) => ({
       candidateId: candidate.id,
       playerId: candidate.player_id,
       displayName: candidate.display_name,
       votes: counts[index] ?? 0,
       share: shares[index] ?? 0,
-    })),
-    totalVotes: counts.reduce((sum, value) => sum + value, 0),
+    }))),
+    totalVotes: row.result_visibility === "winners" ? 0 : counts.reduce((sum, value) => sum + value, 0),
   };
 }

@@ -46,7 +46,7 @@ function liveRow(matchId: string) {
 }
 
 function isLiveRead(sql: string): boolean {
-  return sql.includes("FROM live_sessions WHERE state = 'active'");
+  return sql.includes("FROM live_sessions WHERE state = 'active'") && !sql.includes("auto_close_at IS NOT NULL");
 }
 
 function isLock(sql: string): boolean {
@@ -66,7 +66,8 @@ test("fence takes the shared global LIVE advisory lock with the acquisition key"
 test("no active LIVE keeps legacy writes allowed without extra state reads", async () => {
   const client = new ScriptedClient(() => ({ rows: [], rowCount: 0 }));
   await assertLiveSportWriteAllowed(client as unknown as PoolClient, MATCH);
-  assert.equal(client.calls.length, 2);
+  assert.equal(client.calls.length, 3);
+  assert.match(client.calls[1]!.sql, /auto_close_at IS NOT NULL/);
   assert.equal(await readLockedActiveLive(client as unknown as PoolClient), null);
 });
 
@@ -109,6 +110,25 @@ test("a full matching proof is accepted; a stale hash or another session is refu
       (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required",
     );
   }
+});
+
+test("a pending transfer freezes sport writes but not unrelated matches", async () => {
+  const proof: ActiveLiveSession = {
+    sessionId: "11111111-1111-4111-8111-111111111111", matchId: MATCH,
+    ownerSubject: "admin-a", clientId: "client-1", possessionProofHash: HASH,
+    state: "active", startedAt: "2026-11-19T12:00:00.000Z",
+  };
+  const pending = new ScriptedClient((sql) => {
+    if (isLiveRead(sql)) return { rows: [liveRow(MATCH)], rowCount: 1 };
+    if (sql.includes("FROM live_session_transfers")) return { rows: [{ id: "transfer" }], rowCount: 1 };
+    return { rows: [], rowCount: 0 };
+  });
+  await assert.rejects(
+    assertLiveSportWriteAllowed(pending as unknown as PoolClient, MATCH, proof),
+    (error: unknown) => error instanceof DomainError && error.statusCode === 409 && error.code === "live_transfer_pending",
+  );
+  const unrelated = new ScriptedClient((sql) => (isLiveRead(sql) ? { rows: [liveRow(MATCH)], rowCount: 1 } : { rows: [], rowCount: 0 }));
+  await assert.rejects(assertLiveSportWriteAllowed(unrelated as unknown as PoolClient, OTHER_MATCH, proof));
 });
 
 test("a presented proof is rejected after termination or on a different match", async () => {
@@ -168,9 +188,10 @@ test("legacy sport writes roll back before any mutation when the match owns the 
       assert.equal(error.code, "live_session_owner_required", name);
       return true;
     }, name);
-    assert.deepEqual(ids(client), ["BEGIN", client.calls[1]!.sql, client.calls[2]!.sql, "ROLLBACK"], name);
+    assert.deepEqual(ids(client), ["BEGIN", client.calls[1]!.sql, client.calls[2]!.sql, client.calls[3]!.sql, "ROLLBACK"], name);
     assert.equal(isLock(client.calls[1]!.sql), true, name);
-    assert.equal(isLiveRead(client.calls[2]!.sql), true, name);
+    assert.match(client.calls[2]!.sql, /auto_close_at IS NOT NULL/, name);
+    assert.equal(isLiveRead(client.calls[3]!.sql), true, name);
     assert.ok(!client.calls.some(({ sql }) => /INSERT INTO|UPDATE matches|DELETE FROM/.test(sql)), `${name} performed no sport write`);
   }
 });
@@ -186,14 +207,22 @@ test("lineup replacement on the LIVE match is refused inside its transaction", a
 
 test("legacy publish still works unchanged while a LIVE owns a different match", async () => {
   const matchRow = {
-    id: MATCH, season_id: "s", opponent_id: "o", competition_id: null, is_official: false,
-    scheduled_at: new Date("2026-12-01T18:00:00.000Z"), status: "scheduled", published_at: null,
+    id: MATCH, season_id: "s", opponent_id: "o", competition_id: null,
+    home_participant_id: null, away_participant_id: null, our_participant_id: null,
+    home_display_name: null, home_provider_key: null, home_external_ref: null, home_logo_ref: null, home_source_kind: null,
+    away_display_name: null, away_provider_key: null, away_external_ref: null, away_logo_ref: null, away_source_kind: null,
+    is_official: false, scheduled_at: new Date("2026-12-01T18:00:00.000Z"), status: "scheduled", published_at: null as Date | null,
   };
   const client = new ScriptedClient((sql) => {
+    if (sql.includes("auto_close_at IS NOT NULL")) return { rows: [], rowCount: 0 };
     if (sql === "BEGIN" || sql === "COMMIT" || sql === "ROLLBACK") return { rows: [], rowCount: 0 };
     if (isLiveRead(sql)) return { rows: [liveRow(OTHER_MATCH)], rowCount: 1 };
     if (sql.includes("FOR UPDATE")) return { rows: [matchRow], rowCount: 1 };
-    if (sql.includes("UPDATE matches")) return { rows: [{ ...matchRow, published_at: new Date("2026-11-19T12:00:00.000Z") }], rowCount: 1 };
+    if (sql.includes("UPDATE matches")) {
+      matchRow.published_at = new Date("2026-11-19T12:00:00.000Z");
+      return { rows: [{ ...matchRow }], rowCount: 1 };
+    }
+    if (sql.includes("FROM matches m") && sql.includes("WHERE m.id = $1")) return { rows: [matchRow], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   });
   const published = await new PlatformService(poolOf(client)).publishMatch(MATCH, { subject: "admin-a" });
@@ -204,13 +233,21 @@ test("legacy publish still works unchanged while a LIVE owns a different match",
 
 test("legacy publish behaviour is unchanged when no LIVE is active", async () => {
   const matchRow = {
-    id: MATCH, season_id: "s", opponent_id: "o", competition_id: null, is_official: false,
-    scheduled_at: new Date("2026-12-01T18:00:00.000Z"), status: "scheduled", published_at: null,
+    id: MATCH, season_id: "s", opponent_id: "o", competition_id: null,
+    home_participant_id: null, away_participant_id: null, our_participant_id: null,
+    home_display_name: null, home_provider_key: null, home_external_ref: null, home_logo_ref: null, home_source_kind: null,
+    away_display_name: null, away_provider_key: null, away_external_ref: null, away_logo_ref: null, away_source_kind: null,
+    is_official: false, scheduled_at: new Date("2026-12-01T18:00:00.000Z"), status: "scheduled", published_at: null as Date | null,
   };
   const client = new ScriptedClient((sql) => {
+    if (sql.includes("auto_close_at IS NOT NULL")) return { rows: [], rowCount: 0 };
     if (isLiveRead(sql)) return { rows: [], rowCount: 0 };
     if (sql.includes("FOR UPDATE")) return { rows: [matchRow], rowCount: 1 };
-    if (sql.includes("UPDATE matches")) return { rows: [{ ...matchRow, published_at: new Date("2026-11-19T12:00:00.000Z") }], rowCount: 1 };
+    if (sql.includes("UPDATE matches")) {
+      matchRow.published_at = new Date("2026-11-19T12:00:00.000Z");
+      return { rows: [{ ...matchRow }], rowCount: 1 };
+    }
+    if (sql.includes("FROM matches m") && sql.includes("WHERE m.id = $1")) return { rows: [matchRow], rowCount: 1 };
     return { rows: [], rowCount: 0 };
   });
   const published = await new PlatformService(poolOf(client)).publishMatch(MATCH, { subject: "admin-a" });

@@ -9,14 +9,16 @@ export interface LiveSessionOwnership {
 export interface ActiveLiveSession extends LiveSessionOwnership {
   state: "active";
   startedAt: string;
+  autoCloseAt?: string | null;
 }
 
 export interface TerminatedLiveSession extends LiveSessionOwnership {
   state: "terminated";
   startedAt: string;
+  autoCloseAt?: string | null;
   endedAt: string;
   endedBy: string;
-  termination: "owner" | "emergency";
+  termination: "owner" | "emergency" | "timeout";
   reason: string | null;
 }
 

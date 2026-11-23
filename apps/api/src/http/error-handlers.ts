@@ -7,6 +7,12 @@ export function registerHttpErrorHandlers(app: FastifyInstance): void {
     if (error instanceof DomainError) {
       return reply.code(error.statusCode).send({ error: error.code });
     }
+    if (
+      (typeof error === "object" && error !== null && "statusCode" in error && error.statusCode === 413) ||
+      (typeof error === "object" && error !== null && "code" in error && error.code === "FST_ERR_CTP_BODY_TOO_LARGE")
+    ) {
+      return reply.code(413).send({ error: "payload_too_large" });
+    }
     if (typeof error === "object" && error !== null && "validation" in error && error.validation) {
       return reply.code(400).send({ error: "request_validation_failed" });
     }
