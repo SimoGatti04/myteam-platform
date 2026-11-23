@@ -4,6 +4,8 @@ import { mobileSourceReference, type MobileSourceScope } from "./identity.js";
 import type { MobileMatchdayFacts } from "./types.js";
 import type { MobileParticipant } from "./discovery.js";
 
+export const CSI_MOBILE_NORMALIZATION_VERSION = "csi-mobile/v1";
+
 export type MobileCoverage = "complete" | "incomplete" | "unknown";
 
 export interface MobileFactsToProviderInput {
@@ -63,7 +65,7 @@ export interface MobileProviderNormalizedData {
     providerId: "csi-mobile";
     sourceSurface: "mobile-api";
     observedAt: string;
-    parserVersion: "csi-mobile/v1";
+    parserVersion: typeof CSI_MOBILE_NORMALIZATION_VERSION;
   };
   readonly manifest: {
     participants: MobileCoverage;
@@ -239,7 +241,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
         providerId: "csi-mobile",
         sourceSurface: "mobile-api",
         observedAt: input.observedAt,
-        parserVersion: "csi-mobile/v1",
+        parserVersion: CSI_MOBILE_NORMALIZATION_VERSION,
       },
       manifest: {
         participants: input.coverage.participants,

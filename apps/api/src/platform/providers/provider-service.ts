@@ -20,7 +20,11 @@ import type { ProviderAdapter } from "@myteam/integrations";
 import { isPostgresErrorCode } from "../errors.js";
 import { DomainError } from "../errors.js";
 import type { AdminActor } from "../auth.js";
-import { CSI_MOBILE_PROVIDER_ID, csiMobileDiscoveryScopeFromRef } from "@myteam/integrations";
+import {
+  CSI_MOBILE_NORMALIZATION_VERSION,
+  CSI_MOBILE_PROVIDER_ID,
+  csiMobileDiscoveryScopeFromRef,
+} from "@myteam/integrations";
 import { csiMobileCampaignAllowsDiscovery, csiMobileCampaignAllowsSnapshot, type CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
 import { isValidIanaTimeZone } from "./provider-cutoff.js";
 import { applyConflictResolution, applyProviderSnapshot } from "./provider-apply.js";
@@ -93,6 +97,87 @@ function stableJson(value: unknown): string {
 
 export function stableDigest(value: unknown): string {
   return createHash("sha256").update(stableJson(value)).digest("hex");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function csiCampaignProvenance(
+  normalizedData: unknown,
+  campaignId: string,
+  diagnostics: ReadonlyArray<ProviderSnapshotSummaryDto["diagnostics"][number]>,
+): unknown {
+  if (!isRecord(normalizedData) || !isRecord(normalizedData.provenance)
+    || normalizedData.provenance.providerId !== CSI_MOBILE_PROVIDER_ID
+    || normalizedData.provenance.sourceSurface !== "mobile-api"
+    || normalizedData.provenance.parserVersion !== CSI_MOBILE_NORMALIZATION_VERSION) {
+    throw new DomainError(502, "provider_snapshot_invalid");
+  }
+  return {
+    ...normalizedData,
+    provenance: {
+      ...normalizedData.provenance,
+      acquisitionCampaignId: campaignId,
+      acquisitionDiagnostics: diagnostics.map(({ code, severity }) => ({ code, severity })),
+    },
+  };
+}
+
+function storedAcquisitionDiagnostics(normalizedData: unknown): ProviderSnapshotSummaryDto["diagnostics"] {
+  if (!isRecord(normalizedData) || !isRecord(normalizedData.provenance)
+    || !Array.isArray(normalizedData.provenance.acquisitionDiagnostics)) return [];
+  return normalizedData.provenance.acquisitionDiagnostics.flatMap((entry) => {
+    if (!isRecord(entry) || typeof entry.code !== "string"
+      || (entry.severity !== "info" && entry.severity !== "warning" && entry.severity !== "error")) return [];
+    return [{ code: entry.code, severity: entry.severity }];
+  });
+}
+
+function snapshotSummary(input: {
+  snapshotId: string;
+  validAcquisition: boolean;
+  officiality: ProviderSnapshotSummaryDto["officiality"];
+  status: ProviderSnapshotSummaryDto["status"];
+  acquiredAt: Date | string;
+  expiresAt: Date | string | null;
+  diagnostics: ReadonlyArray<ProviderSnapshotSummaryDto["diagnostics"][number]>;
+  normalizedData: unknown;
+}): ProviderSnapshotSummaryDto {
+  let participants: ProviderSnapshotSummaryDto["participants"] = [];
+  let participantsAvailable = false;
+  let requiresCompetitionMetadata = true;
+  let suggestedCompetitionName: string | null = null;
+  if (input.validAcquisition) {
+    try {
+      const payload = parseImportPayload(input.normalizedData);
+      requiresCompetitionMetadata = payload.competition === undefined;
+      suggestedCompetitionName = payload.suggestedCompetitionName ?? payload.competition?.name ?? null;
+      participants = payload.participants
+        .map(({ ref, displayName, clubName }) => ({
+          ref,
+          displayName,
+          ...(clubName === undefined ? {} : { clubName }),
+        }))
+        .sort((a, b) => (a.displayName < b.displayName ? -1 : a.displayName > b.displayName ? 1 : a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+      participantsAvailable = true;
+    } catch {
+      // A snapshot without a fully validated import shape must never suggest a team identity.
+    }
+  }
+  return {
+    snapshotId: input.snapshotId,
+    validAcquisition: input.validAcquisition,
+    requiresCompetitionMetadata,
+    suggestedCompetitionName,
+    participantsAvailable,
+    participants,
+    officiality: input.officiality,
+    status: input.status,
+    acquiredAt: iso(input.acquiredAt)!,
+    expiresAt: iso(input.expiresAt),
+    diagnostics: input.diagnostics.map(({ code, severity }) => ({ code, severity })),
+  };
 }
 
 interface BindingRow extends QueryResultRow {
@@ -299,11 +384,9 @@ export class ProviderService {
     return this.registry.list().map((adapter) => {
       const capabilities = adapter.capabilities({ now: this.clock() });
       const campaign = this.policy.csiMobileCampaignPolicy;
-      // Discovery is the only network operation currently implemented by the
-      // guarded CSI transport; snapshot deliberately remains HOLD until its
-      // complete Core mapping is lossless.
       const campaignAllowsAcquisition = adapter.id === CSI_MOBILE_PROVIDER_ID && campaign !== undefined
-        && campaign.operations.includes("discover") && Date.parse(campaign.expiresAt) > this.clock().getTime();
+        && campaign.operations.some((operation) => operation === "discover" || operation === "snapshot")
+        && Date.parse(campaign.expiresAt) > this.clock().getTime();
       const enabled = this.policy.networkEnabled || this.policy.offlineProviderIds.has(adapter.id) || campaignAllowsAcquisition;
       return {
         id: adapter.id,
@@ -359,77 +442,100 @@ export class ProviderService {
   ): Promise<ProviderSnapshotSummaryDto> {
     const adapter = this.adapter(providerId);
     const now = this.clock();
-    let campaignAllowsSnapshot = false;
     const campaign = this.policy.csiMobileCampaignPolicy;
-    if (!this.policy.networkEnabled && !this.policy.offlineProviderIds.has(providerId)) {
-      if (providerId === CSI_MOBILE_PROVIDER_ID && actorSubject && campaign) {
-        try {
-          const { envelope, scope } = csiMobileDiscoveryScopeFromRef(request.scopeRef);
-          campaignAllowsSnapshot = envelope.kind === "group"
-            && scope.gruppo !== undefined
-            && scope.campionato !== undefined
-            && scope.girone !== undefined
-            && campaign.operations.includes("snapshot")
-            && csiMobileCampaignAllowsSnapshot(campaign, {
-              comitato: scope.comitato,
-              gruppo: scope.gruppo,
-              campionato: scope.campionato,
-              girone: scope.girone,
-            }, now);
-        } catch {
-          campaignAllowsSnapshot = false;
-        }
+    let campaignAllowsSnapshot = false;
+    if (providerId === CSI_MOBILE_PROVIDER_ID && actorSubject && campaign) {
+      try {
+        const { envelope, scope } = csiMobileDiscoveryScopeFromRef(request.scopeRef);
+        campaignAllowsSnapshot = envelope.kind === "group"
+          && scope.gruppo !== undefined
+          && scope.campionato !== undefined
+          && scope.girone !== undefined
+          && campaign.operations.includes("snapshot")
+          && csiMobileCampaignAllowsSnapshot(campaign, {
+            comitato: scope.comitato,
+            gruppo: scope.gruppo,
+            campionato: scope.campionato,
+            girone: scope.girone,
+          }, now);
+      } catch {
+        campaignAllowsSnapshot = false;
       }
+    }
+    if (!this.policy.networkEnabled && !this.policy.offlineProviderIds.has(providerId)) {
       if (!campaignAllowsSnapshot) throw new DomainError(503, "provider_access_hold");
     }
+
+    if (providerId === CSI_MOBILE_PROVIDER_ID && campaignAllowsSnapshot && campaign) {
+      const cached = await this.pool.query<{
+        id: string;
+        acquired_at: Date | string;
+        normalized_data: unknown;
+        expires_at: Date | string;
+      }>(
+        `SELECT id, acquired_at, normalized_data, expires_at
+         FROM provider_snapshots
+         WHERE binding_id IS NULL AND provider_id=$1 AND scope_ref=$2
+           AND valid_acquisition=true AND status='available' AND expires_at > $3
+           AND normalized_data #>> '{provenance,acquisitionCampaignId}'=$4
+           AND normalized_data #>> '{provenance,parserVersion}'=$5
+         ORDER BY acquired_at DESC
+         LIMIT 1`,
+        [providerId, request.scopeRef, now, campaign.campaignId, CSI_MOBILE_NORMALIZATION_VERSION],
+      );
+      const row = cached.rows[0];
+      if (row) {
+        const expiresAt = new Date(Math.min(
+          row.expires_at instanceof Date ? row.expires_at.getTime() : Date.parse(row.expires_at),
+          Date.parse(campaign.expiresAt),
+        ));
+        return snapshotSummary({
+          snapshotId: row.id,
+          validAcquisition: true,
+          officiality: aggregateOfficiality("unknown", row.normalized_data).summary,
+          status: "available",
+          acquiredAt: row.acquired_at,
+          expiresAt,
+          diagnostics: [
+            ...storedAcquisitionDiagnostics(row.normalized_data),
+            { code: "snapshot_cached", severity: "info" },
+          ],
+          normalizedData: row.normalized_data,
+        });
+      }
+    }
+
     const snapshot = await adapter.snapshot({ now, ...(actorSubject === undefined ? {} : { actorSubject }) }, { scopeRef: request.scopeRef });
-    const digest = stableDigest(snapshot.normalizedData);
-    const officiality = aggregateOfficiality(snapshot.officiality, snapshot.normalizedData);
+    const cacheCampaign = providerId === CSI_MOBILE_PROVIDER_ID && campaignAllowsSnapshot ? campaign : undefined;
+    const cacheable = cacheCampaign !== undefined && snapshot.validAcquisition && snapshot.status === "available";
+    const normalizedData = cacheable && cacheCampaign
+      ? csiCampaignProvenance(snapshot.normalizedData, cacheCampaign.campaignId, snapshot.diagnostics)
+      : snapshot.normalizedData;
+    const expiresAt = cacheable && cacheCampaign ? cacheCampaign.expiresAt : null;
+    const digest = stableDigest(normalizedData);
+    const officiality = aggregateOfficiality(snapshot.officiality, normalizedData);
     const id = randomUUID();
     await this.pool.query(
       `INSERT INTO provider_snapshots
         (id, binding_id, provider_id, scope_ref, acquired_at, valid_acquisition, officiality_by_match,
          capabilities_version, normalized_payload_digest, normalized_data, source_observed_at, expires_at, status)
-       VALUES ($1, NULL, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10, NULL, $11)`,
+       VALUES ($1, NULL, $2, $3, $4, $5, $6::jsonb, $7, $8, $9::jsonb, $10, $11, $12)`,
       [
         id, providerId, request.scopeRef, snapshot.acquiredAt, snapshot.validAcquisition,
-        JSON.stringify(officiality.byMatch), "1", digest, JSON.stringify(snapshot.normalizedData),
-        snapshot.acquiredAt, snapshot.status,
+        JSON.stringify(officiality.byMatch), "1", digest, JSON.stringify(normalizedData),
+        snapshot.acquiredAt, expiresAt, snapshot.status,
       ],
     );
-    let participants: ProviderSnapshotSummaryDto["participants"] = [];
-    let participantsAvailable = false;
-    let requiresCompetitionMetadata = true;
-    let suggestedCompetitionName: string | null = null;
-    if (snapshot.validAcquisition) {
-      try {
-        const payload = parseImportPayload(snapshot.normalizedData);
-        requiresCompetitionMetadata = payload.competition === undefined;
-        suggestedCompetitionName = payload.suggestedCompetitionName ?? payload.competition?.name ?? null;
-        participants = payload.participants
-          .map(({ ref, displayName, clubName }) => ({
-            ref,
-            displayName,
-            ...(clubName === undefined ? {} : { clubName }),
-          }))
-          .sort((a, b) => (a.displayName < b.displayName ? -1 : a.displayName > b.displayName ? 1 : a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
-        participantsAvailable = true;
-      } catch {
-        // A snapshot without a fully validated import shape must never suggest a team identity.
-      }
-    }
-    return {
+    return snapshotSummary({
       snapshotId: id,
       validAcquisition: snapshot.validAcquisition,
-      requiresCompetitionMetadata,
-      suggestedCompetitionName,
-      participantsAvailable,
-      participants,
       officiality: officiality.summary,
       status: snapshot.status,
-      expiresAt: null,
-      diagnostics: snapshot.diagnostics.map((diagnostic) => ({ ...diagnostic })),
-    };
+      acquiredAt: snapshot.acquiredAt,
+      expiresAt,
+      diagnostics: snapshot.diagnostics,
+      normalizedData,
+    });
   }
 
   async getBinding(competitionId: string, includeHistory: boolean): Promise<{ binding: ProviderBindingDto | null; history: ProviderBindingDto[] }> {
@@ -757,16 +863,20 @@ export class ProviderService {
          FROM provider_sync_runs WHERE binding_id=$1 AND request_id=$2`,
         [row.id, request.requestId],
       );
+      const campaignManualSync = !this.policy.networkEnabled
+        && !this.policy.offlineProviderIds.has(row.provider_id)
+        && csiMobileCampaignAllowsBindingSnapshot(
+          this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref, this.clock(),
+        );
       if (replay.rows[0]) {
         await client.query("COMMIT");
+        if (campaignManualSync && replay.rows[0].state === "pending") {
+          this.queueCampaignManualSync(actor.subject, replay.rows[0].id);
+        }
         return syncRunDto(replay.rows[0]);
       }
 
-      const allowNetwork = this.policy.networkEnabled
-        || this.policy.offlineProviderIds.has(row.provider_id)
-        || csiMobileCampaignAllowsBindingSnapshot(
-          this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref, this.clock(),
-        );
+      const allowNetwork = this.policy.networkEnabled || this.policy.offlineProviderIds.has(row.provider_id) || campaignManualSync;
       const runId = randomUUID();
       const state = allowNetwork ? "pending" : "blocked";
       await client.query("SAVEPOINT provider_sync_insert");
@@ -794,8 +904,12 @@ export class ProviderService {
            FROM provider_sync_runs WHERE binding_id=$1 AND state IN ('pending','running')`,
           [row.id],
         );
+        const activeRun = active.rows[0];
         await client.query("COMMIT");
-        return syncRunDto(active.rows[0]!);
+        if (campaignManualSync && activeRun?.state === "pending") {
+          this.queueCampaignManualSync(actor.subject, activeRun.id);
+        }
+        return syncRunDto(activeRun!);
       }
       await client.query("RELEASE SAVEPOINT provider_sync_insert");
       if (!allowNetwork) {
@@ -803,8 +917,12 @@ export class ProviderService {
           competitionId, bindingId: row.id, reasonCode: "provider_access_hold",
         });
       }
+      const insertedRun = inserted.rows[0];
       await client.query("COMMIT");
-      return syncRunDto(inserted.rows[0]!);
+      if (campaignManualSync && insertedRun?.state === "pending") {
+        this.queueCampaignManualSync(actor.subject, insertedRun.id);
+      }
+      return syncRunDto(insertedRun!);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
@@ -814,11 +932,25 @@ export class ProviderService {
   }
 
   /**
+   * An explicit Admin sync is the only execution trigger for a scoped CSI
+   * campaign. It runs after the request transaction commits and still passes
+   * through the normal per-request PostgreSQL guard; no timer is enabled.
+   */
+  private queueCampaignManualSync(actorSubject: string, runId: string): void {
+    setImmediate(() => {
+      void this.executeSyncRun(actorSubject, runId).catch(async () => {
+        await this.failRun(runId, "provider_sync_failed").catch(() => undefined);
+      });
+    });
+  }
+
+  /**
    * A4.5/A4.6 — executes one queued run: acquire through the adapter, store the
    * normalised snapshot bound to the binding, then apply it match by match.
    *
-   * Only the in-process scheduler and the tests call this; the admin `sync-now`
-   * endpoint still returns `202` and never performs network work inline.
+   * Normal deployments use the in-process scheduler. A scoped CSI campaign can
+   * also execute only after an explicit Admin `sync-now`; the HTTP route still
+   * returns `202` and never performs network work inline.
    */
   async executeSyncRun(actorSubject: string, runId: string): Promise<ProviderSyncRunDto> {
     const current = await this.getSyncRunRow(runId);

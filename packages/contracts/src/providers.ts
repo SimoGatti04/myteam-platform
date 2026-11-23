@@ -95,6 +95,7 @@ export const ProviderSnapshotSummarySchema = Type.Object(
     )),
     officiality: ProviderSnapshotOfficialitySchema,
     status: Type.Union([Type.Literal("available"), Type.Literal("stale"), Type.Literal("unavailable")]),
+    acquiredAt: Type.Optional(DateTimeSchema),
     expiresAt: NullableDateTime,
     diagnostics: Type.Array(ProviderDiagnosticSchema),
   },
