@@ -1,5 +1,9 @@
 # Backend status — 12 novembre 2026
 
+## Aggiornamento media — 23 novembre 2026
+
+La validazione upload foto è stata estesa: oltre a base64 canonico, MIME e magic bytes, il server decodifica integralmente PNG/JPEG/WebP con Sharp 0.35.5 prima di aprire la transazione di sostituzione. Il decoder rifiuta warning/errori, dimensioni oltre 4096 px per lato o 16 milioni di pixel; gli errori restano `415 media_photo_type_not_supported`. Test unitari 10/10 PASS, typecheck API PASS e integrazione PG16 `media-photos.test.ts` 1/1 PASS; il test dimostra che un upload troncato rifiutato non sostituisce i byte già attivi. Eseguito su Node 26.5.0 / PostgreSQL 16 locale `*_test`; nessun test preview o restore backup in questa tranche.
+
 ## Checkpoint corrente — 19 novembre 2026
 
 - **Media foto correnti — slice 19/11/2026:** implementate le rotte admin D2 `PUT/DELETE /api/v1/admin/players/{id}/photo` e `.../polls/{pollId}/candidates/{candidateId}/photo`, più letture pubbliche binarie con `ETag`. PostgreSQL conserva una sola riga corrente per risorsa (`0016-current-media-photos.sql`): replace atomico, nessuna cronologia o copia di revisione, audit senza byte precedenti. Validazione 3 MiB, base64 canonico, sniff JPEG/PNG/WebP e rifiuto SVG/XML/HTML/eseguibili. Integrazione sulla baseline CSI mobile `b99c2e5`, preservando `0015-csi-mobile-source-bindings.sql`: test mirati media/migrazioni **10/10 PASS**, contracts build/typecheck e API typecheck **PASS** (dipendenze integrations/stats compilate). PostgreSQL 16 opt-in del test media **1/1 PASS, 0 SKIP** su database locale dedicato `*_test`, schema temporaneo: catena migrazioni completa, replace/delete, unicità corrente, autorizzazione e visibilità pubblica verificati. Web/iOS restano invariati; il candidato isolato non è stato unito al ramo principale.

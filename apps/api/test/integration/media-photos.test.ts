@@ -127,6 +127,23 @@ test("admin photo upload, replacement and deletion persist exactly one current i
     assert.deepEqual(stored.rows[0]!.bytes, firstBytes);
     assert.equal(stored.rows[0]!.sha256.trim(), firstMetadata.sha256);
 
+    const truncatedBytes = firstBytes.subarray(0, 30);
+    const rejectedReplacement = await app.inject({
+      method: "PUT",
+      url: `/api/v1/admin/players/${playerId}/photo`,
+      headers,
+      payload: { contentType: "image/png", contentBase64: truncatedBytes.toString("base64") },
+    });
+    assert.equal(rejectedReplacement.statusCode, 415, rejectedReplacement.body);
+    const afterRejectedReplacement = await pool.query<{ sha256: string; bytes: Buffer }>(
+      `SELECT sha256, bytes
+       FROM current_media_photos
+       WHERE resource_type = 'player' AND resource_id = $1`,
+      [playerId],
+    );
+    assert.equal(afterRejectedReplacement.rows[0]!.sha256.trim(), firstMetadata.sha256);
+    assert.deepEqual(afterRejectedReplacement.rows[0]!.bytes, firstBytes);
+
     const publicPhoto = await app.inject({ method: "GET", url: firstMetadata.publicPath });
     assert.equal(publicPhoto.statusCode, 200, publicPhoto.body);
     assert.equal(publicPhoto.headers["content-type"], "image/png");

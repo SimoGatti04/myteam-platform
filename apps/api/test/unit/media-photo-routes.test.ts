@@ -21,8 +21,8 @@ class InMemoryMediaPhotoService implements MediaPhotoService {
   readonly candidatePhotos = new Map<string, CurrentMediaPhoto>();
   readonly actors: string[] = [];
 
-  private photo(upload: MediaPhotoUploadRequest): CurrentMediaPhoto {
-    const normalized = validateMediaPhotoUpload(upload);
+  private async photo(upload: MediaPhotoUploadRequest): Promise<CurrentMediaPhoto> {
+    const normalized = await validateMediaPhotoUpload(upload);
     return {
       contentType: normalized.contentType,
       bytes: normalized.bytes,
@@ -55,7 +55,7 @@ class InMemoryMediaPhotoService implements MediaPhotoService {
     actor: AdminActor,
   ): Promise<MediaPhotoMetadata> {
     this.actors.push(actor.subject);
-    const photo = this.photo(upload);
+    const photo = await this.photo(upload);
     this.playerPhotos.set(playerId, photo);
     return this.metadata("player", playerId, photo, `/api/v1/public/players/${playerId}/photo`);
   }
@@ -75,7 +75,7 @@ class InMemoryMediaPhotoService implements MediaPhotoService {
     actor: AdminActor,
   ): Promise<MediaPhotoMetadata> {
     this.actors.push(actor.subject);
-    const photo = this.photo(upload);
+    const photo = await this.photo(upload);
     this.candidatePhotos.set(candidateId, photo);
     return this.metadata(
       "poll_candidate",

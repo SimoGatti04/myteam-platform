@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Pool, QueryResultRow } from "pg";
+import sharp from "sharp";
 import {
   MAX_MEDIA_PHOTO_BYTES,
   type MediaPhotoContentType,
@@ -11,6 +12,8 @@ import { DomainError } from "./errors.js";
 import { appendAudit, inTransaction, type AuditChanges } from "./service.js";
 
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const MAX_MEDIA_PHOTO_PIXELS = 16_000_000;
+const MAX_MEDIA_PHOTO_SIDE = 4096;
 
 export interface CurrentMediaPhoto {
   contentType: MediaPhotoContentType;
@@ -121,7 +124,7 @@ export function sniffMediaPhotoContentType(bytes: Buffer): MediaPhotoContentType
  * executables and every other format fail closed because the detected bytes
  * must match one of the approved browser-safe raster signatures.
  */
-export function validateMediaPhotoUpload(input: MediaPhotoUploadRequest): NormalizedMediaPhoto {
+export async function validateMediaPhotoUpload(input: MediaPhotoUploadRequest): Promise<NormalizedMediaPhoto> {
   if (
     input.contentBase64.length === 0 ||
     input.contentBase64.length % 4 !== 0 ||
@@ -144,6 +147,33 @@ export function validateMediaPhotoUpload(input: MediaPhotoUploadRequest): Normal
   }
   if (detectedType !== input.contentType) {
     throw new DomainError(415, "media_photo_content_type_mismatch");
+  }
+
+  try {
+    const image = await sharp(bytes, {
+      failOn: "warning",
+      limitInputPixels: MAX_MEDIA_PHOTO_PIXELS,
+      sequentialRead: true,
+    }).metadata();
+    if (
+      image.format !== detectedType.slice("image/".length) ||
+      image.width === undefined ||
+      image.height === undefined ||
+      image.width > MAX_MEDIA_PHOTO_SIDE ||
+      image.height > MAX_MEDIA_PHOTO_SIDE ||
+      image.width * image.height > MAX_MEDIA_PHOTO_PIXELS
+    ) {
+      throw new Error("unsupported image dimensions or format");
+    }
+
+    // Force a complete decode before accepting bytes, not just a header sniff.
+    await sharp(bytes, {
+      failOn: "warning",
+      limitInputPixels: MAX_MEDIA_PHOTO_PIXELS,
+      sequentialRead: true,
+    }).raw().toBuffer();
+  } catch {
+    throw new DomainError(415, "media_photo_type_not_supported");
   }
 
   return {
@@ -222,7 +252,7 @@ export class PostgresMediaPhotoService implements MediaPhotoService {
     upload: MediaPhotoUploadRequest,
     actor: AdminActor,
   ): Promise<MediaPhotoMetadata> {
-    const photo = validateMediaPhotoUpload(upload);
+    const photo = await validateMediaPhotoUpload(upload);
     return inTransaction(this.pool, async (client) => {
       const player = await client.query("SELECT 1 FROM players WHERE id = $1 FOR KEY SHARE", [playerId]);
       if (player.rowCount === 0) throw new DomainError(404, "player_not_found");
@@ -315,7 +345,7 @@ export class PostgresMediaPhotoService implements MediaPhotoService {
     upload: MediaPhotoUploadRequest,
     actor: AdminActor,
   ): Promise<MediaPhotoMetadata> {
-    const photo = validateMediaPhotoUpload(upload);
+    const photo = await validateMediaPhotoUpload(upload);
     return inTransaction(this.pool, async (client) => {
       const candidate = await client.query(
         `SELECT 1
