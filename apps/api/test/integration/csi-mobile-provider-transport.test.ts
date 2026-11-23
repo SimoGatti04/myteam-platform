@@ -388,8 +388,8 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     pool,
     providerNetworkEnabled: false,
     csiMobileCampaignPolicy: snapshotCampaign,
-    csiMobileCooldownSeconds: 0,
-    providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 0, mobileFetch }),
+    csiMobileCooldownSeconds: 1,
+    providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 1, mobileFetch }),
     verifyAdminToken: verifier(),
   });
   const groupRef = encodeCsiMobileRef({
@@ -416,6 +416,7 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     assert.equal(result.requiresCompetitionMetadata, true);
     assert.deepEqual(result.participants.map(({ ref }) => ref), ["team-2", "team-1"], "snapshot summary is ordered by display name");
     assert.deepEqual(calls, ["incontro_list", "classifica"]);
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     participantMismatch = true;
     const inconsistent = await application.inject({
       method: "POST",
@@ -436,10 +437,17 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
     assert.equal(calls.length, 4, "the durable STOP prevents any later source request");
     const attempts = await pool.query<{ count: string }>(
-      "SELECT count(*)::text AS count FROM audit_events WHERE entity_type='csi_mobile_network' AND operation='mobile_network_attempt' AND changes->>'campaignId'=$1",
+      `SELECT count(*)::text AS count,
+              min(gap_ms)::int AS minimum_gap_ms
+       FROM (
+         SELECT extract(epoch FROM recorded_at - lag(recorded_at) OVER (ORDER BY recorded_at)) * 1000 AS gap_ms
+         FROM audit_events
+         WHERE entity_type='csi_mobile_network' AND operation='mobile_network_attempt' AND changes->>'campaignId'=$1
+       ) attempts`,
       [snapshotCampaign.campaignId],
     );
     assert.equal(attempts.rows[0]?.count, "4", "each source document consumes its own durable lease attempt");
+    assert.ok(Number(attempts.rows[0]?.minimum_gap_ms) >= 900, "every GET waits for the configured inter-request cooldown");
   } finally {
     await application.close();
     await pool.end();
