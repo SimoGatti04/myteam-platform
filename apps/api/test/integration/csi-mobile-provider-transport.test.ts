@@ -325,6 +325,107 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
   }
 });
 
+test("generic CSI snapshot acquires calendar and participants under separate guarded leases", { skip: !databaseUrl }, async () => {
+  const url = new URL(databaseUrl!);
+  assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname));
+  assert.ok(url.pathname.endsWith("_test"));
+
+  const adminPool = new Pool({ connectionString: databaseUrl });
+  const schema = `csi_provider_snapshot_data_${randomUUID().replaceAll("-", "")}`;
+  await adminPool.query(`CREATE SCHEMA "${schema}"`);
+  const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
+  await applyMigrations(pool);
+  const snapshotCampaign = {
+    ...campaign,
+    campaignId: `snapshot-data-${randomUUID()}`,
+    operations: ["snapshot"] as const,
+    maxAttempts: 2,
+  };
+  const calls: string[] = [];
+  const mobileFetch: MobileFetchLike = async (input) => {
+    const url = new URL(input);
+    const operation = url.searchParams.get("action") ?? "";
+    calls.push(operation);
+    const filtri = {
+      TACSICodiceComitato: url.searchParams.get("TACSICodiceComitato"),
+      CODGRUPPO: url.searchParams.get("CODGRUPPO"),
+      CODICE_CAMPIONATO: url.searchParams.get("CODICE_CAMPIONATO"),
+      GIRONE: url.searchParams.get("GIRONE"),
+    };
+    const body = operation === "incontro_list"
+      ? {
+          filtri,
+          giornate_list: {
+            "day-a": {
+              INCONTRO_AR: "round-1",
+              DATA_CALENDARIO: "04/10/2026",
+              incontri_list: [{
+                INCONTRO: "match-1",
+                SQUADRA1: "team-1", SQUADRA1_NOME: "Home",
+                SQUADRA2: "team-2", SQUADRA2_NOME: "Away",
+                DATA_CALENDARIO: "04/10/2026", DATA_EFFETTIVA: "04/10/2026",
+                ORA_EFFETTIVA: "20:30", CG_NOME: "Palestra",
+                Risultato_finale_squadra1: "2", Risultato_finale_squadra2: "1",
+                _RisultatoUfficialeInserito: 1,
+              }],
+            },
+          },
+        }
+      : {
+          filtri,
+          classifica_list: [
+            { CODICE: "team-1", NOME: "Home", SOCIETA: "Club Home" },
+            { CODICE: "team-2", NOME: "Away", SOCIETA: "Club Away" },
+          ],
+        };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const application = createApp({
+    logger: false,
+    pool,
+    providerNetworkEnabled: false,
+    csiMobileCampaignPolicy: snapshotCampaign,
+    csiMobileCooldownSeconds: 0,
+    providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 0, mobileFetch }),
+    verifyAdminToken: verifier(),
+  });
+  const groupRef = encodeCsiMobileRef({
+    kind: "group", code: scope.groupCode,
+    parent: { kind: "competition", code: scope.competitionCode,
+      parent: { kind: "sport", code: scope.sportCode,
+        parent: { kind: "committee", code: scope.committeeCode } } },
+  });
+
+  try {
+    const response = await application.inject({
+      method: "POST",
+      url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
+      headers: adminHeaders,
+      payload: { scopeRef: groupRef, requestId: randomUUID() },
+    });
+    assert.equal(response.statusCode, 201, response.payload);
+    const result = response.json<{
+      validAcquisition: boolean;
+      requiresCompetitionMetadata: boolean;
+      participants: { ref: string }[];
+    }>();
+    assert.equal(result.validAcquisition, true);
+    assert.equal(result.requiresCompetitionMetadata, true);
+    assert.deepEqual(result.participants.map(({ ref }) => ref), ["team-2", "team-1"], "snapshot summary is ordered by display name");
+    assert.deepEqual(calls, ["incontro_list", "classifica"]);
+    const attempts = await pool.query<{ count: string }>(
+      "SELECT count(*)::text AS count FROM audit_events WHERE entity_type='csi_mobile_network' AND operation='mobile_network_attempt' AND changes->>'campaignId'=$1",
+      [snapshotCampaign.campaignId],
+    );
+    assert.equal(attempts.rows[0]?.count, "2", "each source document consumes its own durable lease attempt");
+  } finally {
+    await application.close();
+    await pool.end();
+    await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+    await adminPool.end();
+  }
+});
+
 test("an unusable generic discovery response opens a durable campaign STOP before another fetch", { skip: !databaseUrl }, async () => {
   const url = new URL(databaseUrl!);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname));

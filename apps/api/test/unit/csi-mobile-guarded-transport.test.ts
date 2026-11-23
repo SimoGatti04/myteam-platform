@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Pool } from "pg";
+import { encodeCsiMobileRef } from "@myteam/integrations";
 import { createCsiMobileGuardedTransport } from "../../src/platform/providers/csi-mobile-guarded-transport.js";
 import type { CsiMobileCampaignPolicy } from "../../src/platform/csi-mobile-campaign.js";
 import { DomainError } from "../../src/platform/errors.js";
@@ -64,12 +65,18 @@ test("guarded CSI discovery requires the server-verified actor before lease or f
 test("expired campaign and not-yet-mappable snapshots stay HOLD without lease or fetch", async () => {
   const expired = { ...policy, expiresAt: "2020-01-01T00:00:00.000Z" };
   const { transport, state } = deniedTransport({ campaign: expired });
+  const groupRef = encodeCsiMobileRef({
+    kind: "group", code: policy.scope.groupCode,
+    parent: { kind: "competition", code: policy.scope.competitionCode,
+      parent: { kind: "sport", code: policy.scope.sportCode,
+        parent: { kind: "committee", code: policy.scope.committeeCode } } },
+  });
   await assert.rejects(
     () => transport.discover({ envelope: matchingCommittee, context: verifiedContext }),
     isHold,
   );
   await assert.rejects(
-    () => transport.snapshot({ scopeRef: "opaque-scope", context: verifiedContext }),
+    () => transport.snapshot({ scopeRef: groupRef, context: verifiedContext }),
     isHold,
   );
   assert.deepEqual(state, { connects: 0, fetches: 0 });
