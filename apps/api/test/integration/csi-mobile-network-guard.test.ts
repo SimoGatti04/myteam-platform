@@ -182,6 +182,39 @@ test("concurrent clicks serialize to a single in-flight acquisition", { skip: !d
   }
 });
 
+test("the serial guard is global across distinct bindings", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const calls = { calls: 0 };
+  const client = stubClient(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return new Response(JSON.stringify(calendarBody()), { status: 200 });
+  }, calls);
+  const application = app(data, { networkEnabled: true, cooldownSeconds: 0, client });
+  const otherCompetitionId = randomUUID();
+  const other = { ...data, competitionId: otherCompetitionId };
+  try {
+    await data.pool.query(
+      "INSERT INTO competitions(id,name,category,is_official) VALUES($1,'Other CSI league','league',true)",
+      [otherCompetitionId],
+    );
+    await bindMobile(application, data);
+    await bindMobile(application, other);
+    const request = (competitionId: string) => application.inject({
+      method: "POST", url: previewPath, headers,
+      payload: { seasonId: data.seasonId, competitionId, appVersion: "0.0.0-test" },
+    });
+    const [first, second] = await Promise.all([request(data.competitionId), request(otherCompetitionId)]);
+    const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 429], `${first.payload} | ${second.payload}`);
+    const rejected = first.statusCode === 429 ? first : second;
+    assert.equal(rejected.json<{ error: string }>().error, "csi_mobile_acquisition_in_progress");
+    assert.equal(calls.calls, 1, "a different binding cannot bypass the installation-wide lease");
+  } finally {
+    await application.close();
+    await data.cleanup();
+  }
+});
+
 test("a prudent per-binding cooldown blocks rapid repeats", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const calls = { calls: 0 };
