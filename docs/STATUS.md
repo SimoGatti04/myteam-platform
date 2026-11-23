@@ -2,7 +2,7 @@
 
 ## Checkpoint corrente — 23 novembre 2026
 
-- CSI mobile: corretto il guard persistente affinché il cooldown minimo separi globalmente ogni tentativo mobile, non soltanto ripetizioni dello stesso binding. Il test PG16 usa due binding distinti e verifica che la seconda acquisizione venga rifiutata senza chiamare il client; guard integration **6/6 PASS**, API typecheck e `git diff --check` PASS. Test con client fake e schema isolato, nessuna richiesta CSI esterna. Questo chiude il gap del cooldown cross-binding, non la verifica M5.4/G6 complessiva.
+- CSI mobile: corretto il guard persistente affinché il cooldown minimo separi globalmente ogni tentativo mobile, non soltanto ripetizioni dello stesso binding. La suite PG16 del guard (**7/7 PASS**) verifica binding distinti e che errori nel journal sia dell’esito positivo sia dello STOP rendano lo stato incerto fail-closed dopo il riavvio; API typecheck e `git diff --check` PASS. Test con client fake e schema isolato, nessuna richiesta CSI esterna. Questi controlli non chiudono la verifica M5.4/G6 complessiva.
 
 ## Checkpoint storico — 19 novembre 2026
 

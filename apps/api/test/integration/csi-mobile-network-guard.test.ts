@@ -276,6 +276,52 @@ test("a source failure opens a durable circuit that survives a restart", { skip:
   }
 });
 
+test("a failed successful-outcome journal write blocks later acquisitions", { skip: !databaseUrl }, async () => {
+  const data = await fixture();
+  const firstCalls = { calls: 0 };
+  const first = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), firstCalls),
+  });
+  const laterCalls = { calls: 0 };
+  const later = app(data, {
+    networkEnabled: true,
+    cooldownSeconds: 0,
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), laterCalls),
+  });
+  try {
+    await bindMobile(first, data);
+    await data.pool.query(`
+      CREATE FUNCTION reject_successful_csi_outcome() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.operation = 'mobile_network_attempt_outcome' AND NEW.changes->>'outcome' = 'succeeded' THEN
+          RAISE EXCEPTION 'simulated successful outcome journal failure';
+        END IF;
+        RETURN NEW;
+      END;
+      $$;
+      CREATE TRIGGER reject_successful_csi_outcome BEFORE INSERT ON audit_events
+      FOR EACH ROW EXECUTE FUNCTION reject_successful_csi_outcome();
+    `);
+
+    const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test" };
+    const successfulResponse = await first.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(successfulResponse.statusCode, 200, successfulResponse.payload);
+    assert.equal(firstCalls.calls, 1);
+    await first.close();
+
+    const blocked = await later.inject({ method: "POST", url: previewPath, headers, payload });
+    assert.equal(blocked.statusCode, 409, blocked.payload);
+    assert.equal(blocked.json<{ error: string }>().error, "csi_mobile_guard_state_uncertain");
+    assert.equal(laterCalls.calls, 0, "an acquisition with an unjournaled outcome cannot be followed by network access");
+  } finally {
+    await first.close();
+    await later.close();
+    await data.cleanup();
+  }
+});
+
 test("a failed stop-journal write leaves the acquisition unresolved and blocks later network calls", { skip: !databaseUrl }, async () => {
   const data = await fixture();
   const failed = { calls: 0 };
