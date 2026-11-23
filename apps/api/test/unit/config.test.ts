@@ -93,18 +93,19 @@ test("CSI network transports stay off by default and the admin plane is separate
     CSI_INGESTION_ENABLED: "true",
     CSI_HTML_NETWORK_ENABLED: "true",
     CSI_MOBILE_NETWORK_ENABLED: "true",
-    CSI_MOBILE_COOLDOWN_SECONDS: "0",
+    CSI_MOBILE_COOLDOWN_SECONDS: "30",
   });
   assert.equal(enabled.csiIngestionEnabled, true);
   assert.equal(enabled.csiHtmlNetworkEnabled, true);
   assert.equal(enabled.csiMobileNetworkEnabled, true);
-  assert.equal(enabled.csiMobileCooldownSeconds, 0);
+  assert.equal(enabled.csiMobileCooldownSeconds, 30);
 });
 
 test("the mobile cooldown policy is configurable but fails closed when malformed", () => {
   assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
+  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "30" }).csiMobileCooldownSeconds, 30);
   assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "120" }).csiMobileCooldownSeconds, 120);
-  for (const bad of ["-1", "1.5", "abc", "90000"]) {
+  for (const bad of ["0", "29", "-1", "1.5", "abc", "90000"]) {
     assert.throws(() => loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: bad }), /CSI_MOBILE_COOLDOWN_SECONDS/);
   }
 });
