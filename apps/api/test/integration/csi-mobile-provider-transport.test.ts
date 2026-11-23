@@ -260,10 +260,14 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
   await applyMigrations(pool);
 
   const snapshotContexts: string[] = [];
+  const discoveryContexts: string[] = [];
   const registry = createProviderRegistry([{
     id: "csi-mobile",
     capabilities: () => ({ discoveryKinds: ["committee", "sport", "competition", "group"], categories: [], attributes: [] }),
-    discover: async () => ({ providerId: "csi-mobile", items: [], stale: false, diagnostics: [] }),
+    discover: async (context) => {
+      discoveryContexts.push(context.actorSubject ?? "");
+      return { providerId: "csi-mobile", items: [], stale: false, diagnostics: [] };
+    },
     snapshot: async (context) => {
       snapshotContexts.push(context.actorSubject ?? "");
       throw new DomainError(503, "provider_access_hold");
@@ -298,12 +302,23 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     ...(authorization === null ? {} : { headers: { authorization } }),
     payload: { scopeRef, requestId: randomUUID() },
   });
+  const postDiscovery = (authorization: string | null = adminHeaders.authorization) => application.inject({
+    method: "POST",
+    url: "/api/v1/admin/integrations/providers/csi-mobile/discover",
+    ...(authorization === null ? {} : { headers: { authorization } }),
+    payload: { parentRef: encodeCsiMobileRef({ kind: "committee", code: scope.committeeCode }), requestId: randomUUID() },
+  });
 
   try {
     const listing = await application.inject({ method: "GET", url: "/api/v1/admin/integrations/providers", headers: adminHeaders });
     assert.equal(listing.statusCode, 200, listing.payload);
     assert.equal(listing.json<{ providers: { id: string; enabled: boolean }[] }>().providers.find(({ id }) => id === "csi-mobile")?.enabled, false,
-      "a snapshot-only campaign must remain advertised as held while the snapshot transport is not implemented");
+      "a snapshot-only campaign does not advertise discovery as enabled");
+
+    const operationDenied = await postDiscovery();
+    assert.equal(operationDenied.statusCode, 503, operationDenied.payload);
+    assert.equal(operationDenied.json<{ error: string }>().error, "provider_access_hold");
+    assert.deepEqual(discoveryContexts, [], "a snapshot-only campaign cannot authorize discovery or reach the adapter");
 
     const allowed = await postSnapshot(groupRef(scope.groupCode));
     assert.equal(allowed.statusCode, 503, allowed.payload);
