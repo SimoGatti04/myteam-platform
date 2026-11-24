@@ -13,6 +13,7 @@ import {
 } from "@myteam/integrations";
 import type { Pool } from "pg";
 import type { MobileFetchLike } from "@myteam/integrations";
+import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
 import type { CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
 import { createCsiMobileGuardedTransport } from "./csi-mobile-guarded-transport.js";
 import type { ProviderRegistryPort } from "./provider-service.js";
@@ -29,7 +30,7 @@ export function createBootProviderRegistry(options: BootProviderRegistryOptions 
     ? createCsiMobileGuardedTransport({
         pool: options.pool,
         campaign: options.campaign,
-        cooldownSeconds: options.cooldownSeconds ?? 45,
+        cooldownSeconds: options.cooldownSeconds ?? DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS,
         ...(options.mobileFetch === undefined ? {} : { fetchImpl: options.mobileFetch }),
       })
     : createCsiMobileHoldTransport();

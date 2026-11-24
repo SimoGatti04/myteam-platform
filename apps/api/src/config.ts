@@ -50,17 +50,17 @@ export interface OidcAdminConfig {
 
 /**
  * Default global gap between two `mobile-api` attempts, across every binding
- * (owner decision 19/11). The fixed call budget was revoked, the protections
+ * (owner decision 24/11). The fixed call budget was revoked, the protections
  * were not: consecutive GETs are never closer than the minimum interval.
  */
-export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 45;
-/** Owner decision 19/11: at least 30 s between any two consecutive mobile GETs. */
-export const MIN_CSI_MOBILE_COOLDOWN_SECONDS = 30;
+export const DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS = 1;
+/** Owner decision 24/11: at least 1 s between any two consecutive mobile GETs. */
+export const MIN_CSI_MOBILE_COOLDOWN_SECONDS = 1;
 const MAX_CSI_MOBILE_COOLDOWN_SECONDS = 86_400;
 
 /**
  * Cooldown policy is configurable instead of a hidden fixed rate: an operator
- * may raise it to be more conservative, never below the 30 s global minimum.
+ * may raise it to be more conservative, never below the 1 s global minimum.
  * Tests can inject a shorter gap through AppOptions, not through the
  * environment. Absent or empty means the default; anything malformed fails at
  * boot.
