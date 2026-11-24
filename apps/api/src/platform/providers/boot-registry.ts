@@ -13,7 +13,7 @@ import {
 } from "@myteam/integrations";
 import type { Pool } from "pg";
 import type { MobileFetchLike } from "@myteam/integrations";
-import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../config.js";
+import { DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS } from "../../config.js";
 import type { CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
 import { createCsiMobileGuardedTransport } from "./csi-mobile-guarded-transport.js";
 import type { ProviderRegistryPort } from "./provider-service.js";
