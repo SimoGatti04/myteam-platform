@@ -27,4 +27,4 @@ Compose avvia PostgreSQL soltanto per sviluppo/test locale e lo pubblica su `127
 - L'immagine in cache e il Compose locale non verificano backup, HA, credenziali, policy di rete o upgrade in produzione/K3s.
 - Il database non viene migrato automaticamente all'avvio dell'API; l'operazione è esplicita (`pnpm db:migrate`).
 - La scelta va riaperta se emergono un vincolo operativo reale del cluster o requisiti di scalabilità/isolamento incompatibili con il monolite.
-- `platform:admin` resta un nome scope proposto e configurabile: deve corrispondere alla permission effettivamente predisposta in Logto.
+- `platform:admin` resta un nome scope proposto e configurabile: deve corrispondere alla permission effettivamente predisposta dal provider OIDC configurato.

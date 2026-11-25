@@ -40,7 +40,7 @@ La decisione owner del 14/11/2026, superata per le nuove acquisizioni Web/HTML d
 
 La prova Provider del 9 novembre 2026 ha ottenuto HTTP 200 con `impit` sull'**indice 2026/27** e HTTP 200 sia con `fetch` sia con `impit` su **un altro girone reale**, non identificato come MAPI. Un precedente URL del girone MAPI aveva dato 403; **non è documentata una prova successiva `impit`→200 sullo stesso URL completo MAPI**. Non dedurre che `impit` sia inutile per ogni URL né che risolva MAPI senza quella comparazione. **Rettifica dello snapshot storico:** `impit` risulta oggi dichiarata fra le dipendenze di `packages/integrations/package.json` e importata dal trasporto CSI; questo **non prova** il funzionamento di tutti gli URL né la riuscita del girone specifico in produzione.
 
-**NON IMPLEMENTATO/VALIDATO:** scheduler di sincronizzazione event-driven, pipeline live completa sul gruppo MAPI, collaudo E2E admin/PG16/Logto per la nuova integrazione. Il codice non va descritto come runtime produzione.
+**NON IMPLEMENTATO/VALIDATO:** scheduler di sincronizzazione event-driven, pipeline live completa sul gruppo MAPI, collaudo E2E admin/PG16/provider OIDC per la nuova integrazione. Il codice non va descritto come runtime produzione.
 
 ## Audit di discovery CSI (comitati, gironi, calendari)
 

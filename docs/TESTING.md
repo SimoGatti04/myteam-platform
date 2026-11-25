@@ -37,7 +37,7 @@ si valida una copia obsoleta. La build non modifica i sorgenti versionati.
    restino lo schema iniziale approvato.
 
 I test di autenticazione JWT utilizzano chiavi/JWKS locali; non modificare
-Logto reale per completarli. `/health` controlla il processo;
+un provider OIDC reale per completarli. `/health` controlla il processo;
 `/ready` verifica realmente PostgreSQL con timeout fail-closed.
 
 ## Confine verso Web e infrastruttura
