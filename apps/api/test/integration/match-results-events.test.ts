@@ -173,6 +173,17 @@ test(
       assert.equal(result.opponentScore, 1);
       assert.ok(!Number.isNaN(Date.parse(result.recordedAt)));
 
+      const initialPlaceholdersResponse = await call("GET", `/api/v1/admin/matches/${match.id}/events`);
+      assert.equal(initialPlaceholdersResponse.statusCode, 200, initialPlaceholdersResponse.payload);
+      const initialPlaceholders = initialPlaceholdersResponse.json<Array<{
+        id: string; kind: string; side: string; period: number | null; minute: number | null;
+        player: { id: string; displayName: string } | null;
+      }>>();
+      assert.equal(initialPlaceholders.length, 2);
+      assert.ok(initialPlaceholders.every((event) =>
+        event.kind === "goal" && event.side === "team" && event.period === null &&
+        event.minute === null && event.player === null));
+
       const resultRow = (await scopedPool.query(
         `SELECT match_id, team_score, opponent_score, source_kind, recorded_by
          FROM match_results WHERE match_id = $1`,
@@ -310,7 +321,7 @@ test(
 
       const eventsResponse = await call("GET", `/api/v1/admin/matches/${match.id}/events`);
       assert.equal(eventsResponse.statusCode, 200, eventsResponse.payload);
-      const adminEvents = eventsResponse.json<Array<{ id: string; period: number; minute: number; kind: string }>>();
+      const adminEvents = eventsResponse.json<Array<{ id: string; period: number | null; minute: number | null; kind: string }>>();
       assert.deepEqual(
         adminEvents.map(({ period, minute, kind }) => [period, minute, kind]),
         [
@@ -318,20 +329,25 @@ test(
           [1, 20, "goal"],
           [2, 1, "goal"],
           [2, 10, "yellow_card"],
+          [null, null, "goal"],
+          [null, null, "goal"],
         ],
-        "events must sort by period first, then minute",
+        "events must sort by period first, then minute; unattributed goals have no time",
       );
       const eventCount = (await scopedPool.query(
         "SELECT count(*)::int AS count FROM match_events WHERE match_id = $1",
         [match.id],
       )).rows[0].count;
-      assert.equal(eventCount, 4);
+      assert.equal(eventCount, 6);
       const eventAuditCount = (await scopedPool.query(
         "SELECT count(*)::int AS count FROM audit_events WHERE entity_type = 'match_event'",
       )).rows[0].count;
       assert.equal(eventAuditCount, 4);
 
       // ---- publication gate and public projection ----
+      // New matches are public by default (0043); this fixture explicitly
+      // removes publication to keep testing the fail-closed gate.
+      await scopedPool.query("UPDATE matches SET published_at = NULL WHERE id = $1", [match.id]);
       const unpublishedScoreboard = await call(
         "GET",
         `/api/v1/public/matches/${match.id}/scoreboard`,
@@ -362,8 +378,8 @@ test(
         events: Array<{
           kind: string;
           side: string;
-          period: number;
-          minute: number;
+          period: number | null;
+          minute: number | null;
           player: { displayName: string } | null;
           assist: { displayName: string } | null;
         }>;
@@ -380,13 +396,17 @@ test(
           [1, 20, "goal", "team"],
           [2, 1, "goal", "team"],
           [2, 10, "yellow_card", "opponent"],
+          [null, null, "goal", "team"],
+          [null, null, "goal", "team"],
         ],
       );
-      assert.equal(scoreboard.events.length, 4);
+      assert.equal(scoreboard.events.length, 6);
       assert.equal(scoreboard.events[0]!.player, null);
       assert.equal(scoreboard.events[1]!.player?.displayName, "Mario Rossi");
       assert.equal(scoreboard.events[1]!.assist?.displayName, "Luca Bianchi");
       assert.equal(scoreboard.events[3]!.player, null);
+      assert.equal(scoreboard.events[4]!.player, null);
+      assert.equal(scoreboard.events[5]!.player, null);
       const playerStatistics = await call(
         "GET",
         `/api/v1/public/player-statistics?matchId=${match.id}`,
@@ -476,6 +496,7 @@ test(
         opponentScore: 0,
       });
       assert.equal(unpublishedResult.statusCode, 200, unpublishedResult.payload);
+      await scopedPool.query("UPDATE matches SET published_at = NULL WHERE id = $1", [unpublishedMatch.id]);
       const stillPrivate = await call(
         "GET",
         `/api/v1/public/matches/${unpublishedMatch.id}/scoreboard`,
@@ -497,6 +518,30 @@ test(
         null,
       );
       assert.equal(noResultScoreboard.statusCode, 404, noResultScoreboard.payload);
+
+      const attributionMatch = await createMatch("2026-12-06T15:00:00.000Z");
+      const attributionResult = await call("PUT", `/api/v1/admin/matches/${attributionMatch.id}/result`, {
+        teamScore: 1,
+        opponentScore: 0,
+      });
+      assert.equal(attributionResult.statusCode, 200, attributionResult.payload);
+      const attributionEventsResponse = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
+      const attributionEvents = attributionEventsResponse.json<Array<{ id: string; player: unknown }>>();
+      assert.equal(attributionEvents.length, 1);
+      await scopedPool.query(
+        `INSERT INTO season_roster_memberships (id, player_id, season_id, active_from)
+         VALUES ($1, $2, $3, '2026-08-01')`,
+        [randomUUID(), scorer.id, season.id],
+      );
+      const assigned = await call(
+        "PATCH",
+        `/api/v1/admin/matches/${attributionMatch.id}/events/${attributionEvents[0]!.id}/attribution`,
+        { playerId: scorer.id, reason: "marcatore recuperato" },
+      );
+      assert.equal(assigned.statusCode, 200, assigned.payload);
+      assert.equal(assigned.json<{ player: { displayName: string } | null }>().player?.displayName, "Mario Rossi");
+      const assignedEvents = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
+      assert.equal(assignedEvents.json<Array<{ player: { displayName: string } | null }>>()[0]?.player?.displayName, "Mario Rossi");
 
       const missingMatchId = randomUUID();
       const missingMatchResult = await call("PUT", `/api/v1/admin/matches/${missingMatchId}/result`, {

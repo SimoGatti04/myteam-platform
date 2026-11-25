@@ -1,6 +1,6 @@
 # Backend Core — roadmap corrente del solo codice residuo (portabile)
 
-**Ricognizione 25/11/2026:** La catena di migrazioni `0001–0047` e il relativo codice sono integrati. Il piano superato è [archiviato](archive/2026-11-21-current-state-reconciliation/ROADMAP-before-0037-reconciliation.md). Per i contratti usare [API](API.md), per le prove [STATUS](STATUS.md), per le procedure [TESTING](TESTING.md).
+**Ricognizione 25/11/2026:** La catena di migrazioni `0001–0049` e il relativo codice sono integrati. Il piano superato è [archiviato](archive/2026-11-21-current-state-reconciliation/ROADMAP-before-0037-reconciliation.md). Per i contratti usare [API](API.md), per le prove [STATUS](STATUS.md), per le procedure [TESTING](TESTING.md).
 
 | Capacità | Implementato / non ripetere | Lavoro residuo esatto |
 |---|---|---|

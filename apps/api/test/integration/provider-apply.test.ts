@@ -290,9 +290,13 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     );
     assert.deepEqual(untouched.rows[0], { team_score: 4, opponent_score: 1 });
     const stillActive = await pool.query<{ count: string }>(
-      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
+      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind <> 'score_placeholder'", [matchId],
     );
     assert.equal(stillActive.rows[0]!.count, "4");
+    const stillPlaceholder = await pool.query<{ count: string }>(
+      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind = 'score_placeholder'", [matchId],
+    );
+    assert.equal(stillPlaceholder.rows[0]!.count, "1");
   } finally {
     if (app) await app.close();
     if (pool) { await pool.end(); }
@@ -409,9 +413,13 @@ test("A4.5 apply: candidate event components never remove or promote LIVE events
     assert.equal(outcome.conflicts, 0);
 
     const active = await pool.query<{ count: string }>(
-      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
+      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind <> 'score_placeholder'", [matchId],
     );
     assert.equal(active.rows[0]!.count, "3");
+    const placeholders = await pool.query<{ count: string }>(
+      "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind = 'score_placeholder'", [matchId],
+    );
+    assert.equal(placeholders.rows[0]!.count, "1", "the team score keeps its unattributed remainder");
     const card = await pool.query<{ retired_at: Date | null }>("SELECT retired_at FROM match_events WHERE id=$1", [liveCard]);
     assert.equal(card.rows[0]!.retired_at, null);
     const conflicts = await pool.query("SELECT 1 FROM provider_conflicts");

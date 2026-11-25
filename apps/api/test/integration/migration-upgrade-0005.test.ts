@@ -59,9 +59,12 @@ async function snapshot(pool: Pool): Promise<Record<string, unknown>> {
   const result: Record<string, unknown> = {};
   for (const table of retainedTables) {
     const rowData = snapshotProjection(table);
+    // 0049 backfills derived score placeholders for existing results; they are
+    // new intent, not a mutation of the pre-upgrade data being preserved.
+    const filter = table === "match_events" ? "WHERE t.source_kind <> 'score_placeholder'" : "";
     const rows = await pool.query<{ rows: unknown }>(`
       SELECT COALESCE(jsonb_agg(row_data ORDER BY row_data::text), '[]'::jsonb) AS rows
-      FROM (SELECT ${rowData} AS row_data FROM ${table} AS t) AS captured
+      FROM (SELECT ${rowData} AS row_data FROM ${table} AS t ${filter}) AS captured
     `);
     result[table] = rows.rows[0]?.rows;
   }

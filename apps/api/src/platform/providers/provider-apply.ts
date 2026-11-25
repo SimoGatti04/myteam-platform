@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
 import { isUsableCsiCrestUrl } from "@myteam/integrations";
 import type { ProviderEventSide } from "./provider-matchday.js";
+import { syncScorePlaceholderGoals } from "../score-placeholder-goals.js";
 
 export type ProviderSupport = "complete" | "incomplete" | "unsupported";
 
@@ -712,6 +713,9 @@ async function applyOfficialProviderScore(
     },
     snapshotId: input.snapshotId,
   });
+  if (target.teamScore !== null) {
+    await syncScorePlaceholderGoals(client, context.matchId, input.actorSubject);
+  }
   context.applied = true;
 }
 
@@ -1041,5 +1045,6 @@ export async function applyConflictResolution(
     });
     applied += 1;
   }
+  await syncScorePlaceholderGoals(client, input.matchId, input.actorSubject);
   return { applied };
 }

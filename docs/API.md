@@ -1,6 +1,6 @@
 # Core API — contratti HTTP implementati e limiti
 
-**Stato al 25/11/2026.** Il Core include la catena PostgreSQL `0001–0047`. I contratti runtime sono definiti dai route registrar Fastify e dagli schemi TypeBox. I flussi di trasferimento LIVE e acquisizione snapshot CSI richiedono ancora integrazione e collaudo.
+**Stato al 25/11/2026.** Il Core include la catena PostgreSQL `0001–0049`. I contratti runtime sono definiti dai route registrar Fastify e dagli schemi TypeBox. I flussi di trasferimento LIVE e acquisizione snapshot CSI richiedono ancora integrazione e collaudo.
 
 ## W10 — partecipanti e gare di competizione (verificato con gate mirato)
 
@@ -42,7 +42,7 @@ Tutte le rotte admin, **incluse le letture**, richiedono `Authorization: Bearer 
 | `GET /api/v1/admin/competitions/{id}/participants` | Partecipanti della competizione e ID della squadra interna |
 | `GET /api/v1/admin/matches` | Array di `MatchDto`, incluse bozze/non pubblicate e tutti gli stati; filtro opzionale `seasonId` (UUID) |
 | `GET /api/v1/admin/matches/{id}/result` | `MatchResultDto`; `404 match_result_not_found` se assente |
-| `GET /api/v1/admin/matches/{id}/events` | Array di `MatchEventDto`, ordinato per periodo, minuto, creazione e id |
+| `GET /api/v1/admin/matches/{id}/events` | Array di `MatchEventDto`, ordinato per periodo, minuto, creazione e id. Include i gol `score_placeholder` senza giocatore/periodo/minuto quando il risultato supera i gol dettagliati. |
 
 Le query sconosciute o gli UUID non validi sono rifiutati con `400 request_validation_failed`. Le liste non hanno ancora paginazione: è una limitazione dell'implementazione preliminare, non una decisione di prodotto sul contratto definitivo.
 
@@ -69,6 +69,7 @@ Le tabelle seguenti documentano **solo rotte che risultano registrate nel codice
 | `POST /api/v1/admin/matches/{matchId}/lineup/initialize` | Inizializza una volta la distinta dalla rosa stagionale |
 | `GET /api/v1/admin/matches/{matchId}/lineup` | Legge la revisione corrente con soggetti, presenza, titolare e numeri; include `availablePlayers` dalla rosa attiva, anche se non ancora presenti nella distinta |
 | `PATCH /api/v1/admin/matches/{matchId}/lineup` | Registra una revisione con modifiche di distinta, `addPlayers` dalla rosa attiva o nuovi extra gara. Un `playerId` non attivo nella rosa risponde `409 lineup_player_not_in_roster`. |
+| `PATCH /api/v1/admin/matches/{matchId}/events/{eventId}/attribution` | Assegna un giocatore a un gol di squadra rimasto senza marcatore (`playerId`). Accetta anche giocatori della rosa attiva quando la distinta è vuota; `409 goal_scorer_not_available` se il giocatore non è disponibile. |
 | `POST /api/v1/admin/opponents` | Crea un'avversaria |
 | `PATCH /api/v1/admin/opponents/{id}` | Corregge il nome mantenendo l'identità e registrando l'audit solo se l'anagrafica non è referenziata; `409 opponent_in_use` se usata da partite o classifiche, `404 opponent_not_found` se assente. |
 | `DELETE /api/v1/admin/opponents/{id}` | Elimina un'anagrafica non usata; `409 opponent_in_use` se riferita da una partita o altra risorsa, `404 opponent_not_found` se assente. Nessuna cancellazione a cascata. |

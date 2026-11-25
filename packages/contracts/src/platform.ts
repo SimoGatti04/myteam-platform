@@ -639,6 +639,14 @@ export const MatchEventSchema = Type.Object(
 
 export const AdminMatchEventsSchema = Type.Array(MatchEventSchema);
 
+export const MatchEventAttributionRequestSchema = Type.Object(
+  {
+    playerId: UuidSchema,
+    reason: Type.Optional(Type.String({ maxLength: 500 })),
+  },
+  { additionalProperties: false },
+);
+
 const PublicLiveSportClockSchema = Type.Object({
   sessionId: UuidSchema,
   commandId: UuidSchema,
@@ -773,6 +781,7 @@ export type MatchResultSourceKind = Static<typeof MatchResultSourceKindSchema>;
 export type MatchResultDto = Static<typeof MatchResultSchema>;
 export type MatchEventCreateRequest = Static<typeof MatchEventCreateRequestSchema>;
 export type MatchEventDto = Static<typeof MatchEventSchema>;
+export type MatchEventAttributionRequest = Static<typeof MatchEventAttributionRequestSchema>;
 export type AdminMatchEventsDto = Static<typeof AdminMatchEventsSchema>;
 export type PublicMatchScoreboardDto = Static<typeof PublicMatchScoreboardSchema>;
 export type VisibilityOverrideDto = Static<typeof VisibilityOverrideSchema>;

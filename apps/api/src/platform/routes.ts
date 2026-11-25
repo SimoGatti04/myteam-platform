@@ -20,6 +20,7 @@ import {
   AdminCompetitionParticipantsSchema,
   MatchCreateRequestSchema,
   MatchEventCreateRequestSchema,
+  MatchEventAttributionRequestSchema,
   MatchEventSchema,
   MatchParticipationSchema,
   MatchParticipationFactUpsertRequestSchema,
@@ -76,6 +77,7 @@ import type {
   CompetitionCreateRequest,
   MatchCreateRequest,
   MatchEventCreateRequest,
+  MatchEventAttributionRequest,
   MatchParticipationFactClearRequest,
   MatchParticipationFactUpsertRequest,
   MatchResultUpsertRequest,
@@ -671,6 +673,32 @@ export function registerPlatformRoutes(
           return reply.code(outcome.created ? 201 : 200).send(outcome.event);
         },
       );
+      admin.patch<{ Params: { id: string; eventId: string }; Body: MatchEventAttributionRequest }>(
+        "/matches/:id/events/:eventId/attribution",
+        {
+          schema: {
+            params: {
+              type: "object",
+              required: ["id", "eventId"],
+              properties: {
+                id: { type: "string", format: "uuid" },
+                eventId: { type: "string", format: "uuid" },
+              },
+              additionalProperties: false,
+            },
+            body: MatchEventAttributionRequestSchema,
+            response: { 200: MatchEventSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.assignMatchEventPlayer(
+            request.params.id,
+            request.params.eventId,
+            request.body,
+            requireActor(request),
+          ),
+      );
+
       admin.get<{ Params: { id: string } }>(
         "/matches/:id/participation",
         {
