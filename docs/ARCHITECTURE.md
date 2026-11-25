@@ -1,6 +1,6 @@
 # Core API — architecture and module boundaries
 
-**Documentation reconciled: 2026-11-21.** This is a portable, code-facing description of the backend repository. Implementation and deployment may be incomplete; inspect source and tests for effective state. Historical snapshots are under `archive/`.
+**Documentation reconciled: 2026-11-25.** This is a portable, code-facing description of the backend repository. Implementation and deployment may be incomplete; inspect source and tests for effective state. Historical snapshots are under `archive/`.
 
 ## Runtime and packages
 
@@ -12,7 +12,7 @@ The `apps/api/src/platform` directory currently includes reusable use cases and 
 
 Public endpoints project only allowed fields, while all admin endpoints require validated OIDC bearer identity and the configured admin permission, including admin GETs. A live session additionally requires a valid possession proof for mutations of an owned match, checked inside the same transaction as the mutation. The single-active-session rule is backed by a PostgreSQL constraint. The client UI never authorizes a mutation by itself.
 
-PostgreSQL migrations are versioned in `db/migrations/`, **observed through 0046 in the local working tree**, not necessarily all committed: 0025 competition participants and match home/away, 0026 stable lineup subjects, 0027 server sport clock, 0028/29 standings and visibility, 0030–32 event identity/participation/atomic goal score, 0033 seasons/calendar, 0034 provider bindings and snapshots, 0035 media, 0036 event retirement, 0037 LIVE transfer/new-session/custody, 0043 public-by-default matches, 0044 optional competition participant to opponent links, 0045 match archive/manual-delete graph, and 0046 public matchday calendar. Database migrations are applied separately and must be tested on a fresh and populated PG16 _test database, never inferred from HTTP health. The API does not migrate the DB implicitly at startup. Changes to a schema must preserve established IDs, audit and client state, and be tested against a dedicated PostgreSQL 16 database. A companion migration in an unmerged branch must not reuse a number already allocated on the integration branch.
+PostgreSQL migrations are versioned in `db/migrations/`, and the repository contains the chain through `0046`: 0025 competition participants and match home/away, 0026 stable lineup subjects, 0027 server sport clock, 0028/29 standings and visibility, 0030–32 event identity/participation/atomic goal score, 0033 seasons/calendar, 0034 provider bindings and snapshots, 0035 media, 0036 event retirement, 0037 LIVE transfer/new-session/custody, 0038 automatic session timeout, 0039 transfer invitations, 0040 team social URL, 0041 unknown match status, 0042 certain played-at timestamp, 0043 public-by-default matches, 0044 optional competition participant to opponent links, 0045 match archive/manual-delete graph, and 0046 public matchday calendar. Database migrations are applied separately and must be tested on a fresh and populated PG16 _test database, never inferred from HTTP health. The API does not migrate the DB implicitly at startup. Changes to a schema must preserve established IDs, audit and client state, and be tested against a dedicated PostgreSQL 16 database. A companion migration in an unmerged branch must not reuse a number already allocated on the integration branch.
 
 ## Data flows and boundaries
 
@@ -25,6 +25,6 @@ PostgreSQL migrations are versioned in `db/migrations/`, **observed through 0046
 
 ## Current technical limitations
 
-The module layout is not evidence of delivery. [STATUS](STATUS.md) distinguishes the observed checkout and local evidence from the remaining work in [ROADMAP](ROADMAP.md). In particular, auto-close `0038`, the participant FK fix and the Public player-statistics endpoint already exist locally; their integration and compatible consumers must be verified. CSI discovery is partially connected to the opt-in guard; bootstrap without a campaign and snapshot transport remain fail-closed. No test or document here certifies a deployment.
+The module layout is not evidence of delivery. [STATUS](STATUS.md) distinguishes implemented source from verified behavior and the remaining work in [ROADMAP](ROADMAP.md). Auto-close `0038`, the participant FK fix, Public player statistics and the guarded CSI transport are in the integrated source. CSI network access remains opt-in and fail-closed when no valid campaign is present; extended scheduling and production need separate approval. No test or document here certifies a deployment.
 
 This public description intentionally contains no owner-specific domain, network address, secret topology, private workspace path, release context or privileged procedure.
