@@ -32,6 +32,7 @@ test("player deletion previews safe references and removes only roster/photo-own
   const opponentId = randomUUID();
   const rosterOnlyPlayerId = randomUUID();
   const matchPlayerId = randomUUID();
+  const staleLineupPlayerId = randomUUID();
   const matchId = randomUUID();
 
   try {
@@ -58,8 +59,8 @@ test("player deletion previews safe references and removes only roster/photo-own
     );
     await pool.query("INSERT INTO opponents (id,name) VALUES ($1,'Avversaria')", [opponentId]);
     await pool.query(
-      "INSERT INTO players (id,display_name,first_name,last_name) VALUES ($1,'Roster Only','Roster','Only'),($2,'Match Player','Match','Player')",
-      [rosterOnlyPlayerId, matchPlayerId],
+      "INSERT INTO players (id,display_name,first_name,last_name) VALUES ($1,'Roster Only','Roster','Only'),($2,'Match Player','Match','Player'),($3,'Stale Lineup','Stale','Lineup')",
+      [rosterOnlyPlayerId, matchPlayerId, staleLineupPlayerId],
     );
     await pool.query(
       "INSERT INTO season_roster_memberships (id,player_id,season_id,jersey_number,active_from) VALUES ($1,$2,$3,7,CURRENT_DATE)",
@@ -77,9 +78,30 @@ test("player deletion previews safe references and removes only roster/photo-own
        VALUES ($1,$2,$3,true,'2026-10-01T18:00:00Z','completed',now())`,
       [matchId, seasonId, opponentId],
     );
+    const matchSubjectId = randomUUID();
+    const matchLineupId = randomUUID();
+    const staleSubjectId = randomUUID();
+    const staleLineupRevision1 = randomUUID();
+    const staleLineupRevision2 = randomUUID();
     await pool.query(
-      "INSERT INTO match_lineup_subjects (id,match_id,player_id) VALUES ($1,$2,$3)",
-      [randomUUID(), matchId, matchPlayerId],
+      "INSERT INTO match_lineup_subjects (id,match_id,player_id) VALUES ($1,$2,$3),($4,$2,$5)",
+      [matchSubjectId, matchId, matchPlayerId, staleSubjectId, staleLineupPlayerId],
+    );
+    await pool.query(
+      `INSERT INTO match_lineups (id,match_id,revision,source_kind,recorded_by,reason)
+       VALUES ($1,$2,3,'admin_correction','deletion-admin','current'),
+              ($3,$2,1,'admin_correction','deletion-admin','stale first'),
+              ($4,$2,2,'admin_correction','deletion-admin','stale current')`,
+      [matchLineupId, matchId, staleLineupRevision1, staleLineupRevision2],
+    );
+    await pool.query(
+      `INSERT INTO match_lineup_entries
+         (lineup_id,match_id,player_id,subject_id,sort_order,present,starter,jersey_number)
+       VALUES ($1,$2,$3,$4,0,true,false,9),
+              ($5,$2,$6,$7,0,true,false,10),
+              ($8,$2,$6,$7,0,false,false,10)`,
+      [matchLineupId, matchId, matchPlayerId, matchSubjectId,
+        staleLineupRevision1, staleLineupPlayerId, staleSubjectId, staleLineupRevision2],
     );
 
     const safePreview = await app.inject({
@@ -110,6 +132,29 @@ test("player deletion previews safe references and removes only roster/photo-own
     assert.equal((await pool.query("SELECT 1 FROM players WHERE id=$1", [rosterOnlyPlayerId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM season_roster_memberships WHERE player_id=$1", [rosterOnlyPlayerId])).rowCount, 0);
     assert.equal((await pool.query("SELECT 1 FROM current_media_photos WHERE resource_type='player' AND resource_id=$1", [rosterOnlyPlayerId])).rowCount, 0);
+
+    const stalePreview = await app.inject({
+      method: "GET",
+      url: `/api/v1/admin/players/${staleLineupPlayerId}/references`,
+      headers,
+    });
+    assert.equal(stalePreview.statusCode, 200, stalePreview.body);
+    const stale = stalePreview.json<{
+      canDelete: boolean;
+      references: Array<{ kind: string; count: number; blocksDeletion: boolean }>;
+    }>();
+    assert.equal(stale.canDelete, true);
+    assert.deepEqual(stale.references, []);
+
+    const staleDelete = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/admin/players/${staleLineupPlayerId}`,
+      headers,
+    });
+    assert.equal(staleDelete.statusCode, 200, staleDelete.body);
+    assert.equal((await pool.query("SELECT 1 FROM players WHERE id=$1", [staleLineupPlayerId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM match_lineup_entries WHERE player_id=$1", [staleLineupPlayerId])).rowCount, 0);
+    assert.equal((await pool.query("SELECT 1 FROM match_lineup_subjects WHERE player_id=$1", [staleLineupPlayerId])).rowCount, 0);
 
     const blockedPreview = await app.inject({
       method: "GET",

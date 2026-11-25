@@ -1410,11 +1410,41 @@ async function readPlayerReferences(
 ): Promise<AdminPlayerReferencesDto> {
   const matchResult = await reader.query<PlayerMatchReferenceRow>(
     `WITH referenced_matches AS (
-       SELECT match_id FROM match_lineup_subjects WHERE player_id = $1
+       SELECT entry.match_id
+       FROM match_lineup_entries entry
+       JOIN match_lineups lineup ON lineup.id = entry.lineup_id
+       WHERE entry.player_id = $1
+         AND entry.present
+         AND lineup.revision = (
+           SELECT max(current_lineup.revision)
+           FROM match_lineups current_lineup
+           WHERE current_lineup.match_id = entry.match_id
+         )
        UNION
-       SELECT match_id FROM match_lineup_entries WHERE player_id = $1
+       SELECT interval.match_id
+       FROM match_participation_intervals interval
+       JOIN match_lineup_subjects subject ON subject.id = interval.lineup_subject_id
+       WHERE subject.player_id = $1
        UNION
-       SELECT match_id FROM match_events WHERE player_id = $1 OR assist_player_id = $1
+       SELECT fact.match_id
+       FROM match_participation_facts fact
+       JOIN match_lineup_subjects subject ON subject.id = fact.lineup_subject_id
+       WHERE subject.player_id = $1
+       UNION
+       SELECT event.match_id
+       FROM match_events event
+       WHERE event.player_id = $1
+          OR event.assist_player_id = $1
+          OR EXISTS (
+            SELECT 1
+            FROM match_lineup_subjects subject
+            WHERE subject.match_id = event.match_id
+              AND subject.player_id = $1
+              AND subject.id IN (
+                event.subject_id, event.scorer_subject_id, event.assist_subject_id,
+                event.out_subject_id, event.in_subject_id
+              )
+          )
      )
      SELECT m.scheduled_date::text AS scheduled_date, m.scheduled_time, m.scheduled_at, m.status,
             CASE WHEN hp.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.name), ''), hp.display_name)
@@ -1977,6 +2007,18 @@ export class PlatformService {
         "DELETE FROM current_media_photos WHERE resource_type = 'player' AND resource_id = $1",
         [id],
       );
+      // Stale lineup revisions may still point at the player even when the
+      // current lineup has zero convocati. With no current participation or
+      // event reference, these rows are disposable history of the same
+      // identity and must go before the RESTRICTed player row.
+      const removedLineupEntries = await client.query(
+        "DELETE FROM match_lineup_entries WHERE player_id = $1",
+        [id],
+      );
+      const removedLineupSubjects = await client.query(
+        "DELETE FROM match_lineup_subjects WHERE player_id = $1",
+        [id],
+      );
 
       try {
         await client.query("DELETE FROM players WHERE id = $1", [id]);
@@ -1994,6 +2036,8 @@ export class PlatformService {
         displayName: { before: current.display_name, after: null },
         removedRosterMemberships: { before: removedMemberships.rowCount ?? 0, after: null },
         removedPhoto: { before: (removedPhoto.rowCount ?? 0) > 0, after: null },
+        removedLineupEntries: { before: removedLineupEntries.rowCount ?? 0, after: null },
+        removedLineupSubjects: { before: removedLineupSubjects.rowCount ?? 0, after: null },
       });
     });
   }
