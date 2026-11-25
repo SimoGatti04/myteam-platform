@@ -1,7 +1,7 @@
 /**
  * A4.5 — apply attested calendar facts from one stored provider snapshot.
  *
- * Rules implemented here come from implementation/04-provider-csi.md §A4.5:
+ * Rules implemented here follow the approved provider CSI policy A4.5:
  *  - provider results and events remain candidates until an Admin confirms
  *    them in the individual match detail;
  *  - the LIVE owner must have released the match (no active session);

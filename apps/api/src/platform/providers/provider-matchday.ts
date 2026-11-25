@@ -5,7 +5,7 @@
  * ambiguity detection. It never touches the database, so the policy can be
  * tested without Postgres and replayed deterministically.
  *
- * Policy (from implementation/04-provider-csi.md):
+ * Policy (approved provider CSI matching policy A4.5):
  *   +100 verified external identity, +70 confirmed person, +25 unique normalised
  *   name, +15 side, +10 subtype, +10 period, +15 minute within 1, +8 within 2.
  *   Minimum score 65, alternative margin 20. `null` is not zero.
