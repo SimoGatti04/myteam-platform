@@ -528,20 +528,55 @@ test(
       const attributionEventsResponse = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
       const attributionEvents = attributionEventsResponse.json<Array<{ id: string; player: unknown }>>();
       assert.equal(attributionEvents.length, 1);
+      const attributionLineupId = randomUUID();
+      const attributionSubjectId = randomUUID();
+      const attributionAssistSubjectId = randomUUID();
       await scopedPool.query(
-        `INSERT INTO season_roster_memberships (id, player_id, season_id, active_from)
-         VALUES ($1, $2, $3, '2026-08-01')`,
-        [randomUUID(), scorer.id, season.id],
+        `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+         VALUES ($1, $2, 1, 'admin_entry', 'admin-user', 'attribution fixture')`,
+        [attributionLineupId, attributionMatch.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+        [attributionSubjectId, attributionMatch.id, scorer.id, attributionAssistSubjectId, assist.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_entries
+           (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+         VALUES ($1, $2, $3, $4, 0, true, false), ($1, $2, $5, $6, 1, true, false)`,
+        [attributionLineupId, attributionMatch.id, scorer.id, attributionSubjectId, assist.id, attributionAssistSubjectId],
       );
       const assigned = await call(
         "PATCH",
         `/api/v1/admin/matches/${attributionMatch.id}/events/${attributionEvents[0]!.id}/attribution`,
-        { playerId: scorer.id, reason: "marcatore recuperato" },
+        {
+          subjectId: attributionSubjectId,
+          period: 2,
+          minute: 7,
+          assistSubjectId: attributionAssistSubjectId,
+          reason: "marcatore recuperato",
+        },
       );
       assert.equal(assigned.statusCode, 200, assigned.payload);
       assert.equal(assigned.json<{ player: { displayName: string } | null }>().player?.displayName, "Mario Rossi");
+      assert.equal(assigned.json<{ period: number | null; minute: number | null }>().period, 2);
+      assert.equal(assigned.json<{ minute: number | null }>().minute, 7);
+      assert.equal(assigned.json<{ assist: { displayName: string } | null }>().assist?.displayName, "Luca Bianchi");
       const assignedEvents = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
       assert.equal(assignedEvents.json<Array<{ player: { displayName: string } | null }>>()[0]?.player?.displayName, "Mario Rossi");
+
+      await scopedPool.query(
+        `UPDATE match_lineup_entries SET present = false
+         WHERE lineup_id = $1 AND subject_id = $2`,
+        [attributionLineupId, attributionAssistSubjectId],
+      );
+      const notConvoked = await call(
+        "PATCH",
+        `/api/v1/admin/matches/${attributionMatch.id}/events/${attributionEvents[0]!.id}/attribution`,
+        { subjectId: attributionAssistSubjectId, reason: "non convocato" },
+      );
+      assert.equal(notConvoked.statusCode, 409, notConvoked.payload);
+      assert.equal(notConvoked.json<{ error: string }>().error, "goal_scorer_not_in_lineup");
 
       const missingMatchId = randomUUID();
       const missingMatchResult = await call("PUT", `/api/v1/admin/matches/${missingMatchId}/result`, {

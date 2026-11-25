@@ -641,7 +641,10 @@ export const AdminMatchEventsSchema = Type.Array(MatchEventSchema);
 
 export const MatchEventAttributionRequestSchema = Type.Object(
   {
-    playerId: UuidSchema,
+    subjectId: UuidSchema,
+    period: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
+    minute: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 120 }), Type.Null()])),
+    assistSubjectId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     reason: Type.Optional(Type.String({ maxLength: 500 })),
   },
   { additionalProperties: false },

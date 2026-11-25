@@ -3872,16 +3872,19 @@ export class PlatformService {
   ): Promise<MatchEventDto> {
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
-      const match = (await client.query<{ id: string; season_id: string }>(
-        "SELECT id, season_id FROM matches WHERE id = $1 FOR UPDATE",
+      const match = (await client.query<{ id: string; season_id: string; competition_id: string | null }>(
+        "SELECT id, season_id, competition_id FROM matches WHERE id = $1 FOR UPDATE",
         [matchId],
       )).rows[0];
       if (!match) throw new DomainError(404, "match_not_found");
 
       const event = (await client.query<{
-        id: string; kind: string; team_side: string; player_id: string | null; retired_at: Date | null;
+        id: string; kind: string; team_side: string; player_id: string | null;
+        subject_id: string | null; scorer_subject_id: string | null; period: number | null; minute: number | null;
+        assist_subject_id: string | null; assist_player_id: string | null; retired_at: Date | null;
       }>(
-        `SELECT id, kind, team_side, player_id, retired_at
+        `SELECT id, kind, team_side, player_id, subject_id, scorer_subject_id, period, minute,
+                assist_subject_id, assist_player_id, retired_at
          FROM match_events WHERE id = $1 AND match_id = $2 FOR UPDATE`,
         [eventId, matchId],
       )).rows[0];
@@ -3890,38 +3893,77 @@ export class PlatformService {
       if (event.kind !== "goal" || event.team_side !== "team") {
         throw new DomainError(409, "match_event_not_assignable");
       }
-      if (event.player_id !== null) throw new DomainError(409, "match_event_already_attributed");
 
-      const player = await client.query("SELECT 1 FROM players WHERE id = $1", [input.playerId]);
-      if (player.rowCount === 0) throw new DomainError(404, "player_not_found");
-
-      const subject = (await client.query<{ id: string }>(
-        `SELECT id FROM match_lineup_subjects
-         WHERE match_id = $1 AND player_id = $2
-         LIMIT 1`,
-        [matchId, input.playerId],
-      )).rows[0];
-      if (!subject) {
-        const roster = await client.query(
-          `SELECT 1 FROM season_roster_memberships
-           WHERE season_id = $1 AND player_id = $2
-             AND active_until IS NULL AND archived_at IS NULL
-           LIMIT 1`,
-          [match.season_id, input.playerId],
-        );
-        if (roster.rowCount === 0) throw new DomainError(409, "goal_scorer_not_available");
+      const lineup = await client.query<{
+        subject_id: string; player_id: string | null; present: boolean;
+      }>(
+        `SELECT e.subject_id, s.player_id, e.present
+         FROM match_lineup_entries e
+         JOIN match_lineup_subjects s ON s.id = e.subject_id AND s.match_id = e.match_id
+         WHERE e.lineup_id = (
+           SELECT id FROM match_lineups WHERE match_id = $1 ORDER BY revision DESC LIMIT 1
+         )`,
+        [matchId],
+      );
+      const subjects = new Map(lineup.rows.map((entry) => [entry.subject_id, entry]));
+      const scorer = subjects.get(input.subjectId);
+      if (!scorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+      const existingScorer = event.scorer_subject_id === scorer.subject_id;
+      if (!scorer.present && !existingScorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+      const assist = input.assistSubjectId ? subjects.get(input.assistSubjectId) ?? null : null;
+      if (input.assistSubjectId && !assist) {
+        throw new DomainError(409, "goal_assist_not_in_lineup");
       }
+      const existingAssist = assist !== null && event.assist_subject_id === assist.subject_id;
+      if (assist && !assist.present && !existingAssist) {
+        throw new DomainError(409, "goal_assist_not_in_lineup");
+      }
+      if (assist && assist.subject_id === scorer.subject_id) {
+        throw new DomainError(409, "goal_assist_must_differ_from_scorer");
+      }
+
+      if (input.period !== undefined && input.period !== null && match.competition_id) {
+        const settings = (await client.query<{ number_of_periods: number | null }>(
+          "SELECT number_of_periods FROM competitions WHERE id = $1",
+          [match.competition_id],
+        )).rows[0];
+        if (settings?.number_of_periods && input.period > settings.number_of_periods) {
+          throw new DomainError(409, "match_event_period_limit_reached");
+        }
+      }
+
+      const period = input.period === undefined ? event.period : input.period;
+      const minute = input.minute === undefined ? event.minute : input.minute;
+      const assistSubjectId = input.assistSubjectId === undefined ? event.assist_subject_id : input.assistSubjectId;
+      const assistPlayerId = assistSubjectId === null
+        ? null
+        : subjects.get(assistSubjectId)?.player_id ?? null;
 
       await client.query(
         `UPDATE match_events
-         SET player_id = $2, subject_id = $3, scorer_subject_id = $3,
-             source_kind = 'admin_correction', recorded_by = $4, updated_at = now()
+         SET player_id = $2, subject_id = NULL, scorer_subject_id = $3,
+             assist_player_id = $4, assist_subject_id = $5,
+             period = $6, minute = $7,
+             source_kind = 'admin_correction', recorded_by = $8, updated_at = now()
          WHERE id = $1`,
-        [eventId, input.playerId, subject?.id ?? null, actor.subject],
+        [
+          eventId,
+          scorer.player_id,
+          scorer.subject_id,
+          assistPlayerId,
+          assistSubjectId,
+          period,
+          minute,
+          actor.subject,
+        ],
       );
       await appendAudit(client, actor, "match_event", eventId, "assign_player", {
-        playerId: { before: null, after: input.playerId },
-        subjectId: { before: null, after: subject?.id ?? null },
+        scorerSubjectId: { before: event.scorer_subject_id, after: scorer.subject_id },
+        playerId: { before: event.player_id, after: scorer.player_id },
+        assistSubjectId: { before: event.assist_subject_id, after: assistSubjectId },
+        assistPlayerId: { before: event.assist_player_id, after: assistPlayerId },
+        period: { before: event.period, after: period },
+        minute: { before: event.minute, after: minute },
       }, reason);
       await syncScorePlaceholderGoals(client, matchId, actor.subject);
 
