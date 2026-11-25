@@ -302,6 +302,12 @@ class ScriptedClient {
       const delta = this.deltas.get(`${String(params[0])}:${String(params[1])}`);
       return rows(delta ? [delta] as unknown as T[] : []);
     }
+    if (normalized.includes("FROM match_events") && normalized.includes("kind = 'goal'") && normalized.includes("team_side = 'team'")) {
+      const goals = this.events
+        .filter((event) => event.match_id === params[0] && event.kind === "goal" && event.team_side === "team")
+        .map((event) => ({ id: event.id, source_kind: event.source_kind }));
+      return rows(goals as unknown as T[]);
+    }
     if (normalized.includes("WHERE e.match_id = $1 ORDER BY e.period")) {
       const timeline = this.events.filter((event) => event.match_id === params[0]);
       return rows(timeline as unknown as T[]);
@@ -313,6 +319,11 @@ class ScriptedClient {
       return rows(existing ? [existing] as unknown as T[] : []);
     }
     if (normalized.startsWith("SELECT 1 FROM players")) return { ...rows<T>([]), rowCount: 0 };
+    if (normalized.startsWith("INSERT INTO match_events") && normalized.includes("'score_placeholder'")) {
+      // Placeholder events are derived bookkeeping; LIVE state tests do not
+      // need to materialize them in the fake event log.
+      return rows<T>([]);
+    }
     if (normalized.startsWith("INSERT INTO match_events")) {
       if (this.race?.failInsert) {
         this.race = { ...this.race, hideExisting: false, failInsert: false };
