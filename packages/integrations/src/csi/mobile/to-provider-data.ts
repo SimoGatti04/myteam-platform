@@ -1,10 +1,11 @@
 /** Convert a complete, already-parsed CSI mobile group into Core import data. */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
+import { isUsableCsiCrestUrl } from "../core-mapping.js";
 import { mobileSourceReference, type MobileSourceScope } from "./identity.js";
 import type { MobileMatchdayFacts } from "./types.js";
 import type { MobileParticipant } from "./discovery.js";
 
-export const CSI_MOBILE_NORMALIZATION_VERSION = "csi-mobile/v1";
+export const CSI_MOBILE_NORMALIZATION_VERSION = "csi-mobile/v5";
 
 export type MobileCoverage = "complete" | "incomplete" | "unknown";
 
@@ -23,20 +24,25 @@ export interface MobileFactsToProviderInput {
 
 export interface MobileProviderFact {
   readonly matchRef: string;
-  /** Calendar date attested by the source, date-only. */
+  /** Core status attested by the source; completed requires an official result. */
+  readonly status?: "scheduled" | "completed";
+  readonly matchdayPhase?: "andata" | "ritorno";
+  readonly matchdayNumber?: number;
+  /** Display/schedule date: effective match date first, round calendar date as fallback. */
   readonly scheduledDate?: string;
+  readonly scheduledTime?: string;
   /** Venue name attested by the source (`CG_NOME`). */
   readonly venue?: string;
   readonly playedOn: string | null;
-  readonly officiality: "confirmed";
+  readonly officiality: "confirmed" | "unconfirmed" | "unknown";
   readonly score: {
     readonly homeRef: string;
     readonly awayRef: string;
     readonly homeScore: number;
     readonly awayScore: number;
-  };
+  } | null;
   readonly manifest: {
-    readonly score: "complete";
+    readonly score: "complete" | "unsupported";
     readonly goal: "unsupported";
     readonly yellow_card: "unsupported";
     readonly red_card: "unsupported";
@@ -50,15 +56,26 @@ export interface MobileProviderFact {
 
 export interface MobileProviderNormalizedData {
   readonly suggestedCompetitionName?: string;
-  readonly participants: Array<{ ref: string; displayName: string; clubName?: string | null }>;
+  readonly participants: Array<{ ref: string; displayName: string; clubName?: string | null; logoRef?: string }>;
   readonly matches: Array<{
     ref: string;
     homeRef: string;
     awayRef: string;
+    matchdayPhase?: "andata" | "ritorno";
+    matchdayNumber?: number;
     scheduledDate?: string;
+    scheduledTime?: string;
     venue?: string;
-    /** The mobile response has no attested status; Core persists this technical value. */
-    status: "unknown";
+    providerResult?: {
+      homeScore: number;
+      awayScore: number;
+      officiality: "confirmed" | "unconfirmed" | "unknown";
+    };
+    /**
+     * Technical Core status. A date alone is scheduled; an official result is
+     * completed. No other status is inferred from the source.
+     */
+    status: "scheduled" | "completed" | "unknown";
   }>;
   readonly sourceReference: string;
   readonly provenance: {
@@ -75,7 +92,7 @@ export interface MobileProviderNormalizedData {
     yellow_card: "unsupported";
     red_card: "unsupported";
   };
-  readonly officiality: { byMatch: Record<string, "unknown" | "confirmed"> };
+  readonly officiality: { byMatch: Record<string, "unknown" | "confirmed" | "unconfirmed"> };
   readonly facts?: readonly MobileProviderFact[];
 }
 
@@ -88,6 +105,25 @@ export interface MobileFactsToProviderResult {
 }
 
 const DATE_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const MATCHDAY_KEY_RE = /^(\d{1,3})([AR])$/i;
+
+interface AttestedMatchday {
+  readonly phase: "andata" | "ritorno";
+  readonly number: number;
+}
+
+/** Require the key and its sibling phase field to attest the same round. */
+function attestedMatchday(matchday: MobileMatchdayFacts): AttestedMatchday | null {
+  const key = MATCHDAY_KEY_RE.exec(matchday.matchdayKey.trim());
+  if (!key || matchday.matchdayCodeRaw.state !== "present") return null;
+  const keyPhase = key[2]?.toUpperCase();
+  const codePhase = matchday.matchdayCodeRaw.value.trim().toUpperCase();
+  if (keyPhase !== codePhase || (keyPhase !== "A" && keyPhase !== "R")) return null;
+  const number = Number(key[1]);
+  if (!Number.isInteger(number) || number < 1 || number > 999) return null;
+  return { phase: keyPhase === "A" ? "andata" : "ritorno", number };
+}
 
 function dateOnly(value: string): string | null {
   const match = DATE_RE.exec(value.trim());
@@ -104,17 +140,29 @@ function add(diagnostics: Diagnostic[], code: string, path: string, severity: Di
   diagnostics.push(diagnostic(code, severity, code, { path }));
 }
 
-/**
- * Normalize only the Core import contract. Official home/away scores are kept
- * out of `facts` until the provider-apply contract can represent their side
- * orientation for third-party matches as well as the selected team.
- */
+/** Normalize the mobile matchday response into the Core import and fact contracts. */
 export function mobileFactsToProviderNormalizedData(input: MobileFactsToProviderInput): MobileFactsToProviderResult {
   const diagnostics: Diagnostic[] = [];
   const sourceReference = mobileSourceReference(input.scope);
   const participants: MobileProviderNormalizedData["participants"] = [];
   const participantByRef = new Map<string, MobileParticipant>();
+  const matchLogoByRef = new Map<string, string>();
   let valid = true;
+
+  // E02 carries the same crest as E06 on live CSI responses. Keep it as a
+  // fallback for older snapshots where the classification row omits LOGO.
+  for (const matchday of input.matchdays) {
+    if (matchday.matches.state !== "present") continue;
+    for (const match of matchday.matches.value) {
+      for (const team of [match.home, match.away]) {
+        const ref = team.identity.state === "present" ? team.identity.value.value.trim() : "";
+        const logo = team.logo.state === "present" ? team.logo.value.trim() : "";
+        if (ref && logo && !matchLogoByRef.has(ref) && isUsableCsiCrestUrl(logo)) {
+          matchLogoByRef.set(ref, logo);
+        }
+      }
+    }
+  }
 
   const suggestedCompetitionName = input.suggestedCompetitionName?.trim();
   if (suggestedCompetitionName && suggestedCompetitionName.length > 120) {
@@ -131,10 +179,17 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       continue;
     }
     participantByRef.set(participant.code, participant);
+    const sourceLogoRef = participant.logoUrl?.trim() ?? "";
+    const fallbackLogoRef = matchLogoByRef.get(participant.code) ?? "";
+    const logoRef = sourceLogoRef && isUsableCsiCrestUrl(sourceLogoRef) ? sourceLogoRef : fallbackLogoRef;
+    if (sourceLogoRef && !isUsableCsiCrestUrl(sourceLogoRef)) {
+      add(diagnostics, "mobile_team_logo_rejected", `participants[${index}].logoUrl`);
+    }
     participants.push({
       ref: participant.code,
       displayName: participant.name,
       ...(participant.club === null ? {} : { clubName: participant.club }),
+      ...(logoRef ? { logoRef } : {}),
     });
   }
   if (participants.length < 2) {
@@ -152,7 +207,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
 
   const matches: MobileProviderNormalizedData["matches"] = [];
   const facts: MobileProviderFact[] = [];
-  const officialityByMatch: Record<string, "unknown" | "confirmed"> = {};
+  const officialityByMatch: Record<string, "unknown" | "confirmed" | "unconfirmed"> = {};
   const seenMatchRefs = new Set<string>();
   let officialResults = 0;
   for (const [dayIndex, matchday] of input.matchdays.entries()) {
@@ -160,6 +215,12 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       add(diagnostics, "mobile_matchday_matches_unavailable", `matchdays[${dayIndex}].matches`, "error");
       valid = false;
       continue;
+    }
+    const matchdayIdentity = attestedMatchday(matchday);
+    const matchdayLooksStructured = MATCHDAY_KEY_RE.test(matchday.matchdayKey.trim())
+      || matchday.matchdayCodeRaw.state === "present";
+    if (matchdayIdentity === null && matchdayLooksStructured) {
+      add(diagnostics, "mobile_matchday_not_attested", `matchdays[${dayIndex}]`);
     }
     for (const [matchIndex, match] of matchday.matches.value.entries()) {
       const path = `matchdays[${dayIndex}].matches[${matchIndex}]`;
@@ -176,58 +237,111 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       officialityByMatch[ref] = "unknown";
       const entry: MobileProviderNormalizedData["matches"][number] = {
         ref, homeRef, awayRef, status: "unknown",
+        ...(matchdayIdentity === null ? {} : {
+          matchdayPhase: matchdayIdentity.phase,
+          matchdayNumber: matchdayIdentity.number,
+        }),
       };
-      const scheduledDate = match.calendarDateRaw.state === "present" ? dateOnly(match.calendarDateRaw.value) : null;
-      if (scheduledDate !== null) entry.scheduledDate = scheduledDate;
-      else if (match.calendarDateRaw.state === "present" && match.calendarDateRaw.value.trim() !== "") {
-        // A value that claims a calendar date but cannot be parsed contradicts the
-        // "calendar complete" manifest: fail closed instead of importing a partial
-        // calendar silently.
-        add(diagnostics, "mobile_calendar_date_unparsed", path, "error");
-        valid = false;
+      // The row's effective date/time is the played or rescheduled kickoff.
+      // Keep the round date only as a fallback; a date without a time remains
+      // date-only and is never converted to midnight.
+      const effectiveDateRaw = match.effectiveDateRaw.state === "present"
+        ? match.effectiveDateRaw.value.trim()
+        : "";
+      const rowCalendarDate = match.calendarDateRaw.state === "present"
+        ? match.calendarDateRaw.value.trim()
+        : "";
+      const matchdayCalendarDate = matchday.calendarDateRaw.state === "present"
+        ? matchday.calendarDateRaw.value.trim()
+        : "";
+      const calendarDateRaw = rowCalendarDate || matchdayCalendarDate;
+      const effectivePresent = effectiveDateRaw !== "";
+      const effectiveDate = effectivePresent ? dateOnly(effectiveDateRaw) : null;
+      const calendarDate = calendarDateRaw ? dateOnly(calendarDateRaw) : null;
+      let scheduledDate: string | null = null;
+      if (effectivePresent) {
+        // An effective date that is present but unreadable is authoritative input
+        // that contradicts the source. Do not silently replace it with the round
+        // calendar date, and do not attach its time to a different day.
+        if (effectiveDate === null) {
+          add(diagnostics, "mobile_effective_date_unparsed", `${path}.effectiveDateRaw`, "error");
+          valid = false;
+        } else {
+          scheduledDate = effectiveDate;
+        }
+      } else {
+        scheduledDate = calendarDate;
+        if (calendarDateRaw && calendarDate === null) {
+          // The round calendar is complete by contract: an unparseable fallback
+          // must fail closed instead of importing a partial calendar silently.
+          add(diagnostics, "mobile_calendar_date_unparsed", path, "error");
+          valid = false;
+        }
       }
-      const venueRaw = match.venueNameRaw.state === "present" ? match.venueNameRaw.value.trim() : null;
-      if (venueRaw !== null && (venueRaw.length === 0 || venueRaw.length > 240)) {
+      if (scheduledDate !== null) entry.scheduledDate = scheduledDate;
+      if (match.reportedResult !== null) {
+        entry.status = "completed";
+      } else if (scheduledDate !== null) {
+        entry.status = "scheduled";
+      }
+      const kickoffTimeRaw = match.kickoffTimeRaw.state === "present" ? match.kickoffTimeRaw.value.trim() : "";
+      const scheduledTime = kickoffTimeRaw && TIME_RE.test(kickoffTimeRaw) ? kickoffTimeRaw : null;
+      if (kickoffTimeRaw && scheduledTime === null) {
+        add(diagnostics, "mobile_effective_time_unparsed", `${path}.kickoffTimeRaw`);
+      } else if (scheduledTime !== null && scheduledDate !== null) {
+        entry.scheduledTime = scheduledTime;
+      } else if (scheduledTime !== null) {
+        add(diagnostics, "mobile_effective_time_without_date", `${path}.kickoffTimeRaw`);
+      }
+      if (match.reportedResult !== null) {
+        entry.providerResult = { ...match.reportedResult, officiality: match.resultOfficiality };
+      }
+      const venueNameRaw = match.venueNameRaw.state === "present" ? match.venueNameRaw.value.trim() : null;
+      const venueAddressRaw = match.venueAddressRaw.state === "present" ? match.venueAddressRaw.value.trim() : null;
+      if (venueNameRaw !== null && venueNameRaw.length > 240) {
         add(diagnostics, "mobile_venue_unparsed", `${path}.venueNameRaw`);
       }
-      if ((venueRaw === null || venueRaw.length === 0) && match.venueAddressRaw.state === "present") {
+      if ((venueNameRaw === null || venueNameRaw.length === 0) && venueAddressRaw !== null && venueAddressRaw.length > 0) {
         add(diagnostics, "mobile_venue_ambiguous", `${path}.venueNameRaw`);
       }
-      const venue = venueRaw !== null && venueRaw.length > 0 && venueRaw.length <= 240 ? venueRaw : null;
-      if (venue !== null) entry.venue = venue;
+      const venue = [venueNameRaw, venueAddressRaw]
+        .filter((part): part is string => part !== null && part.length > 0)
+        .join(" — ");
+      if (venue.length > 240) add(diagnostics, "mobile_venue_unparsed", `${path}.venueNameRaw`);
+      const venueValue = venue.length > 0 && venue.length <= 240 ? venue : null;
+      if (venueValue !== null) entry.venue = venueValue;
       matches.push(entry);
-      if (match.kickoffTimeRaw.state === "present") {
-        // `ORA_EFFETTIVA` is an effective kickoff time without an attested
-        // timezone: it cannot become `scheduledTime` or a certain instant.
-        add(diagnostics, "mobile_effective_kickoff_time_not_persisted", `${path}.kickoffTimeRaw`);
-      }
-      const playedOn = match.effectiveDateRaw.state === "present" ? dateOnly(match.effectiveDateRaw.value) : null;
+      const playedOn = effectiveDate;
       if (match.officialResult !== null) {
         officialResults += 1;
-        officialityByMatch[ref] = "confirmed";
-        if (playedOn === null) {
-          // The score is attested but the effective date is not usable for the
-          // forward-only cutoff: the apply records a per-match conflict.
-          add(diagnostics, "mobile_effective_date_missing_for_official_result", `${path}.effectiveDateRaw`);
-        }
-        facts.push({
-          matchRef: ref,
-          ...(scheduledDate === null ? {} : { scheduledDate }),
-          ...(venue === null ? {} : { venue }),
-          playedOn,
-          officiality: "confirmed",
-          score: {
-            homeRef, awayRef,
-            homeScore: match.officialResult.homeScore,
-            awayScore: match.officialResult.awayScore,
-          },
-          manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
-          events: { goal: [], yellow_card: [], red_card: [] },
-        });
-      } else if (match.effectiveDateRaw.state === "present" && match.effectiveDateRaw.value.trim() !== ""
-        && playedOn === null) {
-        add(diagnostics, "mobile_effective_date_unparsed", `${path}.effectiveDateRaw`);
       }
+      const resultOfficiality = match.resultOfficiality;
+      officialityByMatch[ref] = resultOfficiality;
+      // A complete snapshot carries schedule facts for every match. Only an
+      // explicitly official result is eligible to change the Core score/events.
+      facts.push({
+        matchRef: ref,
+        ...(entry.status === "unknown" ? {} : { status: entry.status }),
+        ...(matchdayIdentity === null ? {} : {
+          matchdayPhase: matchdayIdentity.phase,
+          matchdayNumber: matchdayIdentity.number,
+        }),
+        ...(scheduledDate === null ? {} : { scheduledDate }),
+        ...(scheduledTime === null || scheduledDate === null ? {} : { scheduledTime }),
+        ...(venueValue === null ? {} : { venue: venueValue }),
+        playedOn,
+        officiality: resultOfficiality === "confirmed" ? "confirmed" : resultOfficiality === "unconfirmed" ? "unconfirmed" : "unknown",
+        score: match.officialResult === null ? null : {
+          homeRef, awayRef,
+          homeScore: match.officialResult.homeScore,
+          awayScore: match.officialResult.awayScore,
+        },
+        manifest: {
+          score: match.officialResult === null ? "unsupported" : "complete",
+          goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported",
+        },
+        events: { goal: [], yellow_card: [], red_card: [] },
+      });
     }
   }
 

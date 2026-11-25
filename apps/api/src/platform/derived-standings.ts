@@ -23,6 +23,7 @@ const DEFAULT_RULES = {
 interface ParticipantRow extends QueryResultRow {
   id: string;
   display_name: string;
+  logo_ref: string | null;
   is_our_team: boolean;
   points_adjustment: string | number;
 }
@@ -172,9 +173,18 @@ export async function getDerivedCompetitionStandings(
        FROM competition_rule_sets WHERE competition_id=$1`, [competitionId],
     );
     const participantResult = await client.query<ParticipantRow>(
-      `SELECT p.id, p.display_name, p.id=c.our_participant_id AS is_our_team,
+    `SELECT p.id,
+            CASE WHEN p.id=c.our_participant_id
+              THEN COALESCE(NULLIF(btrim(tp.name),''), p.display_name)
+              ELSE COALESCE(NULLIF(btrim(o.name),''), p.display_name) END AS display_name,
+            CASE WHEN p.id=c.our_participant_id
+              THEN COALESCE(NULLIF(btrim(tp.crest_url),''), p.logo_ref)
+              ELSE COALESCE(NULLIF(btrim(o.crest_url),''), p.logo_ref) END AS logo_ref,
+            p.id=c.our_participant_id AS is_our_team,
               COALESCE(adj.points_adjustment,0)::integer AS points_adjustment
        FROM competitions c JOIN competition_participants p ON p.competition_id=c.id
+       LEFT JOIN team_profile tp ON tp.id=1
+       LEFT JOIN opponents o ON o.id=p.opponent_id
        LEFT JOIN (
          SELECT participant_id, sum(points_delta)::integer AS points_adjustment
          FROM competition_point_adjustments WHERE competition_id=$1 GROUP BY participant_id
@@ -189,15 +199,22 @@ export async function getDerivedCompetitionStandings(
        LEFT JOIN match_results r ON r.match_id=m.id
        LEFT JOIN match_sport_clock sc ON sc.match_id=m.id
        LEFT JOIN live_sessions ls ON ls.id=sc.session_id AND ls.state='active'
-       WHERE m.season_id=$1 AND m.competition_id=$2 AND m.status <> 'cancelled'
+       WHERE m.season_id=$1 AND m.competition_id=$2 AND m.archived_at IS NULL AND m.status <> 'cancelled'
          AND m.home_participant_id IS NOT NULL AND m.away_participant_id IS NOT NULL
          AND (m.status='completed' OR ls.id IS NOT NULL)
          AND ($3::boolean=false OR m.published_at IS NOT NULL)
        ORDER BY m.id`, [seasonId, competitionId, publicOnly],
     );
-    const rule = ruleResult.rows[0];
-    if (!rule) throw new DomainError(500, "competition_standings_rules_missing");
+    const rule = ruleResult.rows[0] ?? {
+      points_win: DEFAULT_RULES.pointsWin,
+      points_draw: DEFAULT_RULES.pointsDraw,
+      points_loss: DEFAULT_RULES.pointsLoss,
+      tiebreak_priority: DEFAULT_RULES.tiebreakPriority,
+      updated_by: "default",
+      updated_at: new Date(),
+    };
     const priority = parsePriority(rule.tiebreak_priority);
+    const participantsById = new Map(participantResult.rows.map((participant) => [participant.id, participant]));
     const rulesByMatch = new Map<string, VisibilityRule[]>();
     const allRules: VisibilityRule[] = [];
     if (publicOnly) {
@@ -255,11 +272,13 @@ export async function getDerivedCompetitionStandings(
       .filter((row) => !allRules.some((rule) => rule.category === "standings" &&
         rule.subjectId === row.participantId && rule.fieldName === null && rule.mode === "hidden"))
       .map((row) => {
+      const participant = participantsById.get(row.participantId);
       const hiddenFields = ["played", "wins", "draws", "losses", "goals_for", "goals_against", "goal_difference", "points"]
         .filter((field) => hasRule("standings", row.participantId, field, "hidden"));
       if (hiddenFields.length) incompleteCategories.add("standings");
       return {
         ...row,
+        logoRef: participant?.logo_ref ?? null,
         played: hiddenFields.includes("played") ? null : row.played,
         wins: hiddenFields.includes("wins") ? null : row.wins,
         draws: hiddenFields.includes("draws") ? null : row.draws,

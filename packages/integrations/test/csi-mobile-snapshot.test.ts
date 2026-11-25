@@ -60,6 +60,22 @@ test("maps only our matches, names opponents, never emits standings or officiali
   assert.equal(result.stats.ourMatches, 1);
 });
 
+test("publishes the opponent crest exposed by the matchday", () => {
+  const crest = "https://tesseramento.csi-net.it/logo/02400323_202610070859.jpg";
+  const result = mobileMatchdaysToSnapshot({ ...base, matchdays: parse([rawMatch({ SQUADRA2_LOGO: crest })]) });
+  assert.ok(result.snapshot);
+  assert.deepEqual(result.snapshot.teams, [{ externalId: "mobile:20", name: "Opponent", crestUrl: crest }]);
+});
+
+test("does not publish the CSI generic crest placeholder", () => {
+  const result = mobileMatchdaysToSnapshot({
+    ...base,
+    matchdays: parse([rawMatch({ SQUADRA2_LOGO: "https://webstatic.mycsi.it/images/icon_app/sport_team_icon.png" })]),
+  });
+  assert.ok(result.snapshot);
+  assert.deepEqual(result.snapshot.teams, [{ externalId: "mobile:20", name: "Opponent", crestUrl: null }]);
+});
+
 test("flips score orientation for away matches", () => {
   const matchdays = parse([rawMatch({ SQUADRA1: "20", SQUADRA1_NOME: "Opponent", SQUADRA2: "10", SQUADRA2_NOME: "Our Team" })]);
   const result = mobileMatchdaysToSnapshot({ ...base, matchdays });

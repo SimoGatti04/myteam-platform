@@ -94,31 +94,31 @@ test("CSI network transports stay off by default and the admin plane is separate
     CSI_INGESTION_ENABLED: "true",
     CSI_HTML_NETWORK_ENABLED: "true",
     CSI_MOBILE_NETWORK_ENABLED: "true",
-    CSI_MOBILE_COOLDOWN_SECONDS: "45",
+    CSI_MOBILE_COOLDOWN_SECONDS: "1",
   });
   assert.equal(enabled.csiIngestionEnabled, true);
   assert.equal(enabled.csiHtmlNetworkEnabled, true);
   assert.equal(enabled.csiMobileNetworkEnabled, true);
-  assert.equal(enabled.csiMobileCooldownSeconds, 45);
+  assert.equal(enabled.csiMobileCooldownSeconds, 1);
 });
 
-test("the global mobile gap defaults to 45 s and never drops below 30 s from env", () => {
-  assert.equal(DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, 45);
-  assert.equal(MIN_CSI_MOBILE_COOLDOWN_SECONDS, 30);
-  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, 45);
-  for (const accepted of ["30", "45", "60", "86400"]) {
+test("the global mobile gap defaults to 1 s and never drops below 1 s from env", () => {
+  assert.equal(DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS, 1);
+  assert.equal(MIN_CSI_MOBILE_COOLDOWN_SECONDS, 1);
+  assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "" }).csiMobileCooldownSeconds, 1);
+  for (const accepted of ["1", "2", "45", "86400"]) {
     assert.equal(loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: accepted }).csiMobileCooldownSeconds, Number(accepted));
   }
-  // The fixed budget is gone, but the protections are not: 0 and 29 s must
-  // fail at boot. Only AppOptions may inject 0, and only for test stubs.
-  for (const bad of ["-1", "0", "29", "1.5", "abc", "90000"]) {
+  // The fixed budget is gone, but the protections are not: 0 s must fail at
+  // boot. Only AppOptions may inject 0, and only for test stubs.
+  for (const bad of ["-1", "0", "0.5", "1.5", "abc", "90000"]) {
     assert.throws(() => loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: bad }), /CSI_MOBILE_COOLDOWN_SECONDS/);
   }
 });
 
 
 test("CSI mobile campaign config is server-only and invalid values remain HOLD", () => {
-  const policy = { enabled: true, campaignId: "b1-test", scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" }, operations: ["discover"], expiresAt: "2030-11-24T12:00:00.000Z", maxAttempts: 8, automaticSync: false };
+  const policy = { enabled: true, campaignId: "b1-test", scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" }, operations: ["discover"], expiresAt: "2030-11-24T12:00:00.000Z", automaticSync: false };
   assert.deepEqual(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify(policy) }).csiMobileCampaignPolicy, policy);
   assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: "invalid" }).csiMobileCampaignPolicy, undefined);
   assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify({ ...policy, enabled: false }) }).csiMobileCampaignPolicy, undefined);

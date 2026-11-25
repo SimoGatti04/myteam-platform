@@ -9,22 +9,21 @@ const validCampaign = {
   scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" },
   operations: ["discover", "snapshot"],
   expiresAt: "2030-11-22T13:00:00.000Z",
-  maxAttempts: 8,
   automaticSync: false,
 };
 
-test("CSI mobile campaign accepts only a live, scoped, bounded manual policy", () => {
+test("CSI mobile campaign accepts only a live, scoped manual policy", () => {
   assert.deepEqual(parseCsiMobileCampaignPolicy(JSON.stringify(validCampaign), now), validCampaign);
   assert.equal(parseCsiMobileCampaignPolicy(undefined, now), undefined);
   assert.equal(parseCsiMobileCampaignPolicy("", now), undefined);
 });
 
-test("CSI mobile campaign fails closed on malformed, expired, unbounded or broadened policy", () => {
+test("CSI mobile campaign fails closed on malformed, expired or broadened policy", () => {
   const invalid = [
     "not-json",
     JSON.stringify({ ...validCampaign, automaticSync: true }),
     JSON.stringify({ ...validCampaign, enabled: false }),
-    JSON.stringify({ ...validCampaign, maxAttempts: 9 }),
+    JSON.stringify({ ...validCampaign, maxAttempts: 8 }),
     JSON.stringify({ ...validCampaign, operations: ["discover", "web-html"] }),
     JSON.stringify({ ...validCampaign, operations: ["snapshot", "snapshot"] }),
     JSON.stringify({ ...validCampaign, expiresAt: "2026-11-22T12:00:00.000Z" }),

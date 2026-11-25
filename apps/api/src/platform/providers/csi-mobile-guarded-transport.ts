@@ -6,12 +6,15 @@ import {
   mobileFactsToProviderNormalizedData,
   parseMobileFilterLists,
   parseMobileMatchdays,
+  parseMobileMatchDetail,
   parseMobileParticipantRows,
   parseMobileScopeEcho,
   mobileScopeEchoMismatch,
   type CsiMobileProviderTransport,
   type CsiMobileSnapshotFacts,
   type MobileGroupScope,
+  type MobileMatchdayFacts,
+  type MobileParticipant,
   type MobileFetchLike,
 } from "@myteam/integrations";
 import { DomainError } from "../errors.js";
@@ -51,6 +54,10 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
     }
   }
 
+  function fieldValue<T>(field: { state: "present"; value: T } | { state: "missing" | "null" | "invalid" }): T | null {
+    return field.state === "present" ? field.value : null;
+  }
+
   return {
     async discover({ envelope, context }) {
       if (!context.actorSubject || context.actorSubject.trim() === "") {
@@ -72,7 +79,7 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
         leaseScope,
         options.cooldownSeconds,
         context.actorSubject,
-        { campaignId: options.campaign.campaignId, maxAttempts: options.campaign.maxAttempts },
+        { campaignId: options.campaign.campaignId },
         async () => {
           const client = createMobileCsiClient({
             maxRequests: 1,
@@ -141,7 +148,7 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
         `provider-snapshot:${scope.comitato}:${scope.campionato}:${scope.gruppo}:${scope.girone}:incontro_list`,
         options.cooldownSeconds,
         context.actorSubject,
-        { campaignId: options.campaign.campaignId, maxAttempts: options.campaign.maxAttempts },
+        { campaignId: options.campaign.campaignId },
         async () => {
           const client = createMobileCsiClient({
             maxRequests: 1,
@@ -163,7 +170,7 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
         `provider-snapshot:${scope.comitato}:${scope.campionato}:${scope.gruppo}:${scope.girone}:classifica`,
         options.cooldownSeconds,
         context.actorSubject,
-        { campaignId: options.campaign.campaignId, maxAttempts: options.campaign.maxAttempts },
+        { campaignId: options.campaign.campaignId },
         async () => {
           const client = createMobileCsiClient({
             maxRequests: 1,
@@ -193,6 +200,93 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
         acquiredAt: snapshot.acquiredAt,
         diagnostics: [],
       };
+    },
+    async refreshMatch({ scopeRef, matchRef, context }): Promise<CsiMobileSnapshotFacts> {
+      if (!context.actorSubject || context.actorSubject.trim() === "") {
+        throw new DomainError(401, "authentication_required");
+      }
+      let decoded: ReturnType<typeof csiMobileDiscoveryScopeFromRef>;
+      try {
+        decoded = csiMobileDiscoveryScopeFromRef(scopeRef);
+      } catch {
+        throw new DomainError(400, "provider_ref_invalid");
+      }
+      const { envelope, scope } = decoded;
+      if (envelope.kind !== "group" || scope.gruppo === undefined || scope.campionato === undefined || scope.girone === undefined
+        || context.now.getTime() >= Date.parse(options.campaign.expiresAt)
+        || !csiMobileCampaignAllowsSnapshot(options.campaign, {
+          comitato: scope.comitato,
+          gruppo: scope.gruppo,
+          campionato: scope.campionato,
+          girone: scope.girone,
+        }, context.now)) {
+        throw new DomainError(503, "provider_access_hold");
+      }
+      const groupScope: MobileGroupScope = {
+        comitato: scope.comitato,
+        gruppo: scope.gruppo,
+        campionato: scope.campionato,
+        girone: scope.girone,
+      };
+
+      return withCsiMobileLease(
+        options.pool,
+        `provider-match-detail:${scope.comitato}:${scope.campionato}:${scope.gruppo}:${scope.girone}:${matchRef}`,
+        options.cooldownSeconds,
+        context.actorSubject,
+        { campaignId: options.campaign.campaignId },
+        async () => {
+          const client = createMobileCsiClient({
+            maxRequests: 1,
+            ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+          });
+          const document = await client.getDiscovery("incontro_singolo", scope, { appVersion, incontro: matchRef });
+          requireEcho(document.json, scope as Required<typeof scope>);
+          const parsed = parseMobileMatchDetail(document.json);
+          if (parsed.data === null) throw new DomainError(502, "csi_mobile_match_not_parsable");
+
+          const homeCode = fieldValue(parsed.data.home.identity)?.value ?? null;
+          const awayCode = fieldValue(parsed.data.away.identity)?.value ?? null;
+          if (homeCode === null || awayCode === null) throw new DomainError(502, "csi_mobile_match_identity_missing");
+          const participants: MobileParticipant[] = [
+            {
+              code: homeCode,
+              name: fieldValue(parsed.data.home.name) ?? homeCode,
+              club: null,
+              logoUrl: fieldValue(parsed.data.home.logo),
+            },
+            {
+              code: awayCode,
+              name: fieldValue(parsed.data.away.name) ?? awayCode,
+              club: null,
+              logoUrl: fieldValue(parsed.data.away.logo),
+            },
+          ];
+          const matchday: MobileMatchdayFacts = {
+            sourceSurface: "mobile-api",
+            matchdayKey: "detail",
+            matchdayCodeRaw: { state: "missing" },
+            calendarDateRaw: parsed.data.calendarDateRaw,
+            matches: { state: "present", value: [parsed.data] },
+          };
+          const normalized = mobileFactsToProviderNormalizedData({
+            scope: groupScope,
+            participants,
+            matchdays: [matchday],
+            coverage: { participants: "complete", calendar: "complete" },
+            observedAt: document.fetchedAt,
+          });
+          if (!normalized.validAcquisition) throw new DomainError(502, "csi_mobile_match_incomplete");
+          return {
+            normalizedData: normalized.normalizedData,
+            validAcquisition: true,
+            officiality: normalized.officiality,
+            status: "available" as const,
+            acquiredAt: document.fetchedAt,
+            diagnostics: normalized.diagnostics.map(({ code, severity }) => ({ code, severity })),
+          };
+        },
+      );
     },
   };
 }

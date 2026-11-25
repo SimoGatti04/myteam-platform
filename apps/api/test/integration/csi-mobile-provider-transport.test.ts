@@ -19,7 +19,6 @@ const campaign = {
   scope,
   operations: ["discover", "snapshot"] as const,
   expiresAt: "2030-11-22T13:00:00.000Z",
-  maxAttempts: 1,
   automaticSync: false as const,
 };
 const adminHeaders = { authorization: "Bearer provider-admin" };
@@ -49,7 +48,7 @@ function verifier() {
   };
 }
 
-test("generic CSI mobile transport uses the campaign guard and durable shared attempt budget", { skip: !databaseUrl }, async () => {
+test("generic CSI mobile transport has no per-campaign request quota and keeps the shared guard", { skip: !databaseUrl }, async () => {
   const url = new URL(databaseUrl!);
   assert.ok(["localhost", "127.0.0.1", "::1"].includes(url.hostname));
   assert.ok(url.pathname.endsWith("_test"));
@@ -67,20 +66,20 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
 
   const calls = { count: 0 };
   const legacyCalls = { count: 0 };
-  const budgetCampaign = { ...campaign, maxAttempts: 8 };
+  const unlimitedCampaign = { ...campaign };
   const application = createApp({
     logger: false,
     pool,
     csiIngestionEnabled: true,
     providerNetworkEnabled: false,
     csiMobileNetworkEnabled: true,
-    csiMobileCampaignPolicy: budgetCampaign,
+    csiMobileCampaignPolicy: unlimitedCampaign,
     csiMobileCooldownSeconds: 0,
     csiMobileClient: new MobileCsiClient({ maxRequests: 1, fetchImpl: async () => {
       legacyCalls.count += 1;
       return new Response(JSON.stringify({ giornate_list: {} }), { status: 200, headers: { "content-type": "application/json" } });
     } }),
-    providerRegistry: createBootProviderRegistry({ pool, campaign: budgetCampaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
+    providerRegistry: createBootProviderRegistry({ pool, campaign: unlimitedCampaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
     verifyAdminToken: verifier(),
   });
   try {
@@ -96,7 +95,7 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
     assert.equal(first.json<{ page: { items: { ref: string; kind: string }[] } }>().page.items[0]?.kind, "sport");
     assert.equal(calls.count, 1);
 
-    for (let attempt = 2; attempt <= budgetCampaign.maxAttempts; attempt += 1) {
+    for (let attempt = 2; attempt <= 12; attempt += 1) {
       const response = await application.inject({
         method: "POST",
         url: "/api/v1/admin/integrations/providers/csi-mobile/discover",
@@ -104,7 +103,7 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
         payload: { parentRef, requestId: requestId() },
       });
       assert.equal(response.statusCode, 200, `attempt ${attempt}: ${response.payload}`);
-      assert.equal(calls.count, attempt, "each permitted generic acquisition consumes one durable attempt");
+      assert.equal(calls.count, attempt, "attempts remain allowed beyond the old campaign quota");
     }
 
     const binding = await application.inject({
@@ -126,10 +125,9 @@ test("generic CSI mobile transport uses the campaign guard and durable shared at
       headers: adminHeaders,
       payload: { seasonId, competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
-    assert.equal(legacy.statusCode, 429, legacy.payload);
-    assert.equal(legacy.json<{ error: string }>().error, "csi_mobile_campaign_budget_exhausted");
-    assert.equal(calls.count, 8, "the eighth generic attempt exhausts the campaign-wide budget");
-    assert.equal(legacyCalls.count, 0, "the ninth legacy acquisition shares the generic campaign budget and cannot bypass it");
+    assert.notEqual(legacy.statusCode, 429, legacy.payload);
+    assert.equal(calls.count, 12, "twelve generic acquisitions remain allowed");
+    assert.equal(legacyCalls.count, 1, "the legacy route uses the same guard but is not blocked by a campaign quota");
   } finally {
     await application.close();
     await pool.end();
@@ -150,8 +148,8 @@ test("a durable STOP is scoped to its CSI campaign and remains sticky for that c
   await adminPool.query(`CREATE SCHEMA "${schema}"`);
   const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
   await applyMigrations(pool);
-  const firstCampaign = { ...campaign, campaignId: `stopped-${randomUUID()}`, maxAttempts: 8 };
-  const nextCampaign = { ...campaign, campaignId: `reviewed-${randomUUID()}`, maxAttempts: 8 };
+  const firstCampaign = { ...campaign, campaignId: `stopped-${randomUUID()}` };
+  const nextCampaign = { ...campaign, campaignId: `reviewed-${randomUUID()}` };
   const failedCalls = { count: 0 };
   const stoppedApp = createApp({
     logger: false,
@@ -201,7 +199,7 @@ test("a durable STOP is scoped to its CSI campaign and remains sticky for that c
 
     const allowedNewCampaign = await post(nextApp);
     assert.equal(allowedNewCampaign.statusCode, 200, allowedNewCampaign.payload);
-    assert.equal(nextCalls.count, 1, "a newly reviewed campaign has its own STOP/budget identity");
+    assert.equal(nextCalls.count, 1, "a newly reviewed campaign has its own STOP identity");
 
     const stillAllowed = await post(nextApp);
     assert.equal(stillAllowed.statusCode, 200, stillAllowed.payload);
@@ -278,7 +276,6 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     scope,
     operations: ["snapshot"] as const,
     expiresAt: "2030-11-22T13:00:00.000Z",
-    maxAttempts: 1,
     automaticSync: false as const,
   };
   const application = createApp({
@@ -381,7 +378,6 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     ...campaign,
     campaignId: `snapshot-data-${randomUUID()}`,
     operations: ["snapshot"] as const,
-    maxAttempts: 8,
   };
   const calls: string[] = [];
   const legacyCalls = { count: 0 };
@@ -513,6 +509,7 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     assert.deepEqual(result.participants.map(({ ref }) => ref), ["team-2", "team-1"], "snapshot summary is ordered by display name");
     assert.deepEqual(calls, ["incontro_list", "classifica"]);
     await new Promise((resolve) => setTimeout(resolve, 1_100));
+    await pool.query("DELETE FROM provider_snapshots WHERE binding_id IS NULL");
     participantMismatch = true;
     const inconsistent = await application.inject({
       method: "POST",
@@ -570,7 +567,6 @@ test("CSI snapshot confirmation imports, binds and applies through sync-now with
   const snapshotCampaign = {
     ...campaign,
     campaignId: `vertical-${randomUUID()}`,
-    maxAttempts: 4,
   };
   const calls: string[] = [];
   const mobileFetch: MobileFetchLike = async (input) => {
@@ -635,7 +631,7 @@ test("CSI snapshot confirmation imports, binds and applies through sync-now with
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "csi-mobile", sourceRef: { ref: groupRef }, snapshotId: snapshot.snapshotId,
-        seasonId, ourParticipantRef: "team-1", timeZone: "Mars/Olympus",
+        seasonId, ourParticipantRef: "team-1", confirmedSchedule: true, timeZone: "Mars/Olympus",
         competitionMetadata: { name: "CSI Test Competition", category: "league", isOfficial: true },
         requestId: randomUUID(),
       },
@@ -647,7 +643,7 @@ test("CSI snapshot confirmation imports, binds and applies through sync-now with
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "csi-mobile", sourceRef: { ref: groupRef }, snapshotId: snapshot.snapshotId,
-        seasonId, ourParticipantRef: "team-1",
+        seasonId, ourParticipantRef: "team-1", confirmedSchedule: true,
         competitionMetadata: { name: "CSI Test Competition", category: "league", isOfficial: true },
         timeZone: "Europe/Rome",
         requestId: randomUUID(),
@@ -717,7 +713,7 @@ test("an unusable generic discovery response opens a durable campaign STOP befor
   const pool = new Pool({ connectionString: databaseUrl, options: `-c search_path=${schema}` });
   await applyMigrations(pool);
 
-  const invalidCampaign = { ...campaign, campaignId: `invalid-${randomUUID()}`, maxAttempts: 8 };
+  const invalidCampaign = { ...campaign, campaignId: `invalid-${randomUUID()}` };
   const calls = { count: 0 };
   const application = createApp({
     logger: false,
@@ -819,7 +815,6 @@ test("generic CSI mobile acquisition stops durably for every source anomaly", { 
     const anomalyCampaign = {
       ...campaign,
       campaignId: `anomaly-${anomaly.name}-${randomUUID()}`,
-      maxAttempts: 8,
     };
     const firstCalls = { count: 0 };
     const firstApp = createApp({

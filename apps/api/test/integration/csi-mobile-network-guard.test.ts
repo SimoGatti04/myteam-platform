@@ -17,7 +17,6 @@ const campaignPolicy = {
   scope: { committeeCode: "0001", sportCode: "G0001", competitionCode: "C0001", groupCode: "F" },
   operations: ["discover", "snapshot"] as const,
   expiresAt: "2030-11-22T13:00:00.000Z",
-  maxAttempts: 8,
   automaticSync: false as const,
 };
 
@@ -279,7 +278,7 @@ test("the in-flight lease is global across distinct campaigns", { skip: !databas
   const secondApp = app(data, {
     networkEnabled: true,
     cooldownSeconds: 0,
-    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls, 20),
     policy: { ...campaignPolicy, campaignId: "offline-second-campaign" },
   });
   try {
@@ -420,7 +419,7 @@ test("the global gap also blocks a different binding and expires on the journal 
   const secondApplication = app(data, {
     networkEnabled: true,
     cooldownSeconds: 300,
-    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls, 20),
     policy: { ...campaignPolicy, campaignId: "offline-cooldown-second-campaign" },
   });
   try {
@@ -474,7 +473,7 @@ for (const sourceSucceeded of [true, false]) {
     const second = app(data, {
       networkEnabled: true,
       cooldownSeconds: 0,
-      client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+      client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls, 20),
     });
     try {
       await bindMobile(first, data);
@@ -536,35 +535,38 @@ test("legacy attempt rows without an outcome fail closed after journal upgrade",
   }
 });
 
-test("campaign attempt budget persists across app restarts", { skip: !databaseUrl }, async () => {
+test("campaign has no per-campaign attempt quota across app restarts", { skip: !databaseUrl }, async () => {
   const data = await fixture();
-  const policy = { ...campaignPolicy, campaignId: "offline-budget-one-attempt", maxAttempts: 1 };
+  const policy = { ...campaignPolicy, campaignId: "offline-no-campaign-quota" };
   const firstCalls = { calls: 0 };
   const first = app(data, {
     networkEnabled: true,
     cooldownSeconds: 0,
     policy,
-    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), firstCalls),
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), firstCalls, 20),
   });
   const secondCalls = { calls: 0 };
   const second = app(data, {
     networkEnabled: true,
     cooldownSeconds: 0,
     policy,
-    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls),
+    client: stubClient(async () => new Response(JSON.stringify(calendarBody()), { status: 200 }), secondCalls, 20),
   });
   try {
     await bindMobile(first, data);
     const payload = { seasonId: data.seasonId, competitionId: data.competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" };
-    const accepted = await first.inject({ method: "POST", url: previewPath, headers, payload });
-    assert.equal(accepted.statusCode, 200, accepted.payload);
-    assert.equal(firstCalls.calls, 1);
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const response = await first.inject({ method: "POST", url: previewPath, headers, payload });
+      assert.equal(response.statusCode, 200, response.payload);
+      assert.equal(firstCalls.calls, attempt);
+    }
     await first.close();
 
-    const exhausted = await second.inject({ method: "POST", url: previewPath, headers, payload });
-    assert.equal(exhausted.statusCode, 429, exhausted.payload);
-    assert.equal(exhausted.json<{ error: string }>().error, "csi_mobile_campaign_budget_exhausted");
-    assert.equal(secondCalls.calls, 0, "a new app/client cannot reset a campaign's persisted attempt budget");
+    for (let attempt = 1; attempt <= 5; attempt += 1) {
+      const response = await second.inject({ method: "POST", url: previewPath, headers, payload });
+      assert.equal(response.statusCode, 200, response.payload);
+      assert.equal(secondCalls.calls, attempt, "a new instance and ten total attempts remain allowed");
+    }
   } finally {
     await first.close();
     await second.close();

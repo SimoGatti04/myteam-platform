@@ -16,10 +16,12 @@ import type {
   ProviderDiscoveryItem,
   ProviderDiscoveryPage,
   ProviderDiscoveryRequest,
+  ProviderMatchRefreshRequest,
   ProviderSnapshot,
   ProviderSnapshotRequest,
 } from "../contracts/provider.js";
 import { CSI_MOBILE_COMMITTEE_BOOTSTRAP, CSI_MOBILE_COMMITTEE_BOOTSTRAP_AS_OF } from "./mobile/committee-bootstrap.js";
+import { ProviderAccessHoldError } from "./hold-transport.js";
 
 export const CSI_MOBILE_PROVIDER_ID = "csi-mobile";
 /** Conservative, versioned manifest: every value is a documented fact category. */
@@ -48,6 +50,11 @@ export interface CsiMobileProviderTransport {
     readonly diagnostics: readonly ProviderDiagnostic[];
   }>;
   snapshot(input: { readonly scopeRef: string; readonly context: ProviderContext }): Promise<CsiMobileSnapshotFacts>;
+  refreshMatch?(input: {
+    readonly scopeRef: string;
+    readonly matchRef: string;
+    readonly context: ProviderContext;
+  }): Promise<CsiMobileSnapshotFacts>;
 }
 
 export interface CsiMobileRefEnvelope {
@@ -155,6 +162,22 @@ export function createCsiMobileProviderAdapter(transport: CsiMobileProviderTrans
         officiality: facts.officiality,
         categories: [...capabilities().categories],
         attributes: [...capabilities().attributes],
+        normalizedData: facts.normalizedData,
+      };
+    },
+    async refreshMatch(context: ProviderContext, request: ProviderMatchRefreshRequest): Promise<ProviderSnapshot> {
+      if (!transport.refreshMatch) throw new ProviderAccessHoldError("snapshot");
+      const facts = await transport.refreshMatch({ scopeRef: request.scopeRef, matchRef: request.matchRef, context });
+      return {
+        providerId: CSI_MOBILE_PROVIDER_ID,
+        externalReferences: [request.matchRef],
+        acquiredAt: facts.acquiredAt ?? context.now.toISOString(),
+        status: facts.status,
+        diagnostics: [...facts.diagnostics],
+        validAcquisition: facts.validAcquisition,
+        officiality: facts.officiality,
+        categories: capabilities().categories,
+        attributes: capabilities().attributes,
         normalizedData: facts.normalizedData,
       };
     },

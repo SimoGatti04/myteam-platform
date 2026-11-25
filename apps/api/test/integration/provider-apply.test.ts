@@ -74,7 +74,7 @@ function buildAdapter(phase: () => PhaseFacts | null): ProviderAdapter {
   };
 }
 
-test("A4.5 apply: official report applies certain facts, retires excess LIVE, keeps admin and stays idempotent", {
+test("A4.5 apply: official provider results apply while events stay candidates and calendar facts apply", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -122,7 +122,7 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "group-1" }, snapshotId,
-        seasonId, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(imported.statusCode, 201, imported.payload);
@@ -204,13 +204,13 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
       "SELECT source_kind, minute FROM match_events WHERE match_id=$1 AND scorer_subject_id=$2 AND retired_at IS NULL",
       [matchId, mario],
     );
-    assert.deepEqual(liveGoal.rows[0], { source_kind: "external_official", minute: 10 });
+    assert.deepEqual(liveGoal.rows[0], { source_kind: "live_command", minute: 10 });
 
     const retired = await pool.query<{ id: string }>(
       "SELECT id FROM match_events WHERE id=ANY($1::uuid[]) AND retired_at IS NOT NULL ORDER BY id",
       [[excessLiveGoal, excessLiveCard]],
     );
-    assert.equal(retired.rowCount, 2);
+    assert.equal(retired.rowCount, 0);
 
     const admin = await pool.query<{ source_kind: string; retired_at: Date | null }>(
       "SELECT source_kind, retired_at FROM match_events WHERE id=$1", [adminGoal],
@@ -220,21 +220,22 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
     const link = await pool.query<{ internal_id: string }>(
       "SELECT l.internal_id FROM provider_external_links l WHERE l.entity_kind='event' AND l.external_ref='pg1'",
     );
-    assert.equal(link.rowCount, 1);
+    assert.equal(link.rowCount, 0);
 
     const authority = await pool.query<{ field_name: string; source_kind: string }>(
       "SELECT field_name, source_kind FROM csi_field_authority WHERE entity_type='match' AND entity_id=$1 ORDER BY field_name",
       [matchId],
     );
     assert.deepEqual(authority.rows.map((row) => [row.field_name, row.source_kind]), [
-      ["events", "external_official"], ["playedAtUtc", "external_official"], ["result", "external_official"],
+      ["playedAtUtc", "external_official"],
+      ["result", "external_official"],
     ]);
 
-    // Public read model excludes retired events.
+    // Candidate event matching never changes the public Core event stream.
     const publicEvents = await pool.query(
       `SELECT 1 FROM (SELECT * FROM match_events WHERE retired_at IS NULL) e WHERE e.match_id=$1`, [matchId],
     );
-    assert.equal(publicEvents.rowCount, 2);
+    assert.equal(publicEvents.rowCount, 4);
 
     // Replay of the same official report must not duplicate events or links.
     const runTwo = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
@@ -243,11 +244,11 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
     const activeAfterReplay = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
     );
-    assert.equal(activeAfterReplay.rows[0]!.count, "2");
+    assert.equal(activeAfterReplay.rows[0]!.count, "4");
     const links = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM provider_external_links WHERE entity_kind='event'", [],
     );
-    assert.equal(links.rows[0]!.count, "1");
+    assert.equal(links.rows[0]!.count, "0");
 
     // Active LIVE session: the fence blocks the apply and records a conflict.
     await pool.query(
@@ -269,7 +270,7 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
     );
     assert.equal(fenceConflict.rowCount, 1);
 
-    // Owner released the match: the official score now applies.
+    // Releasing LIVE permits official provider results again.
     await pool.query("UPDATE live_sessions SET state='terminated', ended_at=now(), ended_by='a45-admin', termination='owner' WHERE match_id=$1", [matchId]);
     const runReleased = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
     const released = await service.executeSyncRun("a45-admin", runReleased.runId);
@@ -291,7 +292,7 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
     const stillActive = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
     );
-    assert.equal(stillActive.rows[0]!.count, "2");
+    assert.equal(stillActive.rows[0]!.count, "4");
   } finally {
     if (app) await app.close();
     if (pool) { await pool.end(); }
@@ -300,7 +301,7 @@ test("A4.5 apply: official report applies certain facts, retires excess LIVE, ke
   }
 });
 
-test("A4.5 apply: ambiguous components and incomplete manifests never remove LIVE events", {
+test("A4.5 apply: candidate event components never remove or promote LIVE events", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -350,10 +351,8 @@ test("A4.5 apply: ambiguous components and incomplete manifests never remove LIV
     await pool.query("INSERT INTO players (id, display_name) VALUES ($1,'Mario Rossi')", [playerId]);
     const subjectId = randomUUID();
     await pool.query("INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1,$2,$3)", [subjectId, matchId, playerId]);
-    const goalEventIds: string[] = [];
     for (const minute of [11, 12]) {
       const eventId = randomUUID();
-      goalEventIds.push(eventId);
       await pool.query(
         `INSERT INTO match_events
           (id, match_id, kind, team_side, credited_side, subtype, period, minute, scorer_subject_id, source_kind, recorded_by)
@@ -407,7 +406,7 @@ test("A4.5 apply: ambiguous components and incomplete manifests never remove LIV
       bindingId, competitionId, snapshotId, providerId: "stub-mobile", actorSubject: "a45-admin",
     });
     assert.equal(outcome.appliedMatches, 1);
-    assert.equal(outcome.conflicts, 2);
+    assert.equal(outcome.conflicts, 0);
 
     const active = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
@@ -415,43 +414,12 @@ test("A4.5 apply: ambiguous components and incomplete manifests never remove LIV
     assert.equal(active.rows[0]!.count, "3");
     const card = await pool.query<{ retired_at: Date | null }>("SELECT retired_at FROM match_events WHERE id=$1", [liveCard]);
     assert.equal(card.rows[0]!.retired_at, null);
-    const conflicts = await pool.query<{ category: string; reason_code: string }>(
-      "SELECT category, reason_code FROM provider_conflicts ORDER BY category",
-    );
-    assert.deepEqual(conflicts.rows.map((row) => [row.category, row.reason_code]), [
-      ["goal", "ambiguous_event_match"], ["yellow_card", "manifest_incomplete"],
-    ]);
+    const conflicts = await pool.query("SELECT 1 FROM provider_conflicts");
+    assert.equal(conflicts.rowCount, 0);
+    const links = await pool.query("SELECT 1 FROM provider_external_links WHERE entity_kind='event'");
+    assert.equal(links.rowCount, 0);
     const result = await pool.query<{ team_score: number }>("SELECT team_score FROM match_results WHERE match_id=$1", [matchId]);
     assert.equal(result.rows[0]!.team_score, 3);
-
-    // The admin resolves the ambiguous component by choosing the pairing; the
-    // resolution applies only the listed candidates and is audited.
-    const service = new ProviderService(pool, { list: () => [], resolve: () => { throw new Error("unused"); } }, {
-      networkEnabled: false, offlineProviderIds: new Set(["stub-mobile"]),
-    });
-    const pending = await service.listConflicts(competitionId);
-    const goalConflict = pending.find((conflict) => conflict.reasonCode === "ambiguous_event_match")!;
-    const resolved = await service.resolveConflict({ subject: "a45-admin" }, goalConflict.id, {
-      expectedRevision: 0,
-      resolution: {
-        assignments: [
-          { providerRef: "pg1", localEventId: goalEventIds[0]! },
-          { providerRef: "pg2", localEventId: goalEventIds[1]! },
-        ],
-      },
-      reason: "scelta admin sui due gol ravvicinati",
-      requestId: randomUUID(),
-    });
-    assert.equal(resolved.state, "resolved");
-    const confirmed = await pool.query<{ source_kind: string }>(
-      "SELECT source_kind FROM match_events WHERE id=ANY($1::uuid[]) ORDER BY id",
-      [goalEventIds],
-    );
-    assert.deepEqual(confirmed.rows.map((row) => row.source_kind), ["external_official", "external_official"]);
-    const audit = await pool.query<{ count: string }>(
-      "SELECT count(*)::text FROM audit_events WHERE operation='provider_conflict_resolved_assignment'",
-    );
-    assert.equal(audit.rows[0]!.count, "2");
   } finally {
     if (pool) await pool.end();
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -459,7 +427,7 @@ test("A4.5 apply: ambiguous components and incomplete manifests never remove LIV
   }
 });
 
-test("A4.5a apply: home/away score pairs orient our matches and support third parties", {
+test("A4.5a apply: official score pairs are applied and third-party scores remain valid", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -491,7 +459,7 @@ test("A4.5a apply: home/away score pairs orient our matches and support third pa
     const thirdParty = randomUUID();
     const insertMatch = (id: string, home: string, away: string) => db.query(
       `INSERT INTO matches (id,season_id,competition_id,home_participant_id,away_participant_id,is_official,status)
-       VALUES ($1,$2,$3,$4,$5,true,'completed')`,
+       VALUES ($1,$2,$3,$4,$5,true,'unknown')`,
       [id, seasonId, competitionId, home, away],
     );
     await insertMatch(ownHome, teamA, teamB);
@@ -546,17 +514,17 @@ test("A4.5a apply: home/away score pairs orient our matches and support third pa
     const playedAtUtc = new Date().toISOString();
     const snapshotId = await insertSnapshot([
       {
-        matchRef: "m-own-home", playedAtUtc, officiality: "confirmed", manifest,
+        matchRef: "m-own-home", status: "completed", playedAtUtc, officiality: "confirmed", manifest,
         score: { homeRef: "team-a", awayRef: "team-b", homeScore: 3, awayScore: 1 },
         events: { goal: [], yellow_card: [] },
       },
       {
-        matchRef: "m-own-away", playedAtUtc, officiality: "confirmed", manifest,
+        matchRef: "m-own-away", status: "completed", playedAtUtc, officiality: "confirmed", manifest,
         score: { homeRef: "team-b", awayRef: "team-a", homeScore: 2, awayScore: 0 },
         events: { goal: [], yellow_card: [] },
       },
       {
-        matchRef: "m-third", playedAtUtc, officiality: "confirmed", manifest,
+        matchRef: "m-third", status: "completed", playedAtUtc, officiality: "confirmed", manifest,
         score: { homeRef: "team-c", awayRef: "team-d", homeScore: 1, awayScore: 1 },
         events: { goal: [], yellow_card: [] },
       },
@@ -568,60 +536,26 @@ test("A4.5a apply: home/away score pairs orient our matches and support third pa
     assert.equal(outcome.appliedMatches, 3);
     assert.equal(outcome.conflicts, 0);
 
-    const rows = await db.query<{
-      match_id: string; team_score: number | null; opponent_score: number | null;
-      home_score: number | null; away_score: number | null;
-    }>("SELECT match_id,team_score,opponent_score,home_score,away_score FROM match_results ORDER BY match_id");
-    const byMatch = new Map(rows.rows.map((row) => [row.match_id, row]));
-    assert.deepEqual(byMatch.get(ownHome), {
-      match_id: ownHome, team_score: 3, opponent_score: 1, home_score: 3, away_score: 1,
-    });
-    assert.deepEqual(byMatch.get(ownAway), {
-      match_id: ownAway, team_score: 0, opponent_score: 2, home_score: 2, away_score: 0,
-    });
-    assert.deepEqual(byMatch.get(thirdParty), {
-      match_id: thirdParty, team_score: null, opponent_score: null, home_score: 1, away_score: 1,
-    });
-
-    // Swapped refs, a wrong side and the legacy shape on a third-party match
-    // are conflicts: no score row may change.
-    const mismatchSnapshot = await insertSnapshot([
-      {
-        matchRef: "m-own-home", playedAtUtc, officiality: "confirmed", manifest,
-        score: { homeRef: "team-b", awayRef: "team-a", homeScore: 9, awayScore: 9 },
-        events: { goal: [], yellow_card: [] },
-      },
-      {
-        matchRef: "m-own-away", playedAtUtc, officiality: "confirmed", manifest,
-        score: { homeRef: "team-a", awayRef: "team-b", homeScore: 9, awayScore: 9 },
-        events: { goal: [], yellow_card: [] },
-      },
-      {
-        matchRef: "m-third", playedAtUtc, officiality: "confirmed", manifest,
-        score: { team: 9, opponent: 0 },
-        events: { goal: [], yellow_card: [] },
-      },
-    ]);
-    const mismatches = await applyProviderSnapshot(db, {
-      bindingId, competitionId, snapshotId: mismatchSnapshot, providerId: "stub-mobile", actorSubject: "a45-admin",
-    });
-    assert.equal(mismatches.appliedMatches, 0);
-    assert.equal(mismatches.conflicts, 3);
-
-    const unchanged = await db.query<{
-      match_id: string; team_score: number | null; opponent_score: number | null;
-      home_score: number | null; away_score: number | null;
-    }>("SELECT match_id,team_score,opponent_score,home_score,away_score FROM match_results ORDER BY match_id");
-    assert.deepEqual(unchanged.rows, rows.rows);
-
-    const conflicts = await db.query<{ reason_code: string }>(
-      "SELECT reason_code FROM provider_conflicts WHERE category='score' ORDER BY reason_code",
+    const results = await db.query<{ team_score: number | null; opponent_score: number | null; home_score: number | null; away_score: number | null }>(
+      "SELECT team_score, opponent_score, home_score, away_score FROM match_results ORDER BY match_id",
     );
-    assert.deepEqual(conflicts.rows.map((row) => row.reason_code), [
-      "score_legacy_third_party_unsupported",
-      "score_participant_orientation_mismatch",
-      "score_participant_orientation_mismatch",
-    ]);
+    assert.equal(results.rowCount, 3);
+    assert.deepEqual(
+      results.rows
+        .map((row) => [row.team_score, row.opponent_score, row.home_score, row.away_score])
+        .sort((a, b) => (a[0] ?? -1) - (b[0] ?? -1)),
+      [
+      [null, null, 1, 1],
+      [0, 2, 2, 0],
+      [3, 1, 3, 1],
+      ],
+    );
+    const statuses = await db.query<{ status: string; count: string }>(
+      "SELECT status, count(*)::text AS count FROM matches GROUP BY status",
+    );
+    assert.deepEqual(statuses.rows, [{ status: "completed", count: "3" }]);
+    const conflicts = await db.query("SELECT 1 FROM provider_conflicts");
+    assert.equal(conflicts.rowCount, 0);
   } finally {
     if (pool) await pool.end();
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -799,7 +733,7 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     assert.equal(afterFirst.played_on, "2026-12-01");
     assert.equal(afterFirst.played_at_utc?.toISOString(), "2026-12-01T19:45:00.000Z");
     assert.equal(afterFirst.scheduled_at?.toISOString(), "2026-12-01T19:45:00.000Z");
-    assert.equal(afterFirst.schedule_revision, 1);
+    assert.equal(afterFirst.schedule_revision, 2);
 
     const afterFirstAway = await readMatch(awayMatch);
     assert.equal(afterFirstAway.scheduled_date, "2026-12-02");
@@ -808,7 +742,7 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     assert.equal(afterFirstAway.played_on, "2026-12-02");
     assert.equal(afterFirstAway.played_at_utc?.toISOString(), "2026-12-02T17:15:00.000Z");
     assert.equal(afterFirstAway.scheduled_at?.toISOString(), "2026-12-02T17:15:00.000Z");
-    assert.equal(afterFirstAway.schedule_revision, 1);
+    assert.equal(afterFirstAway.schedule_revision, 2);
 
     const history = await db.query<{
       source_kind: string; scheduled_date: string; scheduled_time: string; venue: string; schedule_revision: number; status: string;
@@ -819,7 +753,7 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     );
     assert.deepEqual(history.rows[0], {
       source_kind: "external_official", scheduled_date: "2026-12-01", scheduled_time: "20:45",
-      venue: "New Ground", schedule_revision: 1, status: "scheduled",
+      venue: "New Ground", schedule_revision: 2, status: "scheduled",
     });
 
     const authority = await db.query<{ field_name: string; source_kind: string; is_admin_override: boolean }>(
@@ -831,7 +765,6 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     for (const field of ["scheduledDate", "scheduledTime", "venue", "playedOn", "playedAtUtc"]) {
       assert.deepEqual(authorityByField.get(field), { field_name: field, source_kind: "external_official", is_admin_override: false });
     }
-    assert.equal(authorityByField.get("result")?.is_admin_override, false);
 
     const audit = await db.query<{ operation: string }>(
       "SELECT operation FROM audit_events WHERE entity_id=$1 ORDER BY recorded_at, id",
@@ -860,7 +793,7 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     assert.equal(afterSecond.venue, "New Ground");
     assert.equal(afterSecond.played_on, "2026-12-01");
     assert.equal(afterSecond.played_at_utc?.toISOString(), "2026-12-01T19:45:00.000Z");
-    assert.equal(afterSecond.schedule_revision, 2);
+    assert.equal(afterSecond.schedule_revision, 3);
 
     // An explicit admin correction establishes per-field authority.
     app = createApp({
@@ -875,7 +808,7 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
       method: "POST", url: `/api/v1/admin/matches/${ownMatch}/reschedule`,
       headers: { authorization: "Bearer a45-admin" },
       payload: {
-        expectedRevision: 2,
+        expectedRevision: 3,
         scheduledDate: "2026-12-03",
         scheduledTime: "21:00",
         venue: "Admin Ground",
@@ -922,8 +855,17 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
       { category: "venue", reason_code: "admin_override_protected" },
     ]);
 
-    // A TBD match cannot receive a calendar from a provider that cannot attest
-    // a status transition; a time without a date is a localized conflict too.
+    // Place this legacy fixture before the binding cutoff to exercise the
+    // late-binding protection independently of the normal apply above.
+    await db.query(
+      `UPDATE matches SET created_at=(SELECT cutoff_at_utc FROM provider_bindings WHERE id=$2) - interval '1 second'
+       WHERE id=$1`,
+      [cutoffMatch, bindingId],
+    );
+
+    // An attested calendar can promote a TBD match to scheduled. A time without
+    // a date remains a localized conflict, and late-bound fields keep values
+    // that predate the provider binding.
     const fourth = await insertSnapshot([
       {
         matchRef: "m-tbd",
@@ -950,10 +892,11 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
       },
     ]);
     const fourthOutcome = await apply(fourth);
-    assert.equal(fourthOutcome.appliedMatches, 0);
+    assert.equal(fourthOutcome.appliedMatches, 2);
     assert.equal(fourthOutcome.conflicts, 3);
     const tbd = await readMatch(tbdMatch);
-    assert.equal(tbd.scheduled_date, null);
+    assert.equal(tbd.status, "scheduled");
+    assert.equal(tbd.scheduled_date, "2026-12-10");
     assert.equal(tbd.scheduled_time, null);
     const postponed = await readMatch(postponedMatch);
     assert.equal(postponed.scheduled_date, null);
@@ -961,17 +904,14 @@ test("A4.5a apply: attested calendar, venue and effective date honour admin auth
     const cutoffRow = await readMatch(cutoffMatch);
     assert.equal(cutoffRow.scheduled_date, "2026-11-01");
     assert.equal(cutoffRow.venue, "Old Cutoff");
-    const cutoffConflict = await db.query<{ reason_code: string }>(
-      "SELECT reason_code FROM provider_conflicts WHERE match_id=$1 AND category='match'",
-      [cutoffMatch],
-    );
-    assert.deepEqual(cutoffConflict.rows.map((row) => row.reason_code), ["cutoff_ambiguous"]);
+    assert.equal(cutoffRow.played_on, "2026-11-15");
     const localized = await db.query<{ reason_code: string }>(
-      "SELECT reason_code FROM provider_conflicts WHERE category='schedule' AND reason_code IN ('to_be_scheduled_match_has_no_date','scheduled_time_requires_date') ORDER BY reason_code",
+      "SELECT reason_code FROM provider_conflicts WHERE category='schedule' ORDER BY reason_code",
     );
     assert.deepEqual(localized.rows.map((row) => row.reason_code), [
+      "admin_override_protected",
+      "pre_binding_value_protected",
       "scheduled_time_requires_date",
-      "to_be_scheduled_match_has_no_date",
     ]);
 
     // Readback with a fresh connection pool (same schema) after the writes.

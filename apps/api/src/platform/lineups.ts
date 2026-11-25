@@ -318,15 +318,18 @@ export async function patchMatchLineup(
     );
     const byId = new Map(entries.rows.map((entry) => [entry.subject_id, { ...entry }]));
     const changedIds = new Set<string>();
+    const removedSubjects = new Set<string>();
     for (const change of input.changes) {
       if (changedIds.has(change.subjectId)) throw new DomainError(400, "lineup_subject_duplicated");
       changedIds.add(change.subjectId);
       const entry = byId.get(change.subjectId);
       if (!entry) throw new DomainError(404, "lineup_subject_not_found");
+      const wasPresent = entry.present;
       if (change.present !== undefined) entry.present = change.present;
       if (change.starter !== undefined) entry.starter = change.starter;
       if (change.jerseyNumber !== undefined) entry.jersey_number = change.jerseyNumber;
       if (entry.starter && !entry.present) throw new DomainError(400, "lineup_starter_must_be_present");
+      if (wasPresent && change.present === false) removedSubjects.add(change.subjectId);
     }
     const seenNumbers = new Set<number>();
     for (const entry of byId.values()) {
@@ -369,6 +372,30 @@ export async function patchMatchLineup(
         `INSERT INTO match_lineup_entries (lineup_id, match_id, player_id, subject_id, sort_order, present, starter, jersey_number)
          VALUES ($1, $2, NULL, $3, $4, true, false, $5)`,
         [lineupId, input.matchId, subjectId, order++, extra.jerseyNumber ?? null],
+      );
+    }
+    if (removedSubjects.size > 0) {
+      const subjectIds = [...removedSubjects];
+      // Removing a convocato also removes match-specific participation data.
+      // Event rows remain separate sports history and are not rewritten here.
+      const intervals = await client.query(
+        `DELETE FROM match_participation_intervals
+         WHERE match_id=$1 AND lineup_subject_id = ANY($2::uuid[])`,
+        [input.matchId, subjectIds],
+      );
+      const facts = await client.query(
+        `DELETE FROM match_participation_facts
+         WHERE match_id=$1 AND lineup_subject_id = ANY($2::uuid[])`,
+        [input.matchId, subjectIds],
+      );
+      await client.query(
+        `INSERT INTO audit_events (id, entity_type, entity_id, operation, source_kind, actor_subject, reason, changes)
+         VALUES ($1, 'match_lineup', $2, 'match_lineup_participation_cleared', 'admin_correction', $3, $4, $5::jsonb)`,
+        [randomUUID(), lineupId, input.actor.subject, reason, JSON.stringify({
+          subjectIds,
+          deletedIntervals: intervals.rowCount ?? 0,
+          deletedFacts: facts.rowCount ?? 0,
+        })],
       );
     }
     await client.query(

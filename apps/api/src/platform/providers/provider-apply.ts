@@ -1,25 +1,17 @@
 /**
- * A4.5 — apply one stored provider snapshot to the Core.
+ * A4.5 — apply attested calendar facts from one stored provider snapshot.
  *
  * Rules implemented here come from implementation/04-provider-csi.md §A4.5:
- *  - validity and officiality are separate; unofficial/unknown reports never
- *    mutate sport data;
+ *  - provider results and events remain candidates until an Admin confirms
+ *    them in the individual match detail;
  *  - the LIVE owner must have released the match (no active session);
- *  - per-field precedence is admin > provider official > LIVE;
- *  - a supported, complete category with an empty list means zero official
- *    events, unsupported/incomplete categories keep LIVE events untouched;
- *  - ambiguous components go to the conflict queue, certain subsets still apply;
- *  - score stays an autonomous field, never derived from goal counting.
+ *  - each schedule field respects Admin authority and late-binding protection;
+ *  - archived matches are not recreated or updated by a provider snapshot.
  */
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
-import { classifyCutoffEligibility } from "./provider-cutoff.js";
-import {
-  matchGroup,
-  type MatchableCandidate,
-  type MatchableFact,
-  type ProviderEventSide,
-} from "./provider-matchday.js";
+import { isUsableCsiCrestUrl } from "@myteam/integrations";
+import type { ProviderEventSide } from "./provider-matchday.js";
 
 export type ProviderSupport = "complete" | "incomplete" | "unsupported";
 
@@ -44,7 +36,12 @@ export type ProviderScoreFact =
 
 export interface ProviderMatchFacts {
   readonly matchRef: string;
+  /** Provider-attested Core status. Omission keeps the stored status. */
+  readonly status: "scheduled" | "completed" | null;
   readonly officiality: "confirmed" | "unconfirmed" | "unknown" | null;
+  /** Provider-attested round identity. The pair is always present or absent together. */
+  readonly matchdayPhase: "andata" | "ritorno" | null;
+  readonly matchdayNumber: number | null;
   /** Certain effective kickoff instant, only when the provider attests it. */
   readonly playedAtUtc: string | null;
   /** Effective (played) calendar date, date-only. */
@@ -94,6 +91,12 @@ function parseOptionalVenue(value: unknown): string | null {
   return trimmed;
 }
 
+function parseOptionalStatus(value: unknown): ProviderMatchFacts["status"] {
+  if (value === undefined || value === null) return null;
+  if (value !== "scheduled" && value !== "completed") invalid();
+  return value;
+}
+
 function parseOptionalInstant(value: unknown): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== "string") invalid();
@@ -101,6 +104,20 @@ function parseOptionalInstant(value: unknown): string | null {
   if (!Number.isFinite(instant.getTime())) invalid();
   return instant.toISOString();
 }
+
+function parseMatchdayPair(
+  phaseRaw: unknown,
+  numberRaw: unknown,
+): { matchdayPhase: "andata" | "ritorno" | null; matchdayNumber: number | null } {
+  const phaseAbsent = phaseRaw === undefined || phaseRaw === null;
+  const numberAbsent = numberRaw === undefined || numberRaw === null;
+  if (phaseAbsent && numberAbsent) return { matchdayPhase: null, matchdayNumber: null };
+  if (phaseAbsent || numberAbsent) invalid();
+  if (phaseRaw !== "andata" && phaseRaw !== "ritorno") invalid();
+  if (typeof numberRaw !== "number" || !Number.isInteger(numberRaw) || numberRaw < 1 || numberRaw > 999) invalid();
+  return { matchdayPhase: phaseRaw, matchdayNumber: numberRaw };
+}
+
 const EVENT_KINDS = ["goal", "yellow_card", "red_card"] as const;
 type EventKind = (typeof EVENT_KINDS)[number];
 
@@ -188,9 +205,13 @@ export function parseProviderFacts(data: unknown): ProviderMatchFacts[] {
       if (!Array.isArray(list)) invalid();
       events[kind] = list.map(parseEventFact);
     }
+    const matchday = parseMatchdayPair(fact.matchdayPhase, fact.matchdayNumber);
     return {
       matchRef: fact.matchRef.trim(),
+      status: parseOptionalStatus(fact.status),
       officiality: officiality as ProviderMatchFacts["officiality"],
+      matchdayPhase: matchday.matchdayPhase,
+      matchdayNumber: matchday.matchdayNumber,
       playedAtUtc: parseOptionalInstant(fact.playedAtUtc),
       playedOn: parseOptionalDate(fact.playedOn),
       scheduledDate: parseOptionalDate(fact.scheduledDate),
@@ -222,24 +243,10 @@ export interface ApplySnapshotResult {
   readonly skipped: number;
 }
 
-function normaliseName(value: string): string {
-  return value
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
 interface LocalEventRow extends QueryResultRow {
   id: string; kind: string; credited_side: string; subtype: string | null;
   period: number | null; minute: number | null; subject_id: string | null;
   scorer_subject_id: string | null; player_id: string | null; source_kind: string;
-}
-
-interface SubjectRow extends QueryResultRow {
-  id: string; player_id: string | null; display_name: string | null;
-  extra_first_name: string | null; extra_last_name: string | null;
 }
 
 async function writeAudit(
@@ -275,7 +282,7 @@ async function recordConflict(
 }
 
 interface AuthorityRow extends QueryResultRow {
-  source_kind: string; is_admin_override: boolean;
+  source_kind: string; is_admin_override: boolean; binding_id: string | null;
 }
 
 async function writeFieldAuthority(
@@ -283,13 +290,25 @@ async function writeFieldAuthority(
   input: ApplySnapshotInput,
   matchId: string,
   field: string,
-): Promise<boolean> {
+  options: { preBindingMatch: boolean; hasExistingValue: boolean },
+): Promise<"allowed" | "admin_override_protected" | "pre_binding_value_protected"> {
   const current = await client.query<AuthorityRow>(
-    `SELECT source_kind, is_admin_override FROM csi_field_authority
-     WHERE entity_type='match' AND entity_id=$1 AND field_name=$2 FOR UPDATE`,
+    `SELECT authority.source_kind, authority.is_admin_override, snapshot.binding_id
+     FROM csi_field_authority authority
+     LEFT JOIN provider_snapshots snapshot ON snapshot.id=authority.snapshot_id
+     WHERE authority.entity_type='match' AND authority.entity_id=$1 AND authority.field_name=$2
+     FOR UPDATE OF authority`,
     [matchId, field],
   );
-  if (current.rows[0]?.is_admin_override) return false;
+  const authority = current.rows[0];
+  if (authority?.is_admin_override || authority?.source_kind === "admin_entry"
+      || authority?.source_kind === "admin_correction") return "admin_override_protected";
+  // A late binding cannot replace a nonempty value that predates it. Once this
+  // binding has filled an empty field, later snapshots from the same binding
+  // may correct it. Admin authority above always wins regardless of time.
+  if (options.preBindingMatch && options.hasExistingValue && authority?.binding_id !== input.bindingId) {
+    return "pre_binding_value_protected";
+  }
   await client.query(
     `INSERT INTO csi_field_authority
       (entity_type, entity_id, field_name, source_kind, source_reference, observed_at, is_admin_override, snapshot_id)
@@ -300,224 +319,13 @@ async function writeFieldAuthority(
        WHERE csi_field_authority.is_admin_override=false`,
     [matchId, field, input.snapshotId, input.snapshotId],
   );
-  return true;
-}
-
-interface ApplyContext {
-  readonly cl: PoolClient;
-  readonly input: ApplySnapshotInput;
-  readonly matchId: string;
-  readonly matchRef: string;
-  readonly subjects: readonly SubjectRow[];
-  readonly subjectsByPlayer: Map<string, string[]>;
-  readonly subjectByNormalisedName: Map<string, string[]>;
-  readonly confirmedPersonPlayers: Map<string, string>;
-  readonly eventLinks: Map<string, string>;
-  applied: boolean;
-  eventsApplied: boolean;
-  conflicts: number;
-}
-
-function subjectIdsForEvent(context: ApplyContext, event: LocalEventRow): string[] {
-  const ids = new Set<string>();
-  if (event.scorer_subject_id) ids.add(event.scorer_subject_id);
-  if (event.subject_id) ids.add(event.subject_id);
-  if (event.player_id) {
-    for (const subjectId of context.subjectsByPlayer.get(event.player_id) ?? []) ids.add(subjectId);
-  }
-  return [...ids];
-}
-
-function buildFact(context: ApplyContext, event: ProviderEventFact): MatchableFact {
-  const confirmedSubjectIds: string[] = [];
-  if (event.personRef) {
-    const playerId = context.confirmedPersonPlayers.get(event.personRef);
-    if (playerId) confirmedSubjectIds.push(...(context.subjectsByPlayer.get(playerId) ?? []));
-  }
-  let nameSubjectId: string | null = null;
-  if (event.personName) {
-    const matches = context.subjectByNormalisedName.get(normaliseName(event.personName)) ?? [];
-    if (matches.length === 1) nameSubjectId = matches[0]!;
-  }
-  return {
-    ref: event.ref,
-    side: event.side,
-    subtype: event.subtype,
-    period: event.period,
-    minute: event.minute,
-    confirmedSubjectIds,
-    nameSubjectId,
-  };
-}
-
-function candidateFor(context: ApplyContext, row: LocalEventRow): MatchableCandidate {
-  return {
-    id: row.id,
-    creditedSide: row.credited_side === "opponent" ? "opponent" : "team",
-    subtype: row.subtype,
-    period: row.period,
-    minute: row.minute,
-    subjectIds: subjectIdsForEvent(context, row),
-    providerRef: context.eventLinks.get(row.id) ?? null,
-  };
-}
-
-function preferredSubject(context: ApplyContext, event: ProviderEventFact): string | null {
-  if (event.personRef) {
-    const playerId = context.confirmedPersonPlayers.get(event.personRef);
-    if (playerId) {
-      const subjects = context.subjectsByPlayer.get(playerId) ?? [];
-      if (subjects.length === 1) return subjects[0]!;
-    }
-  }
-  if (event.personName) {
-    const subjects = context.subjectByNormalisedName.get(normaliseName(event.personName)) ?? [];
-    if (subjects.length === 1) return subjects[0]!;
-  }
-  return null;
-}
-
-async function applyCategory(
-  context: ApplyContext,
-  kind: EventKind,
-  support: ProviderSupport | null,
-  facts: readonly ProviderEventFact[],
-): Promise<void> {
-  if (support === "unsupported") return;
-  if (support !== "complete") {
-    // Missing or unproven completeness cannot mean "zero events".
-    await recordConflict(context.cl, context.input, context.matchId, kind, "manifest_incomplete", {
-      matchRef: context.matchRef,
-      support: support ?? "missing",
-    });
-    context.conflicts += 1;
-    return;
-  }
-  const rows = await context.cl.query<LocalEventRow>(
-    `SELECT id, kind, credited_side, subtype, period, minute, subject_id, scorer_subject_id,
-            player_id, source_kind
-     FROM match_events
-     WHERE match_id=$1 AND kind=$2 AND retired_at IS NULL
-     ORDER BY id`,
-    [context.matchId, kind],
-  );
-  const candidates = rows.rows.map((row) => candidateFor(context, row));
-  const byId = new Map(rows.rows.map((row) => [row.id, row]));
-  const outcome = matchGroup(facts.map((fact) => buildFact(context, fact)), candidates);
-
-  for (const pair of outcome.pairs) {
-    const local = byId.get(pair.candidateId)!;
-    const fact = facts.find((entry) => entry.ref === pair.providerRef)!;
-    const link = context.cl.query(
-      `INSERT INTO provider_external_links (id, binding_id, entity_kind, external_ref, internal_id, status, confidence)
-       VALUES ($1, $2, 'event', $3, $4, 'confirmed', $5)
-       ON CONFLICT (binding_id, entity_kind, external_ref) DO NOTHING`,
-      [randomUUID(), context.input.bindingId, fact.ref, local.id, Math.min(1, pair.score / 200)],
-    );
-    await link;
-    // Admin entries and explicit corrections keep precedence: they are matched
-    // (so no duplicate is inserted) but their fields are never overwritten.
-    if (local.source_kind === "admin_entry" || local.source_kind === "admin_correction") continue;
-    const subject = preferredSubject(context, fact);
-    const nextPeriod = fact.period ?? local.period;
-    const nextMinute = fact.minute ?? local.minute;
-    const nextSubtype = fact.subtype ?? local.subtype;
-    const scorerSubject = kind === "goal"
-      ? (subject ?? local.scorer_subject_id)
-      : (local.scorer_subject_id);
-    const cardSubject = kind === "goal" ? local.subject_id : (subject ?? local.subject_id);
-    await context.cl.query(
-      `UPDATE match_events
-       SET credited_side=$2, team_side=$2, subtype=$3, period=$4, minute=$5,
-           scorer_subject_id=$6, subject_id=$7,
-           source_kind='external_official', recorded_by=$8, updated_at=now()
-       WHERE id=$1`,
-      [local.id, fact.side, nextSubtype, nextPeriod, nextMinute, scorerSubject, cardSubject,
-        `provider:${context.input.providerId}`],
-    );
-    await writeAudit(context.cl, context.input.actorSubject, "match_event", local.id, "provider_event_confirmed", {
-      before: { creditedSide: local.credited_side, subtype: local.subtype, period: local.period, minute: local.minute },
-      after: { creditedSide: fact.side, subtype: nextSubtype, period: nextPeriod, minute: nextMinute },
-      providerRef: fact.ref, snapshotId: context.input.snapshotId,
-    });
-    context.applied = true;
-    context.eventsApplied = true;
-  }
-
-  for (const ref of outcome.unmatchedProviderRefs) {
-    const fact = facts.find((entry) => entry.ref === ref)!;
-    if (fact.subtype === "own_goal" && fact.side !== "opponent") {
-      await recordConflict(context.cl, context.input, context.matchId, kind, "own_goal_side_conflict", {
-        providerRef: fact.ref, side: fact.side,
-      });
-      continue;
-    }
-    const subject = preferredSubject(context, fact);
-    const eventId = randomUUID();
-    const scorerSubject = kind === "goal" ? subject : null;
-    const cardSubject = kind === "goal" ? null : subject;
-    const inserted = await context.cl.query(
-      `INSERT INTO match_events
-        (id, match_id, kind, team_side, credited_side, subtype, period, minute,
-         player_id, assist_player_id, subject_id, scorer_subject_id, assist_subject_id,
-         out_subject_id, in_subject_id, client_event_id, source_kind, recorded_by)
-       VALUES ($1,$2,$3,$4,$4,$5,$6,$7,NULL,NULL,$8,$9,NULL,NULL,NULL,NULL,'external_official',$10)
-       ON CONFLICT (id) DO NOTHING
-       RETURNING id`,
-      [eventId, context.matchId, kind, fact.side, fact.subtype, fact.period, fact.minute,
-        cardSubject, scorerSubject, `provider:${context.input.providerId}`],
-    );
-    if (!inserted.rowCount) continue;
-    const linked = await context.cl.query(
-      `INSERT INTO provider_external_links (id, binding_id, entity_kind, external_ref, internal_id, status, confidence)
-       VALUES ($1, $2, 'event', $3, $4, 'confirmed', 1)
-       ON CONFLICT (binding_id, entity_kind, external_ref) DO NOTHING`,
-      [randomUUID(), context.input.bindingId, fact.ref, eventId],
-    );
-    if (!linked.rowCount) {
-      // The external ref was already linked by a previous run: keep the ledger
-      // clean and drop the duplicate insert of this attempt.
-      await context.cl.query("DELETE FROM match_events WHERE id=$1", [eventId]);
-      continue;
-    }
-    await writeAudit(context.cl, context.input.actorSubject, "match_event", eventId, "provider_event_created", {
-      kind, side: fact.side, subtype: fact.subtype, period: fact.period, minute: fact.minute,
-      providerRef: fact.ref, snapshotId: context.input.snapshotId,
-    });
-    context.applied = true;
-    context.eventsApplied = true;
-  }
-
-  for (const candidateId of outcome.unmatchedCandidateIds) {
-    const local = byId.get(candidateId)!;
-    if (local.source_kind !== "live_command") continue;
-    await context.cl.query(
-      `UPDATE match_events
-       SET retired_at=now(), retired_by=$2, retired_reason=$3
-       WHERE id=$1 AND retired_at IS NULL`,
-      [local.id, `provider:${context.input.providerId}`, `provider_official_${kind}_excess`],
-    );
-    await writeAudit(context.cl, context.input.actorSubject, "match_event", local.id, "provider_event_retired", {
-      kind, reason: "extra_live_event_not_in_official_report",
-      providerSnapshotId: context.input.snapshotId,
-    });
-    context.applied = true;
-    context.eventsApplied = true;
-  }
-
-  if (outcome.ambiguousProviderRefs.length > 0) {
-    await recordConflict(context.cl, context.input, context.matchId, kind, "ambiguous_event_match", {
-      matchRef: context.matchRef,
-      providerRefs: outcome.ambiguousProviderRefs,
-      localEventIds: outcome.ambiguousCandidateIds,
-      matchingPolicyVersion: 1,
-    });
-    context.conflicts += 1;
-  }
+  return "allowed";
 }
 
 interface MatchFieldState {
   status: string;
+  matchday_phase: "andata" | "ritorno" | null;
+  matchday_number: number | null;
   scheduled_date: string | null;
   scheduled_time: string | null;
   venue: string | null;
@@ -526,34 +334,75 @@ interface MatchFieldState {
   schedule_revision: number;
 }
 
+interface ApplyState {
+  readonly cl: PoolClient;
+  readonly input: ApplySnapshotInput;
+  readonly matchId: string;
+  readonly matchRef: string;
+  readonly preBindingMatch: boolean;
+  applied: boolean;
+  conflicts: number;
+}
+
 /**
- * A4.5a point 3: apply attested calendar, venue and effective-date facts.
- * Omitted or null fields keep the stored value; a field owned by an explicit
- * admin override is skipped even when the provider snapshot is newer.
+ * Apply attested calendar, venue and effective-date facts independently of
+ * result officiality. Omitted fields keep their stored value; Admin-owned
+ * fields and nonempty values predating a late binding remain protected.
  */
 async function applyAttestedMatchFields(
   client: PoolClient,
   input: ApplySnapshotInput,
-  context: ApplyContext,
+  context: ApplyState,
   match: MatchFieldState,
   fact: ProviderMatchFacts,
 ): Promise<void> {
+  if (fact.matchdayPhase !== null && fact.matchdayNumber !== null) {
+    const authority = await writeFieldAuthority(client, input, context.matchId, "matchday", {
+      preBindingMatch: context.preBindingMatch,
+      hasExistingValue: match.matchday_phase !== null && match.matchday_number !== null,
+    });
+    if (authority !== "allowed") {
+      await recordConflict(client, input, context.matchId, "matchday", authority, {
+        matchRef: context.matchRef,
+        snapshotId: input.snapshotId,
+      });
+      context.conflicts += 1;
+    } else if (match.matchday_phase !== fact.matchdayPhase || match.matchday_number !== fact.matchdayNumber) {
+      await client.query(
+        "UPDATE matches SET matchday_phase=$2, matchday_number=$3, updated_at=now() WHERE id=$1",
+        [context.matchId, fact.matchdayPhase, fact.matchdayNumber],
+      );
+      await writeAudit(client, input.actorSubject, "match", context.matchId, "provider_matchday_applied", {
+        before: { matchdayPhase: match.matchday_phase, matchdayNumber: match.matchday_number },
+        after: { matchdayPhase: fact.matchdayPhase, matchdayNumber: fact.matchdayNumber },
+        snapshotId: input.snapshotId,
+      });
+      context.applied = true;
+    }
+  }
+
   // Venue first: the calendar history row records the venue that is current
   // after this apply, and a venue-only change must not create a calendar row.
   let currentVenue = match.venue;
+  let currentScheduledDate = match.scheduled_date;
+  let currentScheduledTime = match.scheduled_time;
+  let currentStatus = match.status;
+  let currentScheduleRevision = match.schedule_revision;
   if (fact.venue !== null) {
-    if (match.status === "completed") {
-      await recordConflict(client, input, context.matchId, "venue", "completed_match_schedule_is_immutable", {
-        matchRef: context.matchRef, snapshotId: input.snapshotId,
-      });
-      context.conflicts += 1;
-    } else if (!(await writeFieldAuthority(client, input, context.matchId, "venue"))) {
-      await recordConflict(client, input, context.matchId, "venue", "admin_override_protected", {
+    const authority = await writeFieldAuthority(client, input, context.matchId, "venue", {
+      preBindingMatch: context.preBindingMatch, hasExistingValue: match.venue !== null,
+    });
+    if (authority !== "allowed") {
+      await recordConflict(client, input, context.matchId, "venue", authority, {
         matchRef: context.matchRef, snapshotId: input.snapshotId,
       });
       context.conflicts += 1;
     } else if (fact.venue !== match.venue) {
-      await client.query("UPDATE matches SET venue=$2, updated_at=now() WHERE id=$1", [context.matchId, fact.venue]);
+      currentScheduleRevision += 1;
+      await client.query(
+        "UPDATE matches SET venue=$2, schedule_revision=$3, updated_at=now() WHERE id=$1",
+        [context.matchId, fact.venue, currentScheduleRevision],
+      );
       await writeAudit(client, input.actorSubject, "match", context.matchId, "provider_venue_applied", {
         before: { venue: match.venue }, after: { venue: fact.venue }, snapshotId: input.snapshotId,
       });
@@ -563,19 +412,7 @@ async function applyAttestedMatchFields(
   }
 
   if (fact.scheduledDate !== null || fact.scheduledTime !== null) {
-    if (match.status === "completed") {
-      await recordConflict(client, input, context.matchId, "schedule", "completed_match_schedule_is_immutable", {
-        matchRef: context.matchRef, snapshotId: input.snapshotId,
-      });
-      context.conflicts += 1;
-    } else if (match.status === "to_be_scheduled") {
-      // The provider cannot attest a status transition, so giving calendar
-      // fields to a TBD match would invent one and violate the W9 CHECK.
-      await recordConflict(client, input, context.matchId, "schedule", "to_be_scheduled_match_has_no_date", {
-        matchRef: context.matchRef, snapshotId: input.snapshotId,
-      });
-      context.conflicts += 1;
-    } else {
+    {
       const tentativeDate = fact.scheduledDate ?? match.scheduled_date;
       const tentativeTime = fact.scheduledTime ?? match.scheduled_time;
       if (tentativeTime !== null && tentativeDate === null) {
@@ -584,14 +421,21 @@ async function applyAttestedMatchFields(
         });
         context.conflicts += 1;
       } else {
-        const dateAllowed = fact.scheduledDate === null
-          ? false
-          : await writeFieldAuthority(client, input, context.matchId, "scheduledDate");
-        const timeAllowed = fact.scheduledTime === null
-          ? false
-          : await writeFieldAuthority(client, input, context.matchId, "scheduledTime");
+        const dateAuthority = fact.scheduledDate === null
+          ? null
+          : await writeFieldAuthority(client, input, context.matchId, "scheduledDate", {
+            preBindingMatch: context.preBindingMatch, hasExistingValue: match.scheduled_date !== null,
+          });
+        const timeAuthority = fact.scheduledTime === null
+          ? null
+          : await writeFieldAuthority(client, input, context.matchId, "scheduledTime", {
+            preBindingMatch: context.preBindingMatch, hasExistingValue: match.scheduled_time !== null,
+          });
+        const dateAllowed = dateAuthority === "allowed";
+        const timeAllowed = timeAuthority === "allowed";
         if ((fact.scheduledDate !== null && !dateAllowed) || (fact.scheduledTime !== null && !timeAllowed)) {
-          await recordConflict(client, input, context.matchId, "schedule", "admin_override_protected", {
+          const reason = dateAuthority && dateAuthority !== "allowed" ? dateAuthority : timeAuthority;
+          await recordConflict(client, input, context.matchId, "schedule", reason ?? "pre_binding_value_protected", {
             matchRef: context.matchRef,
             blocked: [
               ...(fact.scheduledDate !== null && !dateAllowed ? ["scheduledDate"] : []),
@@ -601,21 +445,41 @@ async function applyAttestedMatchFields(
           });
           context.conflicts += 1;
         }
-        const nextDate = dateAllowed ? fact.scheduledDate : match.scheduled_date;
-        const nextTime = timeAllowed ? fact.scheduledTime : match.scheduled_time;
+        const tentativeDate = dateAllowed ? fact.scheduledDate : match.scheduled_date;
+        const tentativeTime = timeAllowed ? fact.scheduledTime : match.scheduled_time;
+        const shouldPromoteStatus = tentativeDate !== null
+          && (match.status === "to_be_scheduled" || match.status === "unknown");
+        const statusAuthority = shouldPromoteStatus
+          ? await writeFieldAuthority(client, input, context.matchId, "status", {
+            preBindingMatch: context.preBindingMatch, hasExistingValue: match.status !== null,
+          })
+          : null;
+        if (statusAuthority !== null && statusAuthority !== "allowed") {
+          await recordConflict(client, input, context.matchId, "schedule", statusAuthority, {
+            matchRef: context.matchRef, blocked: ["status"], snapshotId: input.snapshotId,
+          });
+          context.conflicts += 1;
+        }
+        // A date cannot be written while the match remains `to_be_scheduled`.
+        // If Admin authority blocks the status promotion, keep the whole
+        // schedule unchanged instead of violating the database CHECK.
+        const canApplySchedule = !shouldPromoteStatus || statusAuthority === "allowed";
+        const nextDate = canApplySchedule ? tentativeDate : match.scheduled_date;
+        const nextTime = canApplySchedule ? tentativeTime : match.scheduled_time;
+        const nextStatus = shouldPromoteStatus && canApplySchedule ? "scheduled" : match.status;
         if (nextTime !== null && nextDate === null) {
           // The only field still allowed would leave a time without a date.
           await recordConflict(client, input, context.matchId, "schedule", "scheduled_time_requires_date", {
             matchRef: context.matchRef, snapshotId: input.snapshotId,
           });
           context.conflicts += 1;
-        } else if (nextDate !== match.scheduled_date || nextTime !== match.scheduled_time) {
-          const nextRevision = match.schedule_revision + 1;
+        } else if (nextDate !== match.scheduled_date || nextTime !== match.scheduled_time || nextStatus !== match.status) {
+          const nextRevision = currentScheduleRevision + 1;
           await client.query(
             `UPDATE matches
-             SET scheduled_date=$2, scheduled_time=$3, schedule_revision=$4, updated_at=now()
+             SET scheduled_date=$2, scheduled_time=$3, schedule_revision=$4, status=$5, updated_at=now()
              WHERE id=$1`,
-            [context.matchId, nextDate, nextTime, nextRevision],
+            [context.matchId, nextDate, nextTime, nextRevision, nextStatus],
           );
           await client.query(
             `INSERT INTO match_schedule_history
@@ -626,23 +490,78 @@ async function applyAttestedMatchFields(
                  THEN (($3::date::text || ' ' || $4::text)::timestamp AT TIME ZONE 'Europe/Rome')
                  ELSE NULL END,
                $3::date, $4, $5, $6, $7, 'external_official', $8, 'provider_schedule_apply')`,
-            [randomUUID(), context.matchId, nextDate, nextTime, currentVenue, nextRevision, match.status,
+            [randomUUID(), context.matchId, nextDate, nextTime, currentVenue, nextRevision, nextStatus,
               `provider:${input.providerId}`],
           );
           await writeAudit(client, input.actorSubject, "match", context.matchId, "provider_schedule_applied", {
-            before: { scheduledDate: match.scheduled_date, scheduledTime: match.scheduled_time },
-            after: { scheduledDate: nextDate, scheduledTime: nextTime },
+            before: { scheduledDate: match.scheduled_date, scheduledTime: match.scheduled_time, status: match.status },
+            after: { scheduledDate: nextDate, scheduledTime: nextTime, status: nextStatus },
             snapshotId: input.snapshotId,
           });
+          currentScheduledDate = nextDate;
+          currentScheduledTime = nextTime;
+          currentStatus = nextStatus;
+          currentScheduleRevision = nextRevision;
           context.applied = true;
         }
       }
     }
   }
 
+  // A provider can attest that a match is completed independently from the
+  // score. Keep the result itself out of the Core until Admin confirmation, but
+  // do not leave a played match labelled as scheduled.
+  const desiredStatus = fact.status ?? (
+    currentScheduledDate !== null && (currentStatus === "unknown" || currentStatus === "to_be_scheduled")
+      ? "scheduled"
+      : null
+  );
+  const canPromoteToScheduled = desiredStatus === "scheduled"
+    && (currentStatus === "to_be_scheduled" || currentStatus === "unknown")
+    && currentScheduledDate !== null;
+  const canComplete = desiredStatus === "completed" && currentStatus !== "completed";
+  if (canPromoteToScheduled || canComplete) {
+    const nextStatus = desiredStatus!;
+    const authority = await writeFieldAuthority(client, input, context.matchId, "status", {
+      preBindingMatch: context.preBindingMatch, hasExistingValue: match.status !== null,
+    });
+    if (authority !== "allowed") {
+      await recordConflict(client, input, context.matchId, "status", authority, {
+        matchRef: context.matchRef, snapshotId: input.snapshotId,
+      });
+      context.conflicts += 1;
+    } else {
+      const nextRevision = currentScheduleRevision + 1;
+      await client.query(
+        `UPDATE matches SET status=$2, schedule_revision=$3, updated_at=now() WHERE id=$1`,
+        [context.matchId, nextStatus, nextRevision],
+      );
+      await client.query(
+        `INSERT INTO match_schedule_history
+          (id, match_id, scheduled_at, scheduled_date, scheduled_time, venue,
+           schedule_revision, status, source_kind, actor_subject, reason)
+         VALUES ($1, $2,
+           CASE WHEN $3::date IS NOT NULL AND $4::text IS NOT NULL
+             THEN (($3::date::text || ' ' || $4::text)::timestamp AT TIME ZONE 'Europe/Rome')
+             ELSE NULL END,
+           $3::date, $4, $5, $6, $7, 'external_official', $8, 'provider_status_apply')`,
+        [randomUUID(), context.matchId, currentScheduledDate, currentScheduledTime, currentVenue,
+          nextRevision, nextStatus, `provider:${input.providerId}`],
+      );
+      await writeAudit(client, input.actorSubject, "match", context.matchId, "provider_status_applied", {
+        before: { status: currentStatus }, after: { status: nextStatus }, snapshotId: input.snapshotId,
+      });
+      currentScheduleRevision = nextRevision;
+      context.applied = true;
+    }
+  }
+
   if (fact.playedOn !== null) {
-    if (!(await writeFieldAuthority(client, input, context.matchId, "playedOn"))) {
-      await recordConflict(client, input, context.matchId, "played_date", "admin_override_protected", {
+    const authority = await writeFieldAuthority(client, input, context.matchId, "playedOn", {
+      preBindingMatch: context.preBindingMatch, hasExistingValue: match.played_on !== null,
+    });
+    if (authority !== "allowed") {
+      await recordConflict(client, input, context.matchId, "played_date", authority, {
         matchRef: context.matchRef, snapshotId: input.snapshotId,
       });
       context.conflicts += 1;
@@ -657,8 +576,11 @@ async function applyAttestedMatchFields(
 
   if (fact.playedAtUtc !== null) {
     const instant = new Date(fact.playedAtUtc);
-    if (!(await writeFieldAuthority(client, input, context.matchId, "playedAtUtc"))) {
-      await recordConflict(client, input, context.matchId, "played_at", "admin_override_protected", {
+    const authority = await writeFieldAuthority(client, input, context.matchId, "playedAtUtc", {
+      preBindingMatch: context.preBindingMatch, hasExistingValue: match.played_at_utc !== null,
+    });
+    if (authority !== "allowed") {
+      await recordConflict(client, input, context.matchId, "played_at", authority, {
         matchRef: context.matchRef, snapshotId: input.snapshotId,
       });
       context.conflicts += 1;
@@ -674,11 +596,130 @@ async function applyAttestedMatchFields(
   }
 }
 
+interface MatchScoreState {
+  home_participant_id: string | null;
+  away_participant_id: string | null;
+  our_participant_id: string | null;
+}
+
+/**
+ * Apply an explicitly official provider score. Unconfirmed scores remain
+ * candidates in the snapshot; official scores are needed by the standings and
+ * public result projection. Admin-owned results always win.
+ */
+async function applyOfficialProviderScore(
+  client: PoolClient,
+  input: ApplySnapshotInput,
+  context: ApplyState,
+  match: MatchScoreState,
+  fact: ProviderMatchFacts,
+): Promise<void> {
+  if (fact.officiality !== "confirmed" || fact.manifest.score !== "complete" || fact.score === null) return;
+  let target: {
+    homeScore: number | null; awayScore: number | null;
+    teamScore: number | null; opponentScore: number | null;
+  } | null = null;
+  let orientationError: string | null = null;
+  if ("homeRef" in fact.score) {
+    const links = await client.query<{ external_ref: string; internal_id: string }>(
+      `SELECT external_ref, internal_id FROM provider_external_links
+       WHERE binding_id=$1 AND entity_kind='participant' AND external_ref = ANY($2::text[])`,
+      [input.bindingId, [fact.score.homeRef, fact.score.awayRef]],
+    );
+    const byRef = new Map(links.rows.map((row) => [row.external_ref, row.internal_id]));
+    const homeId = byRef.get(fact.score.homeRef) ?? null;
+    const awayId = byRef.get(fact.score.awayRef) ?? null;
+    if (!homeId || !awayId || homeId === awayId
+      || homeId !== match.home_participant_id || awayId !== match.away_participant_id) {
+      orientationError = "score_participant_orientation_mismatch";
+    } else {
+      const ourId = match.our_participant_id;
+      target = {
+        homeScore: fact.score.homeScore,
+        awayScore: fact.score.awayScore,
+        teamScore: ourId === homeId ? fact.score.homeScore : ourId === awayId ? fact.score.awayScore : null,
+        opponentScore: ourId === homeId ? fact.score.awayScore : ourId === awayId ? fact.score.homeScore : null,
+      };
+    }
+  } else {
+    const ourId = match.our_participant_id;
+    const isHome = ourId !== null && ourId === match.home_participant_id;
+    const isAway = ourId !== null && ourId === match.away_participant_id;
+    if (!isHome && !isAway) {
+      orientationError = "score_legacy_third_party_unsupported";
+    } else {
+      target = {
+        homeScore: isHome ? fact.score.team : fact.score.opponent,
+        awayScore: isHome ? fact.score.opponent : fact.score.team,
+        teamScore: fact.score.team,
+        opponentScore: fact.score.opponent,
+      };
+    }
+  }
+  if (!target) {
+    await recordConflict(client, input, context.matchId, "score", orientationError ?? "score_orientation_unresolved", {
+      matchRef: fact.matchRef, snapshotId: input.snapshotId,
+    });
+    context.conflicts += 1;
+    return;
+  }
+
+  const stored = await client.query<{
+    team_score: number | null; opponent_score: number | null;
+    home_score: number | null; away_score: number | null;
+  }>(
+    "SELECT team_score, opponent_score, home_score, away_score FROM match_results WHERE match_id=$1 FOR UPDATE",
+    [context.matchId],
+  );
+  const before = stored.rows[0] ?? null;
+  const authority = await writeFieldAuthority(client, input, context.matchId, "result", {
+    preBindingMatch: context.preBindingMatch, hasExistingValue: before !== null,
+  });
+  if (authority !== "allowed") {
+    await recordConflict(client, input, context.matchId, "score", authority, {
+      matchRef: fact.matchRef, snapshotId: input.snapshotId,
+    });
+    context.conflicts += 1;
+    return;
+  }
+  const changed = !before
+    || before.team_score !== target.teamScore
+    || before.opponent_score !== target.opponentScore
+    || before.home_score !== target.homeScore
+    || before.away_score !== target.awayScore;
+  if (!changed) return;
+  await client.query(
+    `INSERT INTO match_results
+      (match_id, team_score, opponent_score, home_score, away_score, source_kind, recorded_by, source_reference, observed_at)
+     VALUES ($1, $2, $3, $4, $5, 'external_official', $6, $7, now())
+     ON CONFLICT (match_id) DO UPDATE
+       SET team_score=EXCLUDED.team_score, opponent_score=EXCLUDED.opponent_score,
+           home_score=EXCLUDED.home_score, away_score=EXCLUDED.away_score,
+           source_kind='external_official', recorded_by=EXCLUDED.recorded_by,
+           source_reference=EXCLUDED.source_reference, observed_at=EXCLUDED.observed_at,
+           revision=match_results.revision + 1, updated_at=now()`,
+    [context.matchId, target.teamScore, target.opponentScore, target.homeScore, target.awayScore,
+      `provider:${input.providerId}`, input.snapshotId],
+  );
+  await writeAudit(client, input.actorSubject, "match_result", context.matchId, "provider_result_applied", {
+    before: before ? {
+      team: before.team_score, opponent: before.opponent_score,
+      home: before.home_score, away: before.away_score,
+    } : null,
+    after: {
+      team: target.teamScore, opponent: target.opponentScore,
+      home: target.homeScore, away: target.awayScore,
+    },
+    snapshotId: input.snapshotId,
+  });
+  context.applied = true;
+}
+
 async function applyMatchFact(
   pool: Pool,
   input: ApplySnapshotInput,
   fact: ProviderMatchFacts,
-  snapshot: { validAcquisition: boolean; officialityByMatch: Record<string, string>; observedAt: Date | null },
+  snapshot: { validAcquisition: boolean },
   binding: { cutoffUtc: Date; timeZone: string | null },
 ): Promise<{ applied: boolean; conflicts: number; skipped: boolean }> {
   const client = await pool.connect();
@@ -697,12 +738,16 @@ async function applyMatchFact(
     }
     const match = await client.query<{
       status: string; season_id: string;
+      created_at: Date; archived_at: Date | null;
       home_participant_id: string | null; away_participant_id: string | null;
       our_participant_id: string | null;
+      matchday_phase: "andata" | "ritorno" | null; matchday_number: number | null;
       scheduled_date: string | null; scheduled_time: string | null; venue: string | null;
       played_on: string | null; played_at_utc: Date | null; schedule_revision: number;
     }>(
-      `SELECT m.status, m.season_id, m.home_participant_id, m.away_participant_id, c.our_participant_id,
+      `SELECT m.status, m.season_id, m.created_at, m.archived_at,
+              m.home_participant_id, m.away_participant_id, c.our_participant_id,
+              m.matchday_phase, m.matchday_number,
               m.scheduled_date::text AS scheduled_date, m.scheduled_time, m.venue,
               m.played_on::text AS played_on, m.played_at_utc, m.schedule_revision
        FROM matches m JOIN competitions c ON c.id=m.competition_id
@@ -711,6 +756,10 @@ async function applyMatchFact(
     );
     const matchRow = match.rows[0];
     if (!matchRow) throw new Error("provider_match_missing");
+    if (matchRow.archived_at !== null) {
+      await client.query("COMMIT");
+      return { applied: false, conflicts: 0, skipped: true };
+    }
 
     const live = await client.query("SELECT 1 FROM live_sessions WHERE match_id=$1 AND state='active' LIMIT 1", [matchId]);
     if (live.rowCount) {
@@ -721,215 +770,38 @@ async function applyMatchFact(
       return { applied: false, conflicts: 1, skipped: true };
     }
 
-    // Omitted effective-date facts keep the stored value for the forward-only
-    // cutoff as well; without either source the match stays ambiguous.
-    const playedAtUtc = fact.playedAtUtc ? new Date(fact.playedAtUtc) : matchRow.played_at_utc;
-    const playedOn = fact.playedOn ?? matchRow.played_on;
-    const cutoff = classifyCutoffEligibility({
-      cutoffUtc: binding.cutoffUtc,
-      playedAtUtc,
-      playedOn,
-      timeZone: binding.timeZone,
-    });
-    if (cutoff.decision === "excluded") {
-      await client.query("COMMIT");
-      return { applied: false, conflicts: 0, skipped: true };
-    }
-    if (cutoff.decision !== "eligible") {
-      await recordConflict(client, input, matchId, "match", cutoff.reasonCode ?? "cutoff_unknown", {
-        matchRef: fact.matchRef, playedOn: fact.playedOn,
-      });
-      await client.query("COMMIT");
-      return { applied: false, conflicts: 1, skipped: true };
-    }
-
-    const officiality = fact.officiality ?? (snapshot.officialityByMatch[fact.matchRef] as ProviderMatchFacts["officiality"]) ?? "unknown";
-    if (!snapshot.validAcquisition || officiality !== "confirmed") {
-      // Unofficial or unknown reports never mutate sport data; they also never
-      // erase previously acquired official data.
+    if (!snapshot.validAcquisition) {
       await client.query("COMMIT");
       return { applied: false, conflicts: 0, skipped: true };
     }
 
-    const missingManifest = (["score", "goal", "yellow_card", "red_card"] as const)
-      .filter((key) => fact.manifest[key] === null);
-    if (missingManifest.length > 0) {
-      await recordConflict(client, input, matchId, "manifest", "manifest_missing", {
-        matchRef: fact.matchRef, attributes: missingManifest,
-      });
-      await client.query("COMMIT");
-      return { applied: false, conflicts: 1, skipped: true };
-    }
-
-    const subjects = await client.query<SubjectRow>(
-      `SELECT s.id, s.player_id, p.display_name, s.extra_first_name, s.extra_last_name
-       FROM match_lineup_subjects s
-       LEFT JOIN players p ON p.id = s.player_id
-       WHERE s.match_id = $1`,
-      [matchId],
-    );
-    const subjectsByPlayer = new Map<string, string[]>();
-    const subjectByNormalisedName = new Map<string, string[]>();
-    for (const subject of subjects.rows) {
-      if (subject.player_id) {
-        const list = subjectsByPlayer.get(subject.player_id) ?? [];
-        list.push(subject.id);
-        subjectsByPlayer.set(subject.player_id, list);
-      }
-      const name = subject.display_name
-        ?? [subject.extra_first_name, subject.extra_last_name].filter(Boolean).join(" ");
-      if (name && name.trim()) {
-        const key = normaliseName(name);
-        const list = subjectByNormalisedName.get(key) ?? [];
-        list.push(subject.id);
-        subjectByNormalisedName.set(key, list);
-      }
-    }
-    const personLinks = await client.query<{ external_ref: string; internal_id: string }>(
-      `SELECT external_ref, internal_id FROM provider_external_links
-       WHERE binding_id=$1 AND entity_kind='person' AND status='confirmed' AND internal_id IS NOT NULL`,
-      [input.bindingId],
-    );
-    const eventLinks = await client.query<{ external_ref: string; internal_id: string }>(
-      `SELECT external_ref, internal_id FROM provider_external_links
-       WHERE binding_id=$1 AND entity_kind='event' AND status='confirmed' AND internal_id IS NOT NULL`,
-      [input.bindingId],
-    );
-
-    const context: ApplyContext = {
-      cl: client,
-      input,
-      matchId,
-      matchRef: fact.matchRef,
-      subjects: subjects.rows,
-      subjectsByPlayer,
-      subjectByNormalisedName,
-      confirmedPersonPlayers: new Map(personLinks.rows.map((row) => [row.external_ref, row.internal_id])),
-      eventLinks: new Map(eventLinks.rows.map((row) => [row.internal_id, row.external_ref])),
-      applied: false,
-      eventsApplied: false,
-      conflicts: 0,
+    const preBindingMatch = matchRow.created_at.getTime() < binding.cutoffUtc.getTime();
+    const fieldState: MatchFieldState = {
+      status: matchRow.status,
+      matchday_phase: matchRow.matchday_phase,
+      matchday_number: matchRow.matchday_number,
+      scheduled_date: matchRow.scheduled_date,
+      scheduled_time: matchRow.scheduled_time,
+      venue: matchRow.venue,
+      played_on: matchRow.played_on,
+      played_at_utc: matchRow.played_at_utc,
+      schedule_revision: matchRow.schedule_revision,
     };
-
-    if (fact.manifest.score === "complete" && fact.score) {
-      let target: {
-        homeScore: number | null; awayScore: number | null;
-        teamScore: number | null; opponentScore: number | null;
-      } | null = null;
-      let orientationError: string | null = null;
-      if ("homeRef" in fact.score) {
-        const links = await client.query<{ external_ref: string; internal_id: string }>(
-          `SELECT external_ref, internal_id FROM provider_external_links
-           WHERE binding_id=$1 AND entity_kind='participant' AND external_ref = ANY($2::text[])`,
-          [input.bindingId, [fact.score.homeRef, fact.score.awayRef]],
-        );
-        const byRef = new Map(links.rows.map((row) => [row.external_ref, row.internal_id]));
-        const homeId = byRef.get(fact.score.homeRef) ?? null;
-        const awayId = byRef.get(fact.score.awayRef) ?? null;
-        if (!homeId || !awayId || homeId === awayId
-            || homeId !== matchRow.home_participant_id || awayId !== matchRow.away_participant_id) {
-          orientationError = "score_participant_orientation_mismatch";
-        } else {
-          const ourId = matchRow.our_participant_id;
-          target = {
-            homeScore: fact.score.homeScore,
-            awayScore: fact.score.awayScore,
-            teamScore: ourId === homeId ? fact.score.homeScore : ourId === awayId ? fact.score.awayScore : null,
-            opponentScore: ourId === homeId ? fact.score.awayScore : ourId === awayId ? fact.score.homeScore : null,
-          };
-        }
-      } else {
-        const ourId = matchRow.our_participant_id;
-        const isHome = ourId !== null && ourId === matchRow.home_participant_id;
-        const isAway = ourId !== null && ourId === matchRow.away_participant_id;
-        if (!isHome && !isAway) {
-          orientationError = "score_legacy_third_party_unsupported";
-        } else {
-          target = {
-            homeScore: isHome ? fact.score.team : fact.score.opponent,
-            awayScore: isHome ? fact.score.opponent : fact.score.team,
-            teamScore: fact.score.team,
-            opponentScore: fact.score.opponent,
-          };
-        }
-      }
-      if (!target) {
-        await recordConflict(client, input, matchId, "score", orientationError ?? "score_orientation_unresolved", {
-          matchRef: fact.matchRef, snapshotId: input.snapshotId,
-        });
-        await client.query("COMMIT");
-        return { applied: false, conflicts: 1, skipped: true };
-      }
-      const authority = await writeFieldAuthority(client, input, matchId, "result");
-      if (authority) {
-        const stored = await client.query<{
-          team_score: number | null; opponent_score: number | null;
-          home_score: number | null; away_score: number | null;
-        }>(
-          "SELECT team_score, opponent_score, home_score, away_score FROM match_results WHERE match_id=$1 FOR UPDATE",
-          [matchId],
-        );
-        const before = stored.rows[0] ?? null;
-        const changed = !before
-          || before.team_score !== target.teamScore
-          || before.opponent_score !== target.opponentScore
-          || before.home_score !== target.homeScore
-          || before.away_score !== target.awayScore;
-        if (changed) {
-          await client.query(
-            `INSERT INTO match_results
-              (match_id, team_score, opponent_score, home_score, away_score, source_kind, recorded_by, source_reference, observed_at)
-             VALUES ($1, $2, $3, $4, $5, 'external_official', $6, $7, now())
-             ON CONFLICT (match_id) DO UPDATE
-               SET team_score=EXCLUDED.team_score, opponent_score=EXCLUDED.opponent_score,
-                   home_score=EXCLUDED.home_score, away_score=EXCLUDED.away_score,
-                   source_kind='external_official', recorded_by=EXCLUDED.recorded_by,
-                   source_reference=EXCLUDED.source_reference, observed_at=EXCLUDED.observed_at, updated_at=now()`,
-            [matchId, target.teamScore, target.opponentScore, target.homeScore, target.awayScore,
-             `provider:${input.providerId}`, input.snapshotId],
-          );
-          await writeAudit(client, input.actorSubject, "match_result", matchId, "provider_result_applied", {
-            before: before ? {
-              team: before.team_score, opponent: before.opponent_score,
-              home: before.home_score, away: before.away_score,
-            } : null,
-            after: {
-              team: target.teamScore, opponent: target.opponentScore,
-              home: target.homeScore, away: target.awayScore,
-            },
-            snapshotId: input.snapshotId,
-          });
-          context.applied = true;
-        }
-      } else {
-        await recordConflict(client, input, matchId, "score", "admin_override_protected", {
-          providerRef: fact.matchRef, snapshotId: input.snapshotId,
-        });
-        context.conflicts += 1;
-      }
-    } else if (fact.manifest.score === "complete") {
-      await recordConflict(client, input, matchId, "score", "score_missing_in_complete_manifest", {
-        matchRef: fact.matchRef,
-      });
-      context.conflicts += 1;
-    }
-
-    await applyAttestedMatchFields(client, input, context, matchRow, fact);
-
-    for (const kind of EVENT_KINDS) {
-      await applyCategory(context, kind, fact.manifest[kind], fact.events[kind]);
-    }
-
-    if (context.eventsApplied) {
-      await writeFieldAuthority(client, input, matchId, "events");
-    }
-    if (context.applied) {
+    const fieldContext: ApplyState = {
+      cl: client, input, matchId, matchRef: fact.matchRef, preBindingMatch,
+      applied: false, conflicts: 0,
+    };
+    await applyAttestedMatchFields(client, input, fieldContext, fieldState, fact);
+    // Official provider scores feed the standings and public result projection.
+    // Unconfirmed scores stay candidates in the snapshot; Admin corrections win.
+    await applyOfficialProviderScore(client, input, fieldContext, matchRow, fact);
+    if (fieldContext.applied) {
       await client.query("UPDATE provider_bindings SET last_successful_snapshot_id=$2 WHERE id=$1", [
         input.bindingId, input.snapshotId,
       ]);
     }
     await client.query("COMMIT");
-    return { applied: context.applied, conflicts: context.conflicts, skipped: false };
+    return { applied: fieldContext.applied, conflicts: fieldContext.conflicts, skipped: false };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
@@ -942,10 +814,10 @@ export async function applyProviderSnapshot(
   pool: Pool,
   input: ApplySnapshotInput,
 ): Promise<ApplySnapshotResult> {
-  const snapshot = await pool.query<{
-    valid_acquisition: boolean; officiality_by_match: Record<string, string>;
-    normalized_data: unknown; acquired_at: Date;
-  }>("SELECT valid_acquisition, officiality_by_match, normalized_data, acquired_at FROM provider_snapshots WHERE id=$1", [input.snapshotId]);
+  const snapshot = await pool.query<{ valid_acquisition: boolean; normalized_data: unknown }>(
+    "SELECT valid_acquisition, normalized_data FROM provider_snapshots WHERE id=$1",
+    [input.snapshotId],
+  );
   const row = snapshot.rows[0];
   if (!row) throw new Error("provider_snapshot_not_found");
   const binding = await pool.query<{ cutoff_at_utc: Date; time_zone: string | null; competition_id: string }>(
@@ -957,19 +829,134 @@ export async function applyProviderSnapshot(
   if (bindingRow.competition_id !== input.competitionId) throw new Error("provider_binding_scope_mismatch");
 
   const facts = parseProviderFacts(row.normalized_data);
+  await repairParticipantLinksAndCrests(pool, input, row.normalized_data);
   let appliedMatches = 0;
   let conflicts = 0;
   for (const fact of facts) {
     // Each match is independent: one failing match never blocks the others.
     const outcome = await applyMatchFact(pool, input, fact, {
       validAcquisition: row.valid_acquisition,
-      officialityByMatch: row.officiality_by_match ?? {},
-      observedAt: row.acquired_at,
     }, { cutoffUtc: bindingRow.cutoff_at_utc, timeZone: bindingRow.time_zone });
     if (outcome.applied) appliedMatches += 1;
     conflicts += outcome.conflicts;
   }
   return { appliedMatches, conflicts, skipped: facts.length - appliedMatches };
+}
+
+/**
+ * Participant links and crests are presentation metadata, not sport facts.
+ * This repair is intentionally idempotent: it heals only missing opponent
+ * links and empty logo slots, so Admin-curated names and crests always win.
+ * It also upgrades competitions imported before migration 0044, which still
+ * carry participant IDs but no permanent opponent records.
+ */
+export async function repairParticipantLinksAndCrests(
+  pool: Pool,
+  input: ApplySnapshotInput,
+  normalizedData: unknown,
+): Promise<void> {
+  if (input.providerId !== "csi-mobile") return;
+  const raw = normalizedData as { participants?: unknown } | null;
+  if (!raw || !Array.isArray(raw.participants)) return;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const competition = await client.query<{ our_participant_id: string | null }>(
+      "SELECT our_participant_id FROM competitions WHERE id=$1 FOR UPDATE",
+      [input.competitionId],
+    );
+    const ourParticipantId = competition.rows[0]?.our_participant_id ?? null;
+    if (!ourParticipantId) {
+      await client.query("COMMIT");
+      return;
+    }
+
+    for (const entry of raw.participants) {
+      if (!entry || typeof entry !== "object") continue;
+      const { ref, logoRef } = entry as { ref?: unknown; logoRef?: unknown };
+      if (typeof ref !== "string" || !ref) continue;
+      const participant = await client.query<{
+        id: string; display_name: string; logo_ref: string | null; opponent_id: string | null;
+      }>(
+        `SELECT id, display_name, logo_ref, opponent_id
+         FROM competition_participants
+         WHERE competition_id=$1 AND provider_key=$2 AND external_ref=$3
+         FOR UPDATE`,
+        [input.competitionId, input.providerId, ref],
+      );
+      const row = participant.rows[0];
+      if (!row) continue;
+
+      let opponentId = row.opponent_id;
+      if (!opponentId && row.id !== ourParticipantId) {
+        // Reuse one exact-name opponent when the match is unambiguous. This
+        // avoids duplicating an existing Admin anagraphic record without ever
+        // guessing between two homonymous clubs.
+        const candidates = await client.query<{ id: string }>(
+          `SELECT o.id
+           FROM opponents o
+           WHERE lower(btrim(o.name)) = lower(btrim($1))
+             AND NOT EXISTS (
+               SELECT 1 FROM competition_participants linked
+               WHERE linked.opponent_id = o.id
+             )
+           ORDER BY o.id
+           LIMIT 2`,
+          [row.display_name],
+        );
+        opponentId = candidates.rows.length === 1
+          ? candidates.rows[0]!.id
+          : randomUUID();
+        if (candidates.rows.length !== 1) {
+          await client.query(
+            "INSERT INTO opponents (id, name, crest_url) VALUES ($1, $2, NULL)",
+            [opponentId, row.display_name],
+          );
+        }
+        await client.query(
+          "UPDATE competition_participants SET opponent_id=$2 WHERE id=$1 AND opponent_id IS NULL",
+          [row.id, opponentId],
+        );
+        await writeAudit(client, input.actorSubject, "competition_participant", row.id,
+          "provider_opponent_repaired", {
+            opponentId: { before: row.opponent_id, after: opponentId },
+            providerId: input.providerId,
+            externalParticipantRef: ref,
+          });
+      }
+
+      let usableLogo: string | null = null;
+      if (typeof logoRef === "string" && isUsableCsiCrestUrl(logoRef)) usableLogo = logoRef;
+      if (usableLogo && (!row.logo_ref || !row.logo_ref.trim())) {
+        await client.query(
+          "UPDATE competition_participants SET logo_ref=$2 WHERE id=$1 AND (logo_ref IS NULL OR btrim(logo_ref) = '')",
+          [row.id, usableLogo],
+        );
+      }
+      if (opponentId && usableLogo) {
+        await client.query(
+          "UPDATE opponents SET crest_url=$2 WHERE id=$1 AND (crest_url IS NULL OR btrim(crest_url) = '')",
+          [opponentId, usableLogo],
+        );
+      }
+      if (opponentId && row.id !== ourParticipantId) {
+        await client.query(
+          `UPDATE matches
+           SET opponent_id=$2, updated_at=now()
+           WHERE competition_id=$1 AND opponent_id IS NULL
+             AND ((home_participant_id=$3 AND away_participant_id=$4)
+               OR (away_participant_id=$3 AND home_participant_id=$4))`,
+          [input.competitionId, opponentId, ourParticipantId, row.id],
+        );
+      }
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export interface ConflictResolutionInput {

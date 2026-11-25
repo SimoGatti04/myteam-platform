@@ -45,20 +45,16 @@ async function buildPlan(client: Pool | PoolClient, snapshot: CsiSnapshot): Prom
   for (const match of snapshot.matches) {
     const alias = await client.query<{ local_id: string }>("SELECT local_id FROM csi_external_ids WHERE entity_type='match' AND season_id=$1 AND competition_id=$2 AND external_id=$3", [snapshot.seasonId, snapshot.competitionId, match.externalId]);
     const team = teamMap.get(match.opponentExternalId);
-    if (match.result && (match.result.status === "unknown" || match.result.status === "unmarked")) { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["result_status_review_required"] }); continue; }
     if (match.calendarStatus === "unknown") { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["calendar_status_unknown"] }); continue; }
     if (!team || team.action === "ambiguous") { matches.push({ externalId: match.externalId, localId: alias.rows[0]?.local_id ?? null, action: "review", reasons: ["opponent_unresolved"] }); continue; }
     if (alias.rows[0]) {
-      const existing = await client.query<{ id: string; season_id: string; competition_id: string | null; opponent_id: string; scheduled_at: Date | string | null; status: string; published_at: Date | string | null; schedule_source: string | null; schedule_time: Date | string | null; schedule_override: boolean; schedule_history_source: string | null; schedule_history_time: Date | string | null; result_source: string | null; result_time: Date | string | null; result_override: boolean; current_result_source: string | null; current_result_time: Date | string | null }>(
-        `SELECT m.id,m.season_id,m.competition_id,m.opponent_id,m.scheduled_at,m.status,m.published_at,
+      const existing = await client.query<{ id: string; season_id: string; competition_id: string | null; opponent_id: string; scheduled_at: Date | string | null; status: string; schedule_source: string | null; schedule_time: Date | string | null; schedule_override: boolean; schedule_history_source: string | null; schedule_history_time: Date | string | null }>(
+        `SELECT m.id,m.season_id,m.competition_id,m.opponent_id,m.scheduled_at,m.status,
           sa.source_kind AS schedule_source,sa.observed_at AS schedule_time,COALESCE(sa.is_admin_override,false) AS schedule_override,
-          sh.source_kind AS schedule_history_source,sh.recorded_at AS schedule_history_time,
-          ra.source_kind AS result_source,ra.observed_at AS result_time,COALESCE(ra.is_admin_override,false) AS result_override,
-          mr.source_kind AS current_result_source,mr.observed_at AS current_result_time
+          sh.source_kind AS schedule_history_source,sh.recorded_at AS schedule_history_time
          FROM matches m LEFT JOIN csi_field_authority sa ON sa.entity_type='match' AND sa.entity_id=m.id::text AND sa.field_name='schedule'
          LEFT JOIN LATERAL (SELECT source_kind,recorded_at FROM match_schedule_history WHERE match_id=m.id ORDER BY recorded_at DESC,id DESC LIMIT 1) sh ON true
-         LEFT JOIN csi_field_authority ra ON ra.entity_type='match' AND ra.entity_id=m.id::text AND ra.field_name='result'
-         LEFT JOIN match_results mr ON mr.match_id=m.id WHERE m.id=$1`, [alias.rows[0].local_id]);
+         WHERE m.id=$1`, [alias.rows[0].local_id]);
       const current = existing.rows[0];
       if (!current || current.season_id !== snapshot.seasonId || current.competition_id !== snapshot.competitionId || current.opponent_id !== team.localId) {
         matches.push({ externalId: match.externalId, localId: alias.rows[0].local_id, action: "review", reasons: ["provider_alias_identity_mismatch"] }); continue;
@@ -68,17 +64,10 @@ async function buildPlan(client: Pool | PoolClient, snapshot: CsiSnapshot): Prom
         { sourceKind: current.schedule_source, observedAt: current.schedule_time, adminOverride: current.schedule_override },
         { sourceKind: current.schedule_history_source, observedAt: current.schedule_history_time, adminOverride: false },
       );
-      const canSchedule = current.published_at === null && current.status !== "completed" && canReplaceCsiField(scheduleAuthority, scheduleKind, snapshot.observedAt);
-      const resultKind = match.result ? (match.result.status === "official" ? "external_official" : match.result.status === "provisional" ? "external_unofficial" : null) : null;
-      const resultAuthority = strongestCsiAuthority(
-        { sourceKind: current.result_source, observedAt: current.result_time, adminOverride: current.result_override },
-        { sourceKind: current.current_result_source, observedAt: current.current_result_time, adminOverride: false },
-      );
-      const canResult = Boolean(current.published_at === null && match.result && resultKind && canReplaceCsiField(resultAuthority, resultKind, snapshot.observedAt));
+      const canSchedule = current.status !== "completed" && canReplaceCsiField(scheduleAuthority, scheduleKind, snapshot.observedAt);
       const completionNeedsProtectedSchedule = match.status === "completed" && current.status !== "completed" && !canSchedule;
-      if (current.published_at !== null) matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["published_match_requires_explicit_review"] });
-      else if (completionNeedsProtectedSchedule) matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["completion_status_protected_by_schedule_authority"] });
-      else if (canSchedule || canResult) matches.push({ externalId: match.externalId, localId: current.id, action: "update", reasons: [canSchedule ? "schedule_authority_allows_update" : "schedule_unchanged_or_protected", canResult ? "result_authority_allows_update" : "result_unchanged_or_protected"] });
+      if (completionNeedsProtectedSchedule) matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["completion_status_protected_by_schedule_authority"] });
+      else if (canSchedule) matches.push({ externalId: match.externalId, localId: current.id, action: "update", reasons: ["schedule_authority_allows_update"] });
       else matches.push({ externalId: match.externalId, localId: current.id, action: "review", reasons: ["no_higher_authority_field_to_update"] });
       continue;
     }
@@ -212,16 +201,17 @@ export async function createServerCsiMobilePreview(
   const timeZone = body.timeZone;
   if (timeZone === undefined) throw new DomainError(422, "cutoff_time_zone_missing");
   if (!isValidIanaTimeZone(timeZone)) throw new DomainError(422, "cutoff_time_zone_invalid");
-  // Durable serial guard runs *before* any transport is created, so a fresh
-  // per-request client can never reset the attempt budget. Parsing and critical
-  // mapping stay inside the lease so an unusable 200 response also trips STOP.
+  // Durable serial guard runs *before* any transport is created. The
+  // per-request client still allows exactly one wire request per lease.
+  // Parsing and critical mapping stay inside the lease so an unusable 200
+  // response also trips STOP.
   const scopeKey = `${binding.seasonId}:${binding.competitionId}`;
   const { document, parsed, mapped, snapshot } = await withCsiMobileLease(
     pool,
     scopeKey,
     runtime.cooldownSeconds,
     actor.subject,
-    { campaignId: campaignPolicy.campaignId, maxAttempts: campaignPolicy.maxAttempts },
+    { campaignId: campaignPolicy.campaignId },
     async () => {
       const acquired = await acquireMobileCalendar(runtime, scope, body);
       const mapped = mobileMatchdaysToSnapshot({

@@ -98,9 +98,6 @@ function asSnapshot(value: unknown): CsiSnapshot | null {
   return row as unknown as CsiSnapshot;
 }
 function parsePreview(value: unknown): Record<string, unknown> | null { return asObject(value); }
-function resultSource(status: string): SourceKind | null {
-  return status === "official" ? "external_official" : status === "provisional" ? "external_unofficial" : null;
-}
 const SOURCE_PRIORITY: Record<string, number> = {
   admin_entry: 0,
   ios: 1,
@@ -214,8 +211,9 @@ async function createPrivateStandingRevision(
 
 /**
  * Applies only server-acquired mapped previews on one transaction-aware client.
- * Existing-match fields are reconciled independently by source authority; standings
- * are appended as private immutable revisions, never published here.
+ * Calendar fields are reconciled independently by source authority; reported
+ * scores remain preview candidates for explicit Admin confirmation in match detail.
+ * Standings are appended as private immutable revisions, never published here.
  */
 export async function reconcileTrustedCsiPreview(
   pool: Pool,
@@ -277,9 +275,6 @@ export async function reconcileTrustedCsiPreview(
     if (selectedMatches.length === 0 && standingsAction !== "create") {
       const code = resultReviewRequired ? "csi_result_status_review_required" : calendarReviewRequired ? "csi_calendar_status_review_required" : "csi_mapping_review_required";
       throw new DomainError(409, code);
-    }
-    if (selectedMatches.some((match) => (match.result !== null && match.result.status !== "official" && match.result.status !== "provisional") || (match.status === "completed" && match.result === null))) {
-      throw new DomainError(409, "csi_result_status_review_required");
     }
     const requiredTeamIds = new Set(selectedMatches.map((match) => match.opponentExternalId));
     if (standingsAction === "create") for (const row of snapshot.standings?.rows ?? []) if (!row.isOurTeam && row.opponentExternalId) requiredTeamIds.add(row.opponentExternalId);
@@ -385,19 +380,15 @@ export async function reconcileTrustedCsiPreview(
         `SELECT local_id FROM csi_external_ids WHERE entity_type='match' AND season_id=$1 AND competition_id=$2 AND external_id=$3 FOR UPDATE`,
         [snapshot.seasonId, snapshot.competitionId, match.externalId],
       );
-      const incomingResultSource = match.result ? resultSource(match.result.status) : null;
       if (match.calendarStatus === "unknown") throw new DomainError(409, "csi_calendar_status_review_required");
-      if (match.result !== null && !incomingResultSource) throw new DomainError(409, "csi_result_status_review_required");
-      if (match.status === "completed" && !incomingResultSource) throw new DomainError(409, "csi_result_status_review_required");
 
       if (alias.rows[0]) {
-        const current = await client.query<{ id: string; season_id: string; competition_id: string | null; opponent_id: string; scheduled_at: Date | string | null; status: string; published_at: Date | string | null; venue: string | null }>(
-          `SELECT id,season_id,competition_id,opponent_id,scheduled_at,status,published_at,venue FROM matches WHERE id=$1 FOR UPDATE`, [alias.rows[0].local_id]);
+        const current = await client.query<{ id: string; season_id: string; competition_id: string | null; opponent_id: string; scheduled_at: Date | string | null; status: string; venue: string | null }>(
+          `SELECT id,season_id,competition_id,opponent_id,scheduled_at,status,venue FROM matches WHERE id=$1 FOR UPDATE`, [alias.rows[0].local_id]);
         const row = current.rows[0];
         if (!row || row.season_id !== snapshot.seasonId || row.competition_id !== snapshot.competitionId || row.opponent_id !== opponentId) {
           throw new DomainError(409, "csi_existing_match_identity_mismatch");
         }
-        if (row.published_at !== null) throw new DomainError(409, "csi_published_match_requires_explicit_review");
         const scheduleAuthority = await client.query<{ source_kind: string; observed_at: Date | string | null; is_admin_override: boolean }>(
           `SELECT source_kind,observed_at,is_admin_override FROM csi_field_authority WHERE entity_type='match' AND entity_id=$1 AND field_name='schedule' FOR UPDATE`, [row.id]);
         const scheduleHistory = await client.query<{ source_kind: string; recorded_at: Date | string }>(
@@ -406,7 +397,7 @@ export async function reconcileTrustedCsiPreview(
           { sourceKind: scheduleAuthority.rows[0]?.source_kind ?? null, observedAt: scheduleAuthority.rows[0]?.observed_at ?? null, adminOverride: scheduleAuthority.rows[0]?.is_admin_override ?? false },
           { sourceKind: scheduleHistory.rows[0]?.source_kind ?? null, observedAt: scheduleHistory.rows[0]?.recorded_at ?? null, adminOverride: false },
         );
-        const scheduleAllowed = row.published_at === null && row.status !== "completed" && canReplaceCsiField(currentSchedule, scheduleSource, snapshot.observedAt);
+        const scheduleAllowed = row.status !== "completed" && canReplaceCsiField(currentSchedule, scheduleSource, snapshot.observedAt);
         const currentScheduledAt = row.scheduled_at === null ? null : row.scheduled_at instanceof Date ? row.scheduled_at.toISOString() : new Date(row.scheduled_at).toISOString();
         const scheduleChanged = currentScheduledAt !== (match.scheduledAt === null ? null : new Date(match.scheduledAt).toISOString()) || row.status !== match.status;
         if (scheduleAllowed && scheduleChanged) {
@@ -435,33 +426,13 @@ export async function reconcileTrustedCsiPreview(
             await audit(client, actor, "match", row.id, "csi_venue_set", scheduleSource, { venue: { before: null, after: match.venue }, sourceReference: snapshot.sourceReference, observedAt: snapshot.observedAt });
           }
         }
-        if (match.result && incomingResultSource) {
-          const existingResult = await client.query<{ source_kind: string; observed_at: Date | string | null; team_score: number; opponent_score: number }>(
-            `SELECT mr.source_kind,mr.observed_at,mr.team_score,mr.opponent_score FROM match_results mr WHERE mr.match_id=$1 FOR UPDATE`, [row.id]);
-          const resultAuthority = await client.query<{ source_kind: string; observed_at: Date | string | null; is_admin_override: boolean }>(
-            `SELECT source_kind,observed_at,is_admin_override FROM csi_field_authority WHERE entity_type='match' AND entity_id=$1 AND field_name='result' FOR UPDATE`, [row.id]);
-          const stored = existingResult.rows[0];
-          const authority = resultAuthority.rows[0];
-          const resultAuthorityState = strongestCsiAuthority(
-            { sourceKind: authority?.source_kind ?? null, observedAt: authority?.observed_at ?? null, adminOverride: authority?.is_admin_override ?? false },
-            { sourceKind: stored?.source_kind ?? null, observedAt: stored?.observed_at ?? null, adminOverride: false },
-          );
-          const canUpdateResult = row.published_at === null && canReplaceCsiField(resultAuthorityState, incomingResultSource, snapshot.observedAt);
-          if (canUpdateResult && (row.status === "completed" || (match.status === "completed" && scheduleAllowed))) {
-            await client.query(`INSERT INTO match_results(match_id,team_score,opponent_score,source_kind,recorded_by,source_reference,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(match_id) DO UPDATE SET team_score=EXCLUDED.team_score,opponent_score=EXCLUDED.opponent_score,source_kind=EXCLUDED.source_kind,recorded_by=EXCLUDED.recorded_by,source_reference=EXCLUDED.source_reference,observed_at=EXCLUDED.observed_at,updated_at=now()`, [row.id, match.result.teamScore, match.result.opponentScore, incomingResultSource, actor.subject, snapshot.sourceReference, snapshot.observedAt]);
-            const authorityWrite = await client.query(`INSERT INTO csi_field_authority(entity_type,entity_id,field_name,source_kind,source_reference,observed_at,is_admin_override) VALUES('match',$1,'result',$2,$3,$4,false) ON CONFLICT(entity_type,entity_id,field_name) DO UPDATE SET source_kind=EXCLUDED.source_kind,source_reference=EXCLUDED.source_reference,observed_at=EXCLUDED.observed_at,updated_at=now() WHERE csi_field_authority.is_admin_override=false`, [row.id, incomingResultSource, snapshot.sourceReference, snapshot.observedAt]);
-            if (authorityWrite.rowCount === 0) throw new DomainError(409, "csi_result_admin_override_protected");
-            await audit(client, actor, "match_result", row.id, stored ? "csi_update" : "csi_create", incomingResultSource, { teamScore: { before: stored?.team_score ?? null, after: match.result.teamScore }, opponentScore: { before: stored?.opponent_score ?? null, after: match.result.opponentScore }, sourceReference: snapshot.sourceReference, observedAt: snapshot.observedAt });
-            if (stored) outcome.updatedResults += 1; else outcome.createdResults += 1;
-          }
-        }
         continue;
       }
 
       const candidates = await client.query<{ id: string }>(`SELECT id FROM matches WHERE season_id=$1 AND competition_id=$2 AND opponent_id=$3 AND scheduled_at IS NOT DISTINCT FROM $4 FOR UPDATE`, [snapshot.seasonId, snapshot.competitionId, opponentId, match.scheduledAt]);
       if (candidates.rowCount) throw new DomainError(409, "csi_match_identity_requires_review");
       const matchId = randomUUID();
-      await client.query(`INSERT INTO matches(id,season_id,opponent_id,competition_id,is_official,scheduled_at,status,venue) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [matchId, snapshot.seasonId, opponentId, snapshot.competitionId, isOfficial, match.scheduledAt, match.status, match.venue ?? null]);
+      await client.query(`INSERT INTO matches(id,season_id,opponent_id,competition_id,is_official,scheduled_at,status,venue,published_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,now())`, [matchId, snapshot.seasonId, opponentId, snapshot.competitionId, isOfficial, match.scheduledAt, match.status, match.venue ?? null]);
       await client.query(`INSERT INTO match_schedule_history(id,match_id,scheduled_at,status,source_kind,actor_subject,reason) VALUES($1,$2,$3,$4,$5,$6,'CSI server-acquired preview')`, [randomUUID(), matchId, match.scheduledAt, match.status, scheduleSource, actor.subject]);
       await client.query(`INSERT INTO csi_external_ids(entity_type,season_id,competition_id,external_id,local_id) VALUES('match',$1,$2,$3,$4)`, [snapshot.seasonId, snapshot.competitionId, match.externalId, matchId]);
       await audit(client, actor, "csi_match_identity", `${snapshot.seasonId}:${snapshot.competitionId}:${match.externalId}`, "bind", scheduleSource, { localId: matchId, sourceReference: snapshot.sourceReference, observedAt: snapshot.observedAt });
@@ -469,12 +440,6 @@ export async function reconcileTrustedCsiPreview(
       if (match.venue) await client.query(`INSERT INTO csi_field_authority(entity_type,entity_id,field_name,source_kind,source_reference,observed_at,is_admin_override) VALUES('match',$1,'venue',$2,$3,$4,false) ON CONFLICT(entity_type,entity_id,field_name) DO NOTHING`, [matchId, scheduleSource, snapshot.sourceReference, snapshot.observedAt]);
       await audit(client, actor, "match", matchId, "csi_create", scheduleSource, { seasonId: { before: null, after: snapshot.seasonId }, opponentId: { before: null, after: opponentId }, competitionId: { before: null, after: snapshot.competitionId }, isOfficial: { before: null, after: isOfficial }, scheduledAt: { before: null, after: match.scheduledAt }, status: { before: null, after: match.status }, sourceReference: snapshot.sourceReference, externalId: match.externalId, observedAt: snapshot.observedAt });
       outcome.createdMatches += 1;
-      if (match.result && incomingResultSource) {
-        await client.query(`INSERT INTO match_results(match_id,team_score,opponent_score,source_kind,recorded_by,source_reference,observed_at) VALUES($1,$2,$3,$4,$5,$6,$7)`, [matchId, match.result.teamScore, match.result.opponentScore, incomingResultSource, actor.subject, snapshot.sourceReference, snapshot.observedAt]);
-        await client.query(`INSERT INTO csi_field_authority(entity_type,entity_id,field_name,source_kind,source_reference,observed_at,is_admin_override) VALUES('match',$1,'result',$2,$3,$4,false) ON CONFLICT(entity_type,entity_id,field_name) DO NOTHING`, [matchId, incomingResultSource, snapshot.sourceReference, snapshot.observedAt]);
-        await audit(client, actor, "match_result", matchId, "csi_create", incomingResultSource, { teamScore: { before: null, after: match.result.teamScore }, opponentScore: { before: null, after: match.result.opponentScore }, status: match.result.status, sourceReference: snapshot.sourceReference, observedAt: snapshot.observedAt });
-        outcome.createdResults += 1;
-      }
     }
 
     if (standingsAction === "create") {

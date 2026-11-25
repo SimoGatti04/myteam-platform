@@ -358,15 +358,16 @@ async function loadManualRecognitionAwards(
      LEFT JOIN LATERAL (
        SELECT m.id, m.season_id, m.is_official
        FROM matches m
-       WHERE (r.reference_kind = 'match' AND m.id = r.match_id)
-          OR (r.reference_kind = 'period' AND m.id = ANY(r.match_ids))
+       WHERE m.archived_at IS NULL
+         AND ((r.reference_kind = 'match' AND m.id = r.match_id)
+          OR (r.reference_kind = 'period' AND m.id = ANY(r.match_ids)))
        ORDER BY m.id
        LIMIT 1
      ) match_scope ON true
      LEFT JOIN LATERAL (
        SELECT m.id
        FROM matches m
-       WHERE r.reference_kind = 'period' AND m.id = ANY(r.match_ids)
+       WHERE r.reference_kind = 'period' AND m.id = ANY(r.match_ids) AND m.archived_at IS NULL
          AND ($2::uuid IS NULL OR m.competition_id = $2::uuid)
          AND m.status = 'completed' AND m.is_official = true
          ${publicationPredicate(scope)}
@@ -385,7 +386,7 @@ async function loadManualRecognitionAwards(
      WHERE r.status IN (${scope === "public" ? "'published'" : "'private', 'published'"})
        ${teamProfilePublicationPredicate(scope)}
        AND (r.reference_kind <> 'match' OR (
-         direct_match.status = 'completed' AND direct_match.is_official = true
+         direct_match.archived_at IS NULL AND direct_match.status = 'completed' AND direct_match.is_official = true
          ${scope === "public" ? "AND direct_match.published_at IS NOT NULL" : ""}
          AND ($2::uuid IS NULL OR direct_match.competition_id = $2::uuid)
        ))
@@ -463,7 +464,7 @@ async function loadPollAwards(
        AND (
          p.kind <> 'potm'
          OR (
-           m.id IS NOT NULL
+           m.id IS NOT NULL AND m.archived_at IS NULL
            AND m.status = 'completed'
            AND m.is_official = true
            ${publicationPredicate(scope)}
@@ -542,7 +543,7 @@ async function loadStatsSourceWithQueryable(
               r.opponent_score
        FROM matches m
        LEFT JOIN match_results r ON r.match_id = m.id
-       WHERE m.status = 'completed'
+       WHERE m.archived_at IS NULL AND m.status = 'completed'
          ${teamProfilePublicationPredicate(scope)}
          ${publicationPredicate(scope)}
          AND ($1::boolean = true OR m.is_official = true)
@@ -597,6 +598,7 @@ async function loadStatsSourceWithQueryable(
        LEFT JOIN players p ON p.id = e.player_id
        WHERE e.team_side = 'team'
          AND e.retired_at IS NULL
+         AND m.archived_at IS NULL
          AND m.status = 'completed'
          ${teamProfilePublicationPredicate(scope)}
          ${publicationPredicate(scope)}

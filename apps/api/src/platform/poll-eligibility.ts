@@ -74,7 +74,7 @@ export async function eligiblePollCandidateIds(
         `SELECT m.id,
                 EXISTS (SELECT 1 FROM match_sport_clock c WHERE c.match_id = m.id) AS started
          FROM matches m
-         WHERE m.id = $1
+         WHERE m.id = $1 AND m.archived_at IS NULL
          FOR SHARE OF m`,
         [poll.match_id],
       )
@@ -96,7 +96,7 @@ export async function eligiblePollCandidateIds(
     await client.query<{ id: string; started: boolean }>(
       `SELECT m.id, EXISTS (SELECT 1 FROM match_sport_clock c WHERE c.match_id = m.id) AS started
        FROM matches m
-       WHERE m.status = 'completed' AND m.played_on BETWEEN $1::date AND $2::date
+       WHERE m.archived_at IS NULL AND m.status = 'completed' AND m.played_on BETWEEN $1::date AND $2::date
        ORDER BY m.id`,
       [poll.period_start, poll.period_end],
     )

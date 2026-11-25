@@ -333,9 +333,23 @@ test(
 
       const currentEntries = currentLineup.entries;
       assert.equal(currentEntries.length, 2);
+      const removedSubjectId = currentEntries[0]!.subjectId;
+      await pool.query(
+        `INSERT INTO match_participation_intervals
+          (id, match_id, lineup_subject_id, entered_at_total_ms, exited_at_total_ms,
+           start_clock_revision, end_clock_revision, source_kind, source_command_id)
+         VALUES ($1,$2,$3,0,60000,1,2,'admin_entry',$4)`,
+        [randomUUID(), matchId, removedSubjectId, randomUUID()],
+      );
+      await pool.query(
+        `INSERT INTO match_participation_facts
+          (match_id,lineup_subject_id,status,minutes_override_ms,reason,actor_subject)
+         VALUES ($1,$2,'confirmed',60000,'manual attendance','admin-subject')`,
+        [matchId, removedSubjectId],
+      );
       const patch = await call("PATCH", `/api/v1/admin/matches/${matchId}/lineup`, {
         expectedRevision: 2,
-        changes: [{ subjectId: currentEntries[0]!.subjectId, present: false }],
+        changes: [{ subjectId: removedSubjectId, present: false }],
         addExtras: [{ firstName: "Guest", lastName: "Player", jerseyNumber: 42 }],
         reason: "Record match attendance",
       });
@@ -350,6 +364,16 @@ test(
       assert.equal(patched.entries[0]?.starter, false);
       assert.equal(patched.entries[2]?.playerId, null);
       assert.equal(patched.entries[2]?.jerseyNumber, 42);
+      const cleared = await pool.query<{
+        intervals: string; facts: string; audit_count: string;
+      }>(
+        `SELECT
+           (SELECT count(*)::text FROM match_participation_intervals WHERE match_id=$1 AND lineup_subject_id=$2) AS intervals,
+           (SELECT count(*)::text FROM match_participation_facts WHERE match_id=$1 AND lineup_subject_id=$2) AS facts,
+           (SELECT count(*)::text FROM audit_events WHERE entity_type='match_lineup' AND operation='match_lineup_participation_cleared' AND changes->'subjectIds' ? $2::text) AS audit_count`,
+        [matchId, removedSubjectId],
+      );
+      assert.deepEqual(cleared.rows[0], { intervals: "0", facts: "0", audit_count: "1" });
 
       // A fresh app instance shares only PostgreSQL: revision and subject IDs
       // must be reloaded from persistence, not from process memory.

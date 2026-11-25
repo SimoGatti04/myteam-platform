@@ -14,11 +14,10 @@ export interface CsiMobileCampaignPolicy {
   };
   readonly operations: readonly ("discover" | "snapshot")[];
   readonly expiresAt: string;
-  readonly maxAttempts: number;
   readonly automaticSync: false;
 }
 
-const policyKeys = ["enabled", "campaignId", "scope", "operations", "expiresAt", "maxAttempts", "automaticSync"];
+const policyKeys = ["enabled", "campaignId", "scope", "operations", "expiresAt", "automaticSync"];
 const scopeKeys = ["committeeCode", "sportCode", "competitionCode", "groupCode"];
 const operationNames = new Set(["discover", "snapshot"]);
 
@@ -102,9 +101,7 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
   if (!Number.isFinite(expiresAtMs) || new Date(expiresAtMs).toISOString() !== candidate.expiresAt || expiresAtMs <= now.getTime()) {
     return undefined;
   }
-  const maxAttempts = candidate.maxAttempts;
-  if (typeof maxAttempts !== "number" || !Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 8 ||
-    candidate.automaticSync !== false) return undefined;
+  if (candidate.automaticSync !== false) return undefined;
 
   return {
     enabled: true,
@@ -117,7 +114,6 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
     },
     operations: operations as ("discover" | "snapshot")[],
     expiresAt: candidate.expiresAt,
-    maxAttempts,
     automaticSync: false,
   };
 }

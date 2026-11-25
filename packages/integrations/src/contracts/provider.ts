@@ -43,6 +43,13 @@ export interface ProviderSnapshotRequest {
   readonly scopeRef: string;
 }
 
+export interface ProviderMatchRefreshRequest {
+  /** Opaque binding source reference, never a provider URL. */
+  readonly scopeRef: string;
+  /** Opaque provider match reference already linked to the Core match. */
+  readonly matchRef: string;
+}
+
 export interface ProviderSnapshot {
   readonly providerId: string;
   readonly externalReferences: readonly string[];
@@ -63,4 +70,6 @@ export interface ProviderAdapter {
   capabilities(context: ProviderContext): ProviderCapabilities;
   discover(context: ProviderContext, request: ProviderDiscoveryRequest): Promise<ProviderDiscoveryPage>;
   snapshot(context: ProviderContext, request: ProviderSnapshotRequest): Promise<ProviderSnapshot>;
+  /** Optional single-match enrichment for providers that expose a detail document. */
+  refreshMatch?(context: ProviderContext, request: ProviderMatchRefreshRequest): Promise<ProviderSnapshot>;
 }

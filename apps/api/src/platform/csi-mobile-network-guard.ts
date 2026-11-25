@@ -15,8 +15,8 @@ import { DomainError } from "./errors.js";
  * - a configurable global minimum gap between consecutive acquisitions, across
  *   every binding (alternating bindings cannot bypass it);
  * - an immediate, durable circuit stop after any failed attempt;
- * - every attempt is recorded, so the budget is observable and never reset by
- *   constructing a new client.
+ * - every attempt is recorded for cooldown/STOP observability; there is no
+ *   per-campaign request quota.
  *
  * State reuses the existing `audit_events` table with a reserved namespace; this
  * is a guard journal, not Core data, and no other query reads that namespace.
@@ -79,10 +79,9 @@ export async function acquireCsiMobileNetworkLease(
   scopeKey: string,
   cooldownSeconds: number,
   actorSubject: string,
-  campaign: { campaignId: string; maxAttempts: number },
+  campaign: { campaignId: string },
 ): Promise<CsiMobileNetworkLease> {
-  if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || !campaign.campaignId.trim() ||
-    !Number.isInteger(campaign.maxAttempts) || campaign.maxAttempts < 1 || campaign.maxAttempts > 8) {
+  if (!Number.isInteger(cooldownSeconds) || cooldownSeconds < 0 || !campaign.campaignId.trim()) {
     throw new DomainError(500, "csi_mobile_guard_config_invalid");
   }
   const client = await pool.connect();
@@ -134,15 +133,6 @@ export async function acquireCsiMobileNetworkLease(
     );
     if ((stopped.rowCount ?? 0) > 0) {
       throw new DomainError(409, "csi_mobile_network_stopped");
-    }
-
-    const budget = await client.query<{ attempts: string | number }>(
-      `SELECT count(*)::int AS attempts FROM audit_events
-       WHERE entity_type=$1 AND operation=$2 AND changes->>'campaignId'=$3`,
-      [CSI_MOBILE_NETWORK_ENTITY, ATTEMPT_OPERATION, campaign.campaignId],
-    );
-    if (Number(budget.rows[0]?.attempts ?? 0) >= campaign.maxAttempts) {
-      throw new DomainError(429, "csi_mobile_campaign_budget_exhausted");
     }
 
     if (cooldownSeconds > 0) {
@@ -268,7 +258,7 @@ export async function withCsiMobileLease<T>(
   scopeKey: string,
   cooldownSeconds: number,
   actorSubject: string,
-  campaign: { campaignId: string; maxAttempts: number },
+  campaign: { campaignId: string },
   run: () => Promise<T>,
 ): Promise<T> {
   const lease = await acquireCsiMobileNetworkLease(pool, scopeKey, cooldownSeconds, actorSubject, campaign);

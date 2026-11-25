@@ -210,15 +210,15 @@ test("unknown calendar classification is review-only", async () => {
   assert.equal(db.writes.length, 0);
 });
 
-test("official CSI result is persisted with source provenance and audit", async () => {
+test("official CSI result stays a preview candidate until Admin confirmation", async () => {
   const completed = { ...snapshot, matches: [{ ...snapshot.matches[0]!, status: "completed" as const, result: { teamScore: 2, opponentScore: 1, status: "official" as const } }] } as CsiSnapshot;
   const db = fakePool({ snapshot: completed });
   const resultRequest = { ...request, digest: db.fixtureDigest };
   const result = await reconcileTrustedCsiPreview(db.pool, resultRequest, actor);
   assert.equal(result.createdMatches, 1);
-  assert.equal(result.createdResults, 1);
-  assert.equal(db.writes.filter((write) => write === "result").length, 1);
-  assert.ok(db.queries.some((query) => query.startsWith("INSERT INTO match_results")));
+  assert.equal(result.createdResults, 0);
+  assert.equal(db.writes.filter((write) => write === "result").length, 0);
+  assert.equal(db.queries.some((query) => query.startsWith("INSERT INTO match_results")), false);
 });
 
 test("official standings are stored as a new private immutable revision", async () => {
@@ -271,7 +271,7 @@ test("CSI crest and venue persist from snapshot without replacing existing asset
   const db = fakePool({ snapshot: fixture });
   await reconcileTrustedCsiPreview(db.pool, { ...request, digest: db.fixtureDigest }, actor);
   assert.ok(db.writes.includes("opponent-crest"));
-  assert.ok(db.queries.some((sql) => sql.startsWith("INSERT INTO matches") && sql.includes(",venue)")));
+  assert.ok(db.queries.some((sql) => sql.startsWith("INSERT INTO matches") && sql.includes(",venue,published_at)")));
   assert.ok(db.queries.some((sql) => sql.includes("VALUES('match',$1,'venue'")));
 
   const preserved = fakePool({ snapshot: fixture, storedCrest: "https://local.example/existing.svg" });

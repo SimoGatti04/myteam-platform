@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isSafeCsiCrestUrl, mapCsiSnapshotToCore } from "../src/csi/core-mapping.js";
+import { isSafeCsiCrestUrl, isUsableCsiCrestUrl, mapCsiSnapshotToCore } from "../src/csi/core-mapping.js";
 import { csiGroupKey } from "../src/csi/selection.js";
 import { snapshotFromFixture, testLocator } from "./helpers.js";
 
@@ -193,7 +193,17 @@ test("real captured group crests and venue survive Core mapping", async (t) => {
 
 test("CSI crest mapper rejects non-HTTPS, unknown hosts and oversized URLs", () => {
   assert.equal(isSafeCsiCrestUrl("https://static.centrosportivoitaliano.it/logo.png"), true);
+  assert.equal(isSafeCsiCrestUrl("https://tesseramento.csi-net.it/logo/02400323_202610070859.jpg"), true);
   assert.equal(isSafeCsiCrestUrl("http://static.centrosportivoitaliano.it/logo.png"), false);
   assert.equal(isSafeCsiCrestUrl("https://attacker.example/logo.png"), false);
+  assert.equal(isSafeCsiCrestUrl("https://webstatic.mycsi.it/logo-placeholder.png"), false);
   assert.equal(isSafeCsiCrestUrl(`https://static.centrosportivoitaliano.it/${"x".repeat(1000)}`), false);
+});
+
+test("CSI crest usability drops the provider placeholder and keeps real allowlisted assets", () => {
+  assert.equal(isUsableCsiCrestUrl("https://tesseramento.csi-net.it/logo/02400323_202610070859.jpg"), true);
+  assert.equal(isUsableCsiCrestUrl("https://static.centrosportivoitaliano.it/logo.png"), true);
+  assert.equal(isUsableCsiCrestUrl("https://tesseramento.csi-net.it/logo/sport_team_icon.png"), false);
+  assert.equal(isUsableCsiCrestUrl(" https://tesseramento.csi-net.it/logo/ok.png "), false);
+  assert.equal(isUsableCsiCrestUrl("https://attacker.example/sport_team_icon.png"), false);
 });

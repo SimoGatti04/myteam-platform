@@ -53,6 +53,9 @@ import type {
   PlayerCreateRequest,
   PlayerCorrectionRequest,
   PlayerDto,
+  AdminPlayerReferencesDto,
+  AdminPlayerReferenceGroup,
+  AdminPlayerReferenceItem,
   PublicMatchDto,
   PublicMatchesDto,
   PublicRosterDto,
@@ -144,6 +147,7 @@ interface MembershipRow extends QueryResultRow {
 interface OpponentRow extends QueryResultRow {
   id: string;
   name: string;
+  crest_url: string | null;
 }
 
 interface CompetitionRow extends QueryResultRow {
@@ -154,6 +158,7 @@ interface CompetitionRow extends QueryResultRow {
   is_official: boolean;
   number_of_periods: number | null;
   period_duration_seconds: number | null;
+  match_count: number;
 }
 
 interface CompetitionParticipantRow extends QueryResultRow {
@@ -192,6 +197,8 @@ interface MatchRow extends QueryResultRow {
   schedule_revision: number;
   status: MatchStatusResponse;
   published_at: Date | string | null;
+  archived_at?: Date | string | null;
+  is_provider_match?: boolean;
 }
 
 interface LiveSessionSnapshotRow extends QueryResultRow {
@@ -297,6 +304,7 @@ interface MatchEventRow extends QueryResultRow {
 interface PublicMatchRow extends QueryResultRow {
   id: string;
   season_id: string;
+  season_label?: string | null;
   opponent_id: string | null;
   competition_id: string | null;
   our_participant_id: string | null;
@@ -314,6 +322,9 @@ interface PublicMatchRow extends QueryResultRow {
   away_external_ref: string | null;
   away_logo_ref: string | null;
   away_source_kind: CompetitionParticipantDto["sourceKind"] | null;
+  is_live?: boolean;
+  matchday_phase: "andata" | "ritorno" | null;
+  matchday_number: number | null;
   venue: string | null;
   competition_name: string | null;
   is_official: boolean;
@@ -644,6 +655,7 @@ function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
   return {
     id: row.id,
     seasonId: row.season_id,
+    seasonLabel: row.season_label ?? null,
     opponentId: row.opponent_id,
     competitionId: row.competition_id,
     homeParticipant: matchParticipantDto(row, "home"),
@@ -652,6 +664,14 @@ function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
       ? row.opponent_id !== null
       : row.our_participant_id !== null &&
         (row.home_participant_id === row.our_participant_id || row.away_participant_id === row.our_participant_id),
+    ourSide: row.our_participant_id !== null && row.home_participant_id === row.our_participant_id
+      ? "home"
+      : row.our_participant_id !== null && row.away_participant_id === row.our_participant_id
+        ? "away"
+        : null,
+    isLive: row.is_live === true,
+    matchdayPhase: row.matchday_phase ?? null,
+    matchdayNumber: row.matchday_number == null ? null : Number(row.matchday_number),
     opponentName: row.opponent_name,
     ...(row.opponent_crest_url ? { crestUrl: row.opponent_crest_url } : {}),
     venue: row.venue,
@@ -684,6 +704,8 @@ function matchDto(row: MatchRow): MatchDto {
     scheduleRevision: row.schedule_revision ?? 0,
     status: row.status,
     publishedAt: toDateTime(row.published_at),
+    archivedAt: toDateTime(row.archived_at ?? null),
+    isProviderMatch: row.is_provider_match === true,
   };
 }
 
@@ -707,17 +729,37 @@ function matchParticipantDto(
 
 const MATCH_DETAIL_COLUMNS = `m.id, m.season_id, m.opponent_id, m.competition_id,
   m.home_participant_id, m.away_participant_id, c.our_participant_id,
-  hp.display_name AS home_display_name, hp.provider_key AS home_provider_key,
-  hp.external_ref AS home_external_ref, hp.logo_ref AS home_logo_ref, hp.source_kind AS home_source_kind,
-  ap.display_name AS away_display_name, ap.provider_key AS away_provider_key,
-  ap.external_ref AS away_external_ref, ap.logo_ref AS away_logo_ref, ap.source_kind AS away_source_kind,
+  CASE WHEN hp.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.name),''), hp.display_name)
+       ELSE COALESCE(NULLIF(btrim(hp_opponent.name),''), hp.display_name) END AS home_display_name,
+  hp.provider_key AS home_provider_key,
+  hp.external_ref AS home_external_ref,
+  CASE WHEN hp.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.crest_url),''), hp.logo_ref)
+       ELSE COALESCE(NULLIF(btrim(hp_opponent.crest_url),''), hp.logo_ref) END AS home_logo_ref,
+  hp.source_kind AS home_source_kind,
+  CASE WHEN ap.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.name),''), ap.display_name)
+       ELSE COALESCE(NULLIF(btrim(ap_opponent.name),''), ap.display_name) END AS away_display_name,
+  ap.provider_key AS away_provider_key,
+  ap.external_ref AS away_external_ref,
+  CASE WHEN ap.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.crest_url),''), ap.logo_ref)
+       ELSE COALESCE(NULLIF(btrim(ap_opponent.crest_url),''), ap.logo_ref) END AS away_logo_ref,
+  ap.source_kind AS away_source_kind,
   m.is_official, m.scheduled_at, m.scheduled_date::text AS scheduled_date,
-  m.scheduled_time, m.venue, m.schedule_revision, m.status, m.published_at`;
+  m.scheduled_time, m.venue, m.schedule_revision, m.status, m.published_at, m.archived_at,
+  EXISTS (SELECT 1 FROM provider_external_links pel
+          WHERE pel.entity_kind='match' AND pel.internal_id=m.id) AS is_provider_match`;
 
 const MATCH_DETAIL_JOINS = `FROM matches m
   LEFT JOIN competitions c ON c.id = m.competition_id
   LEFT JOIN competition_participants hp ON hp.id = m.home_participant_id
-  LEFT JOIN competition_participants ap ON ap.id = m.away_participant_id`;
+  LEFT JOIN opponents hp_opponent ON hp_opponent.id = hp.opponent_id
+  LEFT JOIN competition_participants ap ON ap.id = m.away_participant_id
+  LEFT JOIN opponents ap_opponent ON ap_opponent.id = ap.opponent_id
+  LEFT JOIN team_profile tp ON tp.id = 1`;
+
+const PUBLIC_MATCH_DETAIL_COLUMNS = `${MATCH_DETAIL_COLUMNS}, s.label AS season_label,
+  m.matchday_phase, m.matchday_number,
+  EXISTS (SELECT 1 FROM live_sessions ls WHERE ls.match_id = m.id AND ls.state = 'active') AS is_live`;
+const PUBLIC_MATCH_DETAIL_JOINS = `${MATCH_DETAIL_JOINS} LEFT JOIN seasons s ON s.id = m.season_id`;
 
 async function readMatchDto(pool: Pool | PoolClient, matchId: string): Promise<MatchDto> {
   const row = (await pool.query<MatchRow>(
@@ -1259,6 +1301,249 @@ const POLL_CANDIDATE_JOINS = `FROM poll_candidates c
   ) v ON v.candidate_id = c.id
   WHERE c.poll_id = $1`;
 
+const PLAYER_REFERENCE_ITEM_LIMIT = 8;
+
+interface PlayerMatchReferenceRow extends QueryResultRow {
+  scheduled_date: string | null;
+  scheduled_time: string | null;
+  scheduled_at: Date | string | null;
+  status: string;
+  home_display_name: string | null;
+  away_display_name: string | null;
+  legacy_team_name: string | null;
+  legacy_opponent_name: string | null;
+  total_count: number;
+}
+
+interface PlayerRosterReferenceRow extends QueryResultRow {
+  label: string;
+  active_from: string;
+  active_until: string | null;
+  total_count: number;
+}
+
+interface PlayerPollReferenceRow extends QueryResultRow {
+  title: string;
+  status: string;
+  period_start: string | null;
+  period_end: string | null;
+  total_count: number;
+}
+
+interface PlayerRecognitionReferenceRow extends QueryResultRow {
+  kind: string;
+  reference_kind: "match" | "period";
+  period_start: string | null;
+  period_end: string | null;
+  status: string;
+  total_count: number;
+}
+
+interface PlayerPhotoReferenceRow extends QueryResultRow {
+  updated_at: Date | string;
+  total_count: number;
+}
+
+function italianReferenceDate(value: string | Date | null): string | null {
+  if (value === null) return null;
+  const iso = value instanceof Date ? value.toISOString() : value;
+  const day = iso.slice(0, 10);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  return match ? `${match[3]}/${match[2]}/${match[1]}` : null;
+}
+
+function referenceDetail(parts: Array<string | null>): string | null {
+  const value = parts.filter((part): part is string => Boolean(part)).join(" · ");
+  return value || null;
+}
+
+function playerMatchStatusLabel(status: string): string {
+  switch (status) {
+    case "scheduled": return "Programmata";
+    case "to_be_scheduled": return "Da programmare";
+    case "postponed": return "Rinviata";
+    case "cancelled": return "Annullata";
+    case "completed": return "Completata";
+    default: return "Stato non disponibile";
+  }
+}
+
+function playerPollStatusLabel(status: string): string {
+  switch (status) {
+    case "draft": return "Bozza";
+    case "open": return "Aperta";
+    case "closed": return "Chiusa";
+    case "announced": return "Annunciata";
+    case "cancelled": return "Annullata";
+    default: return "Stato non disponibile";
+  }
+}
+
+function playerRecognitionStatusLabel(status: string): string {
+  switch (status) {
+    case "private": return "Privato";
+    case "published": return "Pubblicato";
+    case "revoked": return "Revocato";
+    default: return "Stato non disponibile";
+  }
+}
+
+function referenceGroup(
+  kind: AdminPlayerReferenceGroup["kind"],
+  label: string,
+  count: number,
+  items: AdminPlayerReferenceItem[],
+  blocksDeletion: boolean,
+): AdminPlayerReferenceGroup {
+  return { kind, label, count, items, truncated: count > items.length, blocksDeletion };
+}
+
+/**
+ * A player is a durable identity shared by the roster, match history and
+ * awards. The deletion preview is deliberately grouped and human-readable so
+ * the Admin can see exactly what would be removed or what keeps the identity
+ * alive, without exposing database identifiers.
+ */
+async function readPlayerReferences(
+  reader: Pool | PoolClient,
+  player: PlayerRow,
+): Promise<AdminPlayerReferencesDto> {
+  const matchResult = await reader.query<PlayerMatchReferenceRow>(
+    `WITH referenced_matches AS (
+       SELECT match_id FROM match_lineup_subjects WHERE player_id = $1
+       UNION
+       SELECT match_id FROM match_lineup_entries WHERE player_id = $1
+       UNION
+       SELECT match_id FROM match_events WHERE player_id = $1 OR assist_player_id = $1
+     )
+     SELECT m.scheduled_date::text AS scheduled_date, m.scheduled_time, m.scheduled_at, m.status,
+            CASE WHEN hp.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.name), ''), hp.display_name)
+                 ELSE COALESCE(NULLIF(btrim(ho.name), ''), hp.display_name) END AS home_display_name,
+            CASE WHEN ap.id = c.our_participant_id THEN COALESCE(NULLIF(btrim(tp.name), ''), ap.display_name)
+                 ELSE COALESCE(NULLIF(btrim(ao.name), ''), ap.display_name) END AS away_display_name,
+            NULLIF(btrim(tp.name), '') AS legacy_team_name,
+            o.name AS legacy_opponent_name,
+            count(*) OVER()::int AS total_count
+     FROM referenced_matches ref
+     JOIN matches m ON m.id = ref.match_id
+     LEFT JOIN competitions c ON c.id = m.competition_id
+     LEFT JOIN team_profile tp ON tp.id = 1
+     LEFT JOIN competition_participants hp ON hp.id = m.home_participant_id
+     LEFT JOIN opponents ho ON ho.id = hp.opponent_id
+     LEFT JOIN competition_participants ap ON ap.id = m.away_participant_id
+     LEFT JOIN opponents ao ON ao.id = ap.opponent_id
+     LEFT JOIN opponents o ON o.id = m.opponent_id
+     ORDER BY COALESCE(m.scheduled_date, (m.scheduled_at AT TIME ZONE 'UTC')::date) DESC NULLS LAST, m.id
+     LIMIT $2`,
+    [player.id, PLAYER_REFERENCE_ITEM_LIMIT],
+  );
+  const matchItems: AdminPlayerReferenceItem[] = matchResult.rows.map((row) => {
+    const home = row.home_display_name ?? row.legacy_team_name;
+    const away = row.away_display_name ?? row.legacy_opponent_name;
+    const scheduledAt = !row.scheduled_date && row.scheduled_at
+      ? new Date(row.scheduled_at instanceof Date ? row.scheduled_at.toISOString() : row.scheduled_at)
+      : null;
+    return {
+      label: home && away ? `${home} – ${away}` : "Partita",
+      detail: referenceDetail([
+        italianReferenceDate(row.scheduled_date ?? scheduledAt),
+        row.scheduled_time ?? (scheduledAt
+          ? scheduledAt.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Rome" })
+          : null),
+        playerMatchStatusLabel(row.status),
+      ]),
+    };
+  });
+  const matchCount = matchResult.rows[0]?.total_count ?? 0;
+
+  const rosterResult = await reader.query<PlayerRosterReferenceRow>(
+    `SELECT s.label, membership.active_from::text, membership.active_until::text,
+            count(*) OVER()::int AS total_count
+     FROM season_roster_memberships membership
+     JOIN seasons s ON s.id = membership.season_id
+     WHERE membership.player_id = $1
+     ORDER BY s.starts_on DESC, membership.active_from DESC, membership.id
+     LIMIT $2`,
+    [player.id, PLAYER_REFERENCE_ITEM_LIMIT],
+  );
+  const rosterItems: AdminPlayerReferenceItem[] = rosterResult.rows.map((row) => ({
+    label: row.label,
+    detail: referenceDetail([
+      `dal ${italianReferenceDate(row.active_from)}`,
+      row.active_until ? `al ${italianReferenceDate(row.active_until)}` : "attivo",
+    ]),
+  }));
+  const rosterCount = rosterResult.rows[0]?.total_count ?? 0;
+
+  const pollResult = await reader.query<PlayerPollReferenceRow>(
+    `SELECT poll.title, poll.status, poll.period_start::text, poll.period_end::text,
+            count(*) OVER()::int AS total_count
+     FROM poll_candidates candidate
+     JOIN polls poll ON poll.id = candidate.poll_id
+     WHERE candidate.player_id = $1
+     ORDER BY poll.created_at DESC, poll.id
+     LIMIT $2`,
+    [player.id, PLAYER_REFERENCE_ITEM_LIMIT],
+  );
+  const pollItems: AdminPlayerReferenceItem[] = pollResult.rows.map((row) => ({
+    label: row.title,
+    detail: referenceDetail([
+      row.period_start && row.period_end
+        ? `${italianReferenceDate(row.period_start)} – ${italianReferenceDate(row.period_end)}`
+        : null,
+      playerPollStatusLabel(row.status),
+    ]),
+  }));
+  const pollCount = pollResult.rows[0]?.total_count ?? 0;
+
+  const recognitionResult = await reader.query<PlayerRecognitionReferenceRow>(
+    `SELECT recognition.kind, recognition.reference_kind, recognition.period_start::text,
+            recognition.period_end::text, recognition.status, count(*) OVER()::int AS total_count
+     FROM recognition_players recipient
+     JOIN recognitions recognition ON recognition.id = recipient.recognition_id
+     WHERE recipient.player_id = $1
+     ORDER BY recognition.created_at DESC, recognition.id
+     LIMIT $2`,
+    [player.id, PLAYER_REFERENCE_ITEM_LIMIT],
+  );
+  const recognitionItems: AdminPlayerReferenceItem[] = recognitionResult.rows.map((row) => ({
+    label: row.kind,
+    detail: referenceDetail([
+      row.reference_kind === "period" && row.period_start && row.period_end
+        ? `${italianReferenceDate(row.period_start)} – ${italianReferenceDate(row.period_end)}`
+        : "Riconoscimento legato alla partita",
+      playerRecognitionStatusLabel(row.status),
+    ]),
+  }));
+  const recognitionCount = recognitionResult.rows[0]?.total_count ?? 0;
+
+  const photoResult = await reader.query<PlayerPhotoReferenceRow>(
+    `SELECT updated_at, count(*) OVER()::int AS total_count
+     FROM current_media_photos
+     WHERE resource_type = 'player' AND resource_id = $1`,
+    [player.id],
+  );
+  const photoCount = photoResult.rows[0]?.total_count ?? 0;
+  const photoItems: AdminPlayerReferenceItem[] = photoCount > 0
+    ? [{ label: "Foto profilo", detail: "Verrà rimossa con il giocatore" }]
+    : [];
+
+  const references = [
+    referenceGroup("matches", "Partite", matchCount, matchItems, true),
+    referenceGroup("polls", "Votazioni", pollCount, pollItems, true),
+    referenceGroup("recognitions", "Riconoscimenti", recognitionCount, recognitionItems, true),
+    referenceGroup("roster", "Rose stagionali", rosterCount, rosterItems, false),
+    referenceGroup("photo", "Foto", photoCount, photoItems, false),
+  ].filter((group) => group.count > 0);
+
+  return {
+    playerId: player.id,
+    displayName: player.display_name,
+    canDelete: references.every((group) => !group.blocksDeletion),
+    references,
+  };
+}
+
 export class PlatformService {
   constructor(private readonly pool: Pool) {}
 
@@ -1299,18 +1584,19 @@ export class PlatformService {
 
   async listAdminOpponents(): Promise<OpponentDto[]> {
     const result = await this.pool.query<OpponentRow>(
-      `SELECT id, name
+      `SELECT id, name, crest_url
        FROM opponents
        ORDER BY lower(name), name, id`,
     );
-    return result.rows.map((row) => ({ id: row.id, name: row.name }));
+    return result.rows.map((row) => ({ id: row.id, name: row.name, crestUrl: row.crest_url }));
   }
 
   async listAdminCompetitions(): Promise<CompetitionDto[]> {
     const result = await this.pool.query<CompetitionRow>(
-      `SELECT id, season_id, name, category, is_official, number_of_periods, period_duration_seconds
-       FROM competitions
-       ORDER BY lower(name), name, category, id`,
+      `SELECT c.id, c.season_id, c.name, c.category, c.is_official, c.number_of_periods, c.period_duration_seconds,
+              (SELECT count(*)::int FROM matches m WHERE m.competition_id = c.id) AS match_count
+       FROM competitions c
+       ORDER BY lower(c.name), c.name, c.category, c.id`,
     );
     return result.rows.map((row) => ({
       id: row.id,
@@ -1320,6 +1606,7 @@ export class PlatformService {
       isOfficial: row.is_official,
       numberOfPeriods: row.number_of_periods,
       periodDurationSeconds: row.period_duration_seconds,
+      matchCount: row.match_count,
     }));
   }
 
@@ -1328,10 +1615,93 @@ export class PlatformService {
       `SELECT ${MATCH_DETAIL_COLUMNS}
        ${MATCH_DETAIL_JOINS}
        WHERE ($1::uuid IS NULL OR m.season_id = $1::uuid)
+         AND ($2::boolean OR m.archived_at IS NULL)
        ORDER BY m.scheduled_date ASC NULLS LAST, m.scheduled_time ASC NULLS LAST, m.id`,
-      [query.seasonId ?? null],
+      [query.seasonId ?? null, query.includeArchived === true],
     );
     return result.rows.map(matchDto);
+  }
+
+  async archiveMatch(matchId: string, reason: string, actor: AdminActor): Promise<MatchDto> {
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<MatchRow & { active_live: boolean }>(
+        `SELECT ${MATCH_DETAIL_COLUMNS},
+                EXISTS (SELECT 1 FROM live_sessions ls WHERE ls.match_id=m.id AND ls.state='active') AS active_live
+         ${MATCH_DETAIL_JOINS} WHERE m.id=$1 FOR UPDATE OF m`,
+        [matchId],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "match_not_found");
+      if (!current.is_provider_match) throw new DomainError(409, "manual_match_must_be_deleted");
+      if (current.active_live) throw new DomainError(409, "match_live_session_active");
+      if (current.archived_at) return matchDto(current);
+      const updated = await client.query<MatchRow>(
+        "UPDATE matches SET archived_at=clock_timestamp(), updated_at=clock_timestamp() WHERE id=$1 RETURNING id",
+        [matchId],
+      );
+      if (!updated.rowCount) throw new DomainError(404, "match_not_found");
+      await appendAudit(client, actor, "match", matchId, "archive", {
+        archivedAt: { before: null, after: new Date().toISOString() },
+      }, reason);
+      return readMatchDto(client, matchId);
+    });
+  }
+
+  async unarchiveMatch(matchId: string, reason: string, actor: AdminActor): Promise<MatchDto> {
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<MatchRow>(
+        `SELECT ${MATCH_DETAIL_COLUMNS} ${MATCH_DETAIL_JOINS} WHERE m.id=$1 FOR UPDATE OF m`,
+        [matchId],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "match_not_found");
+      if (!current.is_provider_match) throw new DomainError(409, "manual_match_must_be_deleted");
+      if (!current.archived_at) return matchDto(current);
+      await client.query("UPDATE matches SET archived_at=NULL, updated_at=clock_timestamp() WHERE id=$1", [matchId]);
+      await appendAudit(client, actor, "match", matchId, "unarchive", {
+        archivedAt: { before: toDateTime(current.archived_at), after: null },
+      }, reason);
+      return readMatchDto(client, matchId);
+    });
+  }
+
+  async deleteManualMatch(matchId: string, reason: string, actor: AdminActor): Promise<{ id: string; deleted: true }> {
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<MatchRow & { active_live: boolean }>(
+        `SELECT ${MATCH_DETAIL_COLUMNS},
+                EXISTS (SELECT 1 FROM live_sessions ls WHERE ls.match_id=m.id AND ls.state='active') AS active_live
+         ${MATCH_DETAIL_JOINS} WHERE m.id=$1 FOR UPDATE OF m`,
+        [matchId],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "match_not_found");
+      if (current.is_provider_match) throw new DomainError(409, "provider_match_must_be_archived");
+      if (current.active_live) throw new DomainError(409, "match_live_session_active");
+
+      const scopedRecognitions = await client.query<{ id: string; match_ids: string[] }>(
+        `SELECT id, match_ids FROM recognitions WHERE $1::uuid = ANY(match_ids) FOR UPDATE`, [matchId],
+      );
+      for (const recognition of scopedRecognitions.rows) {
+        const nextIds = recognition.match_ids.filter((id) => id !== matchId);
+        await client.query(
+          "UPDATE recognitions SET match_ids=$2::uuid[], updated_at=clock_timestamp() WHERE id=$1",
+          [recognition.id, nextIds],
+        );
+        await appendAudit(client, actor, "recognition", recognition.id, "match_scope_member_removed", {
+          matchIds: { before: recognition.match_ids, after: nextIds },
+        }, reason);
+      }
+      await client.query("DELETE FROM visibility_overrides WHERE scope_type='match' AND scope_id=$1", [matchId]);
+      await client.query("DELETE FROM csi_field_authority WHERE entity_type='match' AND entity_id=$1", [matchId]);
+      await appendAudit(client, actor, "match", matchId, "delete", {
+        seasonId: { before: current.season_id, after: null },
+        competitionId: { before: current.competition_id, after: null },
+        status: { before: current.status, after: null },
+        scheduledDate: { before: current.scheduled_date, after: null },
+        scheduledTime: { before: current.scheduled_time, after: null },
+        archivedAt: { before: toDateTime(current.archived_at ?? null), after: null },
+        associatedData: { before: "retained", after: "cascade_deleted" },
+      }, reason);
+      await client.query("DELETE FROM matches WHERE id=$1", [matchId]);
+      return { id: matchId, deleted: true };
+    });
   }
 
   async archiveSeason(seasonId: string, input: SeasonArchiveRequest, actor: AdminActor): Promise<SeasonDto> {
@@ -1573,6 +1943,15 @@ export class PlatformService {
     });
   }
 
+  async getPlayerReferences(id: string): Promise<AdminPlayerReferencesDto> {
+    const player = (await this.pool.query<PlayerRow>(
+      `SELECT id, display_name, first_name, last_name FROM players WHERE id = $1`,
+      [id],
+    )).rows[0];
+    if (!player) throw new DomainError(404, "player_not_found");
+    return readPlayerReferences(this.pool, player);
+  }
+
   async deletePlayer(id: string, actor: AdminActor): Promise<void> {
     await inTransaction(this.pool, async (client) => {
       const current = (await client.query<PlayerRow>(
@@ -1584,20 +1963,27 @@ export class PlatformService {
       )).rows[0];
       if (!current) throw new DomainError(404, "player_not_found");
 
-      // Photo metadata is polymorphic and therefore has no player FK.
-      const photo = await client.query(
-        `SELECT 1 FROM current_media_photos
-         WHERE resource_type = 'player' AND resource_id = $1
-         FOR UPDATE`,
+      const references = await readPlayerReferences(client, current);
+      if (!references.canDelete) throw new DomainError(409, "player_in_use");
+
+      // Roster membership and the current portrait are owned by the identity,
+      // not by match history. They can be removed with the player; all other
+      // relational references remain authoritative and block deletion.
+      const removedMemberships = await client.query(
+        "DELETE FROM season_roster_memberships WHERE player_id = $1",
         [id],
       );
-      if (photo.rowCount) throw new DomainError(409, "player_in_use");
+      const removedPhoto = await client.query(
+        "DELETE FROM current_media_photos WHERE resource_type = 'player' AND resource_id = $1",
+        [id],
+      );
 
       try {
         await client.query("DELETE FROM players WHERE id = $1", [id]);
       } catch (error) {
-        // All relational player references use ON DELETE RESTRICT. Preserve the
-        // data and return one stable domain response without leaking table names.
+        // A concurrent write may add a match, poll or award after the preview.
+        // All relational player references stay RESTRICT and roll the whole
+        // transaction back, leaving the identity and its owned rows intact.
         if (isPostgresErrorCode(error, "23503")) throw new DomainError(409, "player_in_use");
         throw error;
       }
@@ -1606,6 +1992,8 @@ export class PlatformService {
         firstName: { before: current.first_name, after: null },
         lastName: { before: current.last_name, after: null },
         displayName: { before: current.display_name, after: null },
+        removedRosterMemberships: { before: removedMemberships.rowCount ?? 0, after: null },
+        removedPhoto: { before: (removedPhoto.rowCount ?? 0) > 0, after: null },
       });
     });
   }
@@ -1819,18 +2207,20 @@ export class PlatformService {
   async createOpponent(input: OpponentCreateRequest, actor: AdminActor): Promise<OpponentDto> {
     const name = input.name.trim();
     if (!name) throw new DomainError(400, "opponent_name_required");
+    const crestUrl = validateHttpsUrl(input.crestUrl);
     const id = randomUUID();
     return inTransaction(this.pool, async (client) => {
       const result = await client.query<OpponentRow>(
-        `INSERT INTO opponents (id, name) VALUES ($1, $2) RETURNING id, name`,
-        [id, name],
+        `INSERT INTO opponents (id, name, crest_url) VALUES ($1, $2, $3) RETURNING id, name, crest_url`,
+        [id, name, crestUrl],
       );
       const row = result.rows[0];
       if (!row) throw new Error("Opponent insert returned no row");
       await appendAudit(client, actor, "opponent", id, "create", {
         name: { before: null, after: row.name },
+        crestUrl: { before: null, after: row.crest_url },
       });
-      return { id: row.id, name: row.name };
+      return { id: row.id, name: row.name, crestUrl: row.crest_url };
     });
   }
 
@@ -1839,29 +2229,26 @@ export class PlatformService {
     if (!name) throw new DomainError(400, "opponent_name_required");
     return inTransaction(this.pool, async (client) => {
       const current = (await client.query<OpponentRow>(
-        "SELECT id, name FROM opponents WHERE id = $1 FOR UPDATE",
+        "SELECT id, name, crest_url FROM opponents WHERE id = $1 FOR UPDATE",
         [id],
       )).rows[0];
       if (!current) throw new DomainError(404, "opponent_not_found");
-      if (current.name === name) return { id: current.id, name: current.name };
-
-      const usage = (await client.query<{ in_use: boolean }>(
-        `SELECT EXISTS (SELECT 1 FROM matches WHERE opponent_id = $1)
-             OR EXISTS (SELECT 1 FROM competition_standing_rows WHERE opponent_id = $1) AS in_use`,
-        [id],
-      )).rows[0];
-      if (usage?.in_use) throw new DomainError(409, "opponent_in_use");
+      const crestUrl = Object.hasOwn(input, "crestUrl") ? validateHttpsUrl(input.crestUrl) : current.crest_url;
+      if (current.name === name && current.crest_url === crestUrl) {
+        return { id: current.id, name: current.name, crestUrl: current.crest_url };
+      }
 
       const updated = (await client.query<OpponentRow>(
-        `UPDATE opponents SET name = $2, updated_at = now()
-         WHERE id = $1 RETURNING id, name`,
-        [id, name],
+        `UPDATE opponents SET name = $2, crest_url = $3, updated_at = now()
+         WHERE id = $1 RETURNING id, name, crest_url`,
+        [id, name, crestUrl],
       )).rows[0];
       if (!updated) throw new Error("Opponent update returned no row");
       await appendAudit(client, actor, "opponent", id, "correct", {
         name: { before: current.name, after: updated.name },
+        crestUrl: { before: current.crest_url, after: updated.crest_url },
       });
-      return { id: updated.id, name: updated.name };
+      return { id: updated.id, name: updated.name, crestUrl: updated.crest_url };
     });
   }
 
@@ -1907,7 +2294,9 @@ export class PlatformService {
       if (season.rowCount === 0) throw new DomainError(404, "season_not_found");
       const result = await client.query<CompetitionRow>(
         `INSERT INTO competitions (id, season_id, name, category, is_official, number_of_periods, period_duration_seconds)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id, season_id, name, category, is_official, number_of_periods, period_duration_seconds`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, season_id, name, category, is_official, number_of_periods, period_duration_seconds,
+                   (SELECT count(*)::int FROM matches m WHERE m.competition_id = competitions.id) AS match_count`,
         [id, input.seasonId, name, input.category, input.isOfficial, input.numberOfPeriods ?? null, input.periodDurationSeconds ?? null],
       );
       const row = result.rows[0];
@@ -1939,7 +2328,7 @@ export class PlatformService {
           after: normalizedParticipants.map(({ id: participantId, displayName }) => ({ id: participantId, displayName })),
         },
       });
-      return { id: row.id, seasonId: row.season_id, name: row.name, category: row.category, isOfficial: row.is_official, numberOfPeriods: row.number_of_periods, periodDurationSeconds: row.period_duration_seconds };
+      return { id: row.id, seasonId: row.season_id, name: row.name, category: row.category, isOfficial: row.is_official, numberOfPeriods: row.number_of_periods, periodDurationSeconds: row.period_duration_seconds, matchCount: row.match_count };
     });
   }
 
@@ -1952,7 +2341,8 @@ export class PlatformService {
       const result = await client.query<CompetitionRow>(
         `UPDATE competitions SET number_of_periods = $2, period_duration_seconds = $3
          WHERE id = $1
-         RETURNING id, season_id, name, category, is_official, number_of_periods, period_duration_seconds`,
+         RETURNING id, season_id, name, category, is_official, number_of_periods, period_duration_seconds,
+                   (SELECT count(*)::int FROM matches m WHERE m.competition_id = competitions.id) AS match_count`,
         [competitionId, input.numberOfPeriods, input.periodDurationSeconds],
       );
       const row = result.rows[0];
@@ -1961,7 +2351,96 @@ export class PlatformService {
         numberOfPeriods: { before: previous.number_of_periods, after: row.number_of_periods },
         periodDurationSeconds: { before: previous.period_duration_seconds, after: row.period_duration_seconds },
       });
-      return { id: row.id, seasonId: row.season_id, name: row.name, category: row.category, isOfficial: row.is_official, numberOfPeriods: row.number_of_periods, periodDurationSeconds: row.period_duration_seconds };
+      return { id: row.id, seasonId: row.season_id, name: row.name, category: row.category, isOfficial: row.is_official, numberOfPeriods: row.number_of_periods, periodDurationSeconds: row.period_duration_seconds, matchCount: row.match_count };
+    });
+  }
+
+  async deleteCompetition(competitionId: string, actor: AdminActor): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      const competition = (await client.query<{ id: string; name: string; season_id: string | null }>(
+        "SELECT id, name, season_id FROM competitions WHERE id = $1 FOR UPDATE",
+        [competitionId],
+      )).rows[0];
+      if (!competition) throw new DomainError(404, "competition_not_found");
+
+      // Archived matches are still matches: the competition cannot be removed
+      // while any historical fixture points at it.
+      const matchCount = (await client.query<{ count: number }>(
+        "SELECT count(*)::int AS count FROM matches WHERE competition_id = $1",
+        [competitionId],
+      )).rows[0]?.count ?? 0;
+      if (matchCount > 0) throw new DomainError(409, "competition_not_empty");
+
+      const bindingIds = "SELECT id FROM provider_bindings WHERE competition_id = $1";
+
+      // Provider snapshots and import requests are audit evidence: detach them
+      // instead of deleting them when the competition disappears. Snapshot
+      // binding_id is nullable by design; import request competition_id too.
+      await client.query(
+        "UPDATE provider_bindings SET last_successful_snapshot_id = NULL WHERE competition_id = $1",
+        [competitionId],
+      );
+      await client.query(
+        `UPDATE csi_field_authority authority
+         SET snapshot_id = NULL
+         FROM provider_snapshots snapshot
+         JOIN provider_bindings binding ON binding.id = snapshot.binding_id
+         WHERE authority.snapshot_id = snapshot.id AND binding.competition_id = $1`,
+        [competitionId],
+      );
+      await client.query(
+        "UPDATE provider_import_requests SET competition_id = NULL WHERE competition_id = $1",
+        [competitionId],
+      );
+      await client.query(
+        `UPDATE provider_snapshots SET binding_id = NULL WHERE binding_id IN (${bindingIds})`,
+        [competitionId],
+      );
+
+      // Operational rows are tied to the binding with NOT NULL FKs, so they
+      // necessarily leave together with the binding.
+      await client.query(
+        `DELETE FROM provider_conflicts WHERE binding_id IN (${bindingIds})`,
+        [competitionId],
+      );
+      await client.query(
+        `DELETE FROM provider_sync_runs WHERE binding_id IN (${bindingIds})`,
+        [competitionId],
+      );
+      await client.query(
+        `DELETE FROM provider_external_links WHERE binding_id IN (${bindingIds})`,
+        [competitionId],
+      );
+      await client.query(
+        "DELETE FROM provider_bindings WHERE competition_id = $1",
+        [competitionId],
+      );
+
+      await client.query("DELETE FROM csi_external_ids WHERE competition_id = $1", [competitionId]);
+      await client.query("DELETE FROM csi_source_bindings WHERE competition_id = $1", [competitionId]);
+      await client.query(
+        `DELETE FROM csi_field_authority
+         WHERE (entity_type = 'competition_standing' AND entity_id = $1)
+            OR (entity_type = 'competition_standings_rules' AND entity_id = $2)`,
+        [`${competition.season_id ?? ""}:${competitionId}`, competitionId],
+      );
+
+      await client.query(
+        `DELETE FROM competition_standing_rows
+         WHERE standing_id IN (SELECT id FROM competition_standings WHERE competition_id = $1)`,
+        [competitionId],
+      );
+      await client.query("DELETE FROM competition_standings WHERE competition_id = $1", [competitionId]);
+      await client.query("DELETE FROM competition_point_adjustments WHERE competition_id = $1", [competitionId]);
+      await client.query("DELETE FROM competition_rule_sets WHERE competition_id = $1", [competitionId]);
+      await client.query("UPDATE competitions SET our_participant_id = NULL WHERE id = $1", [competitionId]);
+      await client.query("DELETE FROM competition_participants WHERE competition_id = $1", [competitionId]);
+      await client.query("DELETE FROM competitions WHERE id = $1", [competitionId]);
+
+      await appendAudit(client, actor, "competition", competitionId, "delete", {
+        seasonId: { before: competition.season_id, after: null },
+        name: { before: competition.name, after: null },
+      });
     });
   }
 
@@ -1973,10 +2452,26 @@ export class PlatformService {
     const row = competition.rows[0];
     if (!row) throw new DomainError(404, "competition_not_found");
     const participants = await this.pool.query<CompetitionParticipantRow>(
-      `SELECT id, competition_id, display_name, provider_key, external_ref, logo_ref, source_kind
-       FROM competition_participants
-       WHERE competition_id = $1
-       ORDER BY lower(display_name), display_name, id`,
+      `SELECT p.id, p.competition_id,
+              CASE WHEN p.id = c.our_participant_id
+                THEN COALESCE(NULLIF(btrim(tp.name), ''), p.display_name)
+                ELSE COALESCE(NULLIF(btrim(o.name), ''), p.display_name)
+              END AS display_name,
+              p.provider_key, p.external_ref,
+              CASE WHEN p.id = c.our_participant_id
+                THEN COALESCE(NULLIF(btrim(tp.crest_url), ''), p.logo_ref)
+                ELSE COALESCE(NULLIF(btrim(o.crest_url), ''), p.logo_ref)
+              END AS logo_ref,
+              p.source_kind
+       FROM competition_participants p
+       JOIN competitions c ON c.id = p.competition_id
+       LEFT JOIN team_profile tp ON tp.id = 1
+       LEFT JOIN opponents o ON o.id = p.opponent_id
+       WHERE p.competition_id = $1
+       ORDER BY lower(CASE WHEN p.id = c.our_participant_id
+                           THEN COALESCE(NULLIF(btrim(tp.name), ''), p.display_name)
+                           ELSE COALESCE(NULLIF(btrim(o.name), ''), p.display_name) END),
+                p.display_name, p.id`,
       [competitionId],
     );
     return {
@@ -1996,11 +2491,24 @@ export class PlatformService {
 
   async createMatch(input: MatchCreateRequest, actor: AdminActor): Promise<MatchDto> {
     const scheduledAt = input.scheduledAt ?? null;
-    const status = input.status ?? (scheduledAt === null ? "to_be_scheduled" : "scheduled");
+    const scheduledDate = input.scheduledDate ?? null;
+    const scheduledTime = input.scheduledTime ?? null;
+    if (scheduledAt !== null && (input.scheduledDate !== undefined || input.scheduledTime !== undefined)) {
+      throw new DomainError(400, "match_schedule_formats_are_mutually_exclusive");
+    }
+    if (scheduledTime !== null && scheduledDate === null && scheduledAt === null) {
+      throw new DomainError(400, "scheduled_time_requires_date");
+    }
+    const hasDate = scheduledAt !== null || scheduledDate !== null;
+    const status = input.status ?? (hasDate ? "scheduled" : "to_be_scheduled");
     if (status !== "scheduled" && status !== "to_be_scheduled") {
       throw new DomainError(400, "new_match_must_start_scheduled_or_to_be_scheduled");
     }
-    validateMatchSchedule(scheduledAt, status);
+    if (status === "scheduled" && !hasDate) throw new DomainError(400, "scheduled_match_requires_date");
+    if (status === "to_be_scheduled" && (hasDate || scheduledTime !== null)) {
+      throw new DomainError(400, "to_be_scheduled_match_must_not_have_date");
+    }
+    if (scheduledAt !== null) validateMatchSchedule(scheduledAt, status);
     const id = randomUUID();
 
     return inTransaction(this.pool, async (client) => {
@@ -2053,19 +2561,20 @@ export class PlatformService {
 
       const result = await client.query<MatchRow>(
         `INSERT INTO matches
-          (id, season_id, opponent_id, competition_id, home_participant_id, away_participant_id, is_official, scheduled_at, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+          (id, season_id, opponent_id, competition_id, home_participant_id, away_participant_id,
+           is_official, scheduled_at, scheduled_date, scheduled_time, status, published_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now())
          RETURNING id, season_id, opponent_id, competition_id, home_participant_id, away_participant_id,
                    is_official, scheduled_at, status, published_at`,
-        [id, input.seasonId, opponentId, competitionId, homeParticipantId, awayParticipantId, input.isOfficial, scheduledAt, status],
+        [id, input.seasonId, opponentId, competitionId, homeParticipantId, awayParticipantId, input.isOfficial, scheduledAt, scheduledDate, scheduledTime, status],
       );
       const row = result.rows[0];
       if (!row) throw new Error("Match insert returned no row");
       await client.query(
         `INSERT INTO match_schedule_history
-          (id, match_id, scheduled_at, status, source_kind, actor_subject)
-         VALUES ($1, $2, $3, $4, 'admin_entry', $5)`,
-        [randomUUID(), id, scheduledAt, status, actor.subject],
+          (id, match_id, scheduled_at, scheduled_date, scheduled_time, status, source_kind, actor_subject)
+         VALUES ($1, $2, $3, $4, $5, $6, 'admin_entry', $7)`,
+        [randomUUID(), id, row.scheduled_at, scheduledDate, scheduledTime, status, actor.subject],
       );
       await appendAudit(client, actor, "match", id, "create", {
         seasonId: { before: null, after: row.season_id },
@@ -2077,10 +2586,12 @@ export class PlatformService {
         isOfficial: { before: null, after: row.is_official },
         scheduledAt: { before: null, after: toDateTime(row.scheduled_at) },
         status: { before: null, after: row.status },
+        publishedAt: { before: null, after: toDateTime(row.published_at) },
       });
       await markAdminFieldAuthority(client, id, [
         "status", "schedule",
-        ...(scheduledAt === null ? [] : ["scheduledDate", "scheduledTime"]),
+        ...(hasDate ? ["scheduledDate"] : []),
+        ...(scheduledTime !== null ? ["scheduledTime"] : []),
       ], actor);
       return readMatchDto(client, id);
     });
@@ -2199,7 +2710,7 @@ export class PlatformService {
       if (current.status === "scheduled" && nextDate === null) {
         nextStatus = "postponed";
         effectiveTime = null;
-      } else if ((current.status === "postponed" || current.status === "to_be_scheduled") && nextDate !== null) {
+      } else if ((current.status === "postponed" || current.status === "to_be_scheduled" || current.status === "unknown") && nextDate !== null) {
         nextStatus = "scheduled";
       }
 
@@ -3164,11 +3675,11 @@ export class PlatformService {
     if (publishedTeam.rowCount === 0) throw new DomainError(404, "public_team_not_found");
 
     const result = await this.pool.query<PublicMatchRow>(
-      `SELECT ${MATCH_DETAIL_COLUMNS}, o.name AS opponent_name, o.crest_url AS opponent_crest_url,
+      `SELECT ${PUBLIC_MATCH_DETAIL_COLUMNS}, o.name AS opponent_name, o.crest_url AS opponent_crest_url,
               m.venue, c.name AS competition_name
-       ${MATCH_DETAIL_JOINS}
+       ${PUBLIC_MATCH_DETAIL_JOINS}
        LEFT JOIN opponents o ON o.id = m.opponent_id
-       WHERE m.id = $1 AND m.published_at IS NOT NULL`,
+       WHERE m.id = $1 AND m.archived_at IS NULL AND m.published_at IS NOT NULL`,
       [id],
     );
     const row = result.rows[0];
@@ -3205,7 +3716,7 @@ export class PlatformService {
          LEFT JOIN live_sessions s ON s.match_id = m.id AND s.state = 'active'
          LEFT JOIN match_sport_clock sc ON sc.match_id = m.id
          LEFT JOIN live_sessions clock_session ON clock_session.id = sc.session_id
-         WHERE m.id = $1 AND m.published_at IS NOT NULL
+         WHERE m.id = $1 AND m.archived_at IS NULL AND m.published_at IS NOT NULL
            AND ((m.status = 'completed' AND r.match_id IS NOT NULL) OR s.id IS NOT NULL)
          LIMIT 1`,
         [id],
@@ -3318,11 +3829,11 @@ export class PlatformService {
     const publishedTeam = await this.pool.query("SELECT 1 FROM team_profile WHERE id = 1 AND published_at IS NOT NULL");
     if (publishedTeam.rowCount === 0) throw new DomainError(404, "public_team_not_found");
     const result = await this.pool.query<PublicMatchRow>(
-      `SELECT ${MATCH_DETAIL_COLUMNS}, o.name AS opponent_name, o.crest_url AS opponent_crest_url,
+      `SELECT ${PUBLIC_MATCH_DETAIL_COLUMNS}, o.name AS opponent_name, o.crest_url AS opponent_crest_url,
               m.venue, c.name AS competition_name
-       ${MATCH_DETAIL_JOINS}
+       ${PUBLIC_MATCH_DETAIL_JOINS}
        LEFT JOIN opponents o ON o.id = m.opponent_id
-       WHERE m.published_at IS NOT NULL
+       WHERE m.archived_at IS NULL AND m.published_at IS NOT NULL
        ORDER BY m.scheduled_date NULLS LAST, m.scheduled_time NULLS LAST, m.id`,
     );
     const scheduled: PublicMatchesDto["scheduled"] = [];
@@ -3425,15 +3936,6 @@ export class PlatformService {
   async createPoll(input: PollCreateRequest, actor: AdminActor): Promise<PollDto> {
     const normalized = validatePollCreateRequest(input);
     return inTransaction(this.pool, async (client) => {
-      if (normalized.kind === "potm") {
-        const match = (
-          await client.query<{ id: string; is_official: boolean; status: string }>(
-            "SELECT id, is_official, status FROM matches WHERE id = $1",
-            [normalized.matchId],
-          )
-        ).rows[0];
-        if (!match) throw new DomainError(404, "match_not_found");
-      }
       const id = randomUUID();
       const row = (
         await client.query<PollRow>(

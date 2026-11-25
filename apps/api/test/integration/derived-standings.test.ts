@@ -21,6 +21,7 @@ test("derived standings include third-party and active LIVE scores, exclude canc
   const seasonId = randomUUID();
   const competitionId = randomUUID();
   const [teamA, teamB, teamC] = [randomUUID(), randomUUID(), randomUUID()];
+  const [opponentB, opponentC] = [randomUUID(), randomUUID()];
   const firstMatchId = randomUUID();
   const independentGoalId = randomUUID();
   const thirdPartyMatchId = randomUUID();
@@ -49,14 +50,32 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     await app.ready();
 
     await pool.query("INSERT INTO seasons (id,label,starts_on,ends_on) VALUES ($1,'2026-27','2026-07-01','2027-06-30')", [seasonId]);
-    await pool.query("INSERT INTO team_profile (id,name,current_season_id,published_at) VALUES (1,'MAPI', $1, clock_timestamp())", [seasonId]);
+    await pool.query(
+      "INSERT INTO team_profile (id,name,current_season_id,published_at,crest_url) VALUES (1,'MAPI Internal',$1,clock_timestamp(),'https://cdn.example.test/internal.png')",
+      [seasonId],
+    );
     await pool.query(
       "INSERT INTO competitions (id,season_id,name,category,is_official,number_of_periods,period_duration_seconds) VALUES ($1,$2,'League','league',true,2,1200)",
       [competitionId, seasonId],
     );
     await pool.query(
-      `INSERT INTO competition_participants (id,competition_id,display_name)
-       VALUES ($1,$4,'MAPI'),($2,$4,'Boreale'),($3,$4,'Aurora')`, [teamA, teamB, teamC, competitionId],
+      `INSERT INTO competition_participants (id,competition_id,display_name,logo_ref)
+       VALUES ($1,$4,'MAPI','https://cdn.example.test/mapi.png'),($2,$4,'Boreale',NULL),($3,$4,'Aurora',NULL)`,
+      [teamA, teamB, teamC, competitionId],
+    );
+    await pool.query(
+      `INSERT INTO opponents (id,name,crest_url)
+       VALUES ($1,'Boreale Centrale','https://cdn.example.test/boreale.png'),
+              ($2,'Aurora Centrale','https://cdn.example.test/aurora.png')`,
+      [opponentB, opponentC],
+    );
+    await pool.query(
+      "UPDATE competition_participants SET opponent_id=$2 WHERE id=$1",
+      [teamB, opponentB],
+    );
+    await pool.query(
+      "UPDATE competition_participants SET opponent_id=$2 WHERE id=$1",
+      [teamC, opponentC],
     );
     await pool.query("UPDATE competitions SET our_participant_id=$2 WHERE id=$1", [competitionId, teamA]);
     await pool.query("INSERT INTO competition_rule_sets (competition_id,updated_by) VALUES ($1,$2)", [competitionId, actor]);
@@ -84,6 +103,36 @@ test("derived standings include third-party and active LIVE scores, exclude canc
        VALUES ($1,$2,'goal','team','team',1,12,$3)`,
       [independentGoalId, firstMatchId, actor],
     );
+
+    const participantResponse = await app.inject({
+      method: "GET",
+      url: `/api/v1/admin/competitions/${competitionId}/participants`,
+      headers,
+    });
+    assert.equal(participantResponse.statusCode, 200, participantResponse.body);
+    const participants = participantResponse.json<{ participants: Array<{ id: string; displayName: string; logoRef: string | null }> }>().participants;
+    assert.deepEqual(
+      participants.map(({ displayName }) => displayName),
+      ["Aurora Centrale", "Boreale Centrale", "MAPI Internal"],
+    );
+    assert.equal(participants.find(({ id }) => id === teamA)?.logoRef, "https://cdn.example.test/internal.png");
+    assert.equal(participants.find(({ id }) => id === teamB)?.logoRef, "https://cdn.example.test/boreale.png");
+    assert.equal(participants.find(({ id }) => id === teamC)?.logoRef, "https://cdn.example.test/aurora.png");
+
+    const matchesResponse = await app.inject({
+      method: "GET",
+      url: `/api/v1/admin/matches?seasonId=${seasonId}`,
+      headers,
+    });
+    assert.equal(matchesResponse.statusCode, 200, matchesResponse.body);
+    const listedMatch = matchesResponse.json<Array<{
+      id: string; homeParticipant: { displayName: string; logoRef: string | null } | null;
+      awayParticipant: { displayName: string; logoRef: string | null } | null;
+    }>>().find(({ id }) => id === firstMatchId)!;
+    assert.equal(listedMatch.homeParticipant?.displayName, "MAPI Internal");
+    assert.equal(listedMatch.homeParticipant?.logoRef, "https://cdn.example.test/internal.png");
+    assert.equal(listedMatch.awayParticipant?.displayName, "Boreale Centrale");
+    assert.equal(listedMatch.awayParticipant?.logoRef, "https://cdn.example.test/boreale.png");
 
     const acquiredResponse = await app.inject({ method: "POST", url: "/api/v1/admin/live/acquire", headers,
       payload: { matchId: liveMatchId, clientId: "standings-test-client" } });
@@ -113,6 +162,12 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     let standing = await getAdmin();
     assert.equal(standing.hasMissingResults, false);
     const rows = new Map(standing.rows.map((row) => [row.participantId, row]));
+    assert.equal(rows.get(teamA)?.teamName, "MAPI Internal");
+    assert.equal(rows.get(teamA)?.logoRef, "https://cdn.example.test/internal.png");
+    assert.equal(rows.get(teamB)?.teamName, "Boreale Centrale");
+    assert.equal(rows.get(teamB)?.logoRef, "https://cdn.example.test/boreale.png");
+    assert.equal(rows.get(teamC)?.teamName, "Aurora Centrale");
+    assert.equal(rows.get(teamC)?.logoRef, "https://cdn.example.test/aurora.png");
     assert.deepEqual(
       [rows.get(teamA)?.played, rows.get(teamA)?.wins, rows.get(teamA)?.goalsFor, rows.get(teamA)?.goalsAgainst, rows.get(teamA)?.points],
       [2, 2, 3, 1, 6],

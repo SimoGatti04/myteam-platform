@@ -56,7 +56,6 @@ test("A4 scheduler is a hold no-op, dedups hourly runs and skips archived season
         scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" },
         operations: ["discover", "snapshot"],
         expiresAt: "2030-11-22T13:00:00.000Z",
-        maxAttempts: 8,
         automaticSync: false,
       },
     }, () => new Date("2026-11-20T10:15:00.000Z"));

@@ -15,11 +15,32 @@ export type CoreSourceStatus = "official" | "provisional" | "unmarked" | "unknow
 export type CoreCalendarStatus = CoreSourceStatus;
 export type CoreMatchStatus = "scheduled" | "to_be_scheduled" | "postponed" | "cancelled" | "completed";
 
-const CSI_CREST_HOSTS = ["static.centrosportivoitaliano.it", "cdncsi.csi-net.it"] as const;
+const CSI_CREST_HOSTS = [
+  "static.centrosportivoitaliano.it",
+  "cdncsi.csi-net.it",
+  "tesseramento.csi-net.it",
+] as const;
 const CSI_CREST_POLICY = { ...CSI_SOURCE_POLICY, allowedHosts: [...CSI_SOURCE_POLICY.allowedHosts, ...CSI_CREST_HOSTS] };
 export function isSafeCsiCrestUrl(value: string): boolean {
   if (value.length > 1000) return false;
   try { validateSourceUrl(value, CSI_CREST_POLICY); return true; } catch { return false; }
+}
+
+/**
+ * A crest is usable only when it is an allowlisted CSI asset and is not the
+ * provider's generic team placeholder. The placeholder is part of the source
+ * payload, not a missing field, so it must be dropped before persistence.
+ */
+export function isUsableCsiCrestUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed !== value || !isSafeCsiCrestUrl(trimmed)) return false;
+  try {
+    const url = new URL(trimmed);
+    const pathname = url.pathname.toLowerCase();
+    return !pathname.endsWith('/sport_team_icon.png');
+  } catch {
+    return false;
+  }
 }
 
 /** Structural mirror of contracts/src/csi-ingestion.ts; keep this DTO dependency-free. */
@@ -376,7 +397,7 @@ export function mapCsiSnapshotToCore(snapshot: CsiSnapshot, bindings: CsiCoreMap
       );
       let crestUrl: string | null = null;
       if (sourceTeam?.logoUrl) {
-        if (isSafeCsiCrestUrl(sourceTeam.logoUrl)) crestUrl = sourceTeam.logoUrl;
+        if (isUsableCsiCrestUrl(sourceTeam.logoUrl)) crestUrl = sourceTeam.logoUrl;
         else addIssue(issues, "team_crest_url_rejected", "info", "Published team crest URL is outside the bounded CSI image-host policy", `teams.${externalId}.crestUrl`);
       }
       return { externalId, name, crestUrl };

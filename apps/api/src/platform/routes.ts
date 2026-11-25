@@ -4,12 +4,14 @@ import {
   AdminTeamSchema,
   AdminSeasonsSchema,
   AdminPlayersSchema,
+  AdminPlayerReferencesSchema,
   AdminRosterMembershipsSchema,
   AdminRosterMembershipsQuerySchema,
   AdminOpponentsSchema,
   AdminCompetitionsSchema,
   AdminMatchesSchema,
   AdminMatchesQuerySchema,
+  MatchDeleteResponseSchema,
   AdminMatchEventsSchema,
   ApiErrorSchema,
   CompetitionCreateRequestSchema,
@@ -256,6 +258,17 @@ export function registerPlatformRoutes(
         async (request, reply) => reply.code(201).send(await service.createPlayer(request.body, requireActor(request))),
       );
 
+      admin.get<{ Params: { id: string } }>(
+        "/players/:id/references",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } }, additionalProperties: false },
+            response: { 200: AdminPlayerReferencesSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.getPlayerReferences(request.params.id),
+      );
+
       admin.patch<{ Params: { id: string }; Body: PlayerCorrectionRequest }>(
         "/players/:id",
         {
@@ -413,6 +426,20 @@ export function registerPlatformRoutes(
           reply.code(201).send(await service.createCompetition(request.body, requireActor(request))),
       );
 
+      admin.delete<{ Params: { id: string } }>(
+        "/competitions/:id",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } }, additionalProperties: false },
+            response: { 200: OpponentDeleteResponseSchema, ...errorResponses },
+          },
+        },
+        async (request) => {
+          await service.deleteCompetition(request.params.id, requireActor(request));
+          return { deleted: true as const };
+        },
+      );
+
       admin.get<{ Querystring: AdminMatchesQuery }>(
         "/matches",
         {
@@ -433,6 +460,45 @@ export function registerPlatformRoutes(
           },
         },
         async (request, reply) => reply.code(201).send(await service.createMatch(request.body, requireActor(request))),
+      );
+
+      admin.post<{ Params: { id: string }; Body: { reason: string } }>(
+        "/matches/:id/archive",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+            body: { type: "object", required: ["reason"], additionalProperties: false,
+              properties: { reason: { type: "string", minLength: 1, maxLength: 500 } } },
+            response: { 200: MatchSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.archiveMatch(request.params.id, request.body.reason, requireActor(request)),
+      );
+
+      admin.post<{ Params: { id: string }; Body: { reason: string } }>(
+        "/matches/:id/unarchive",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+            body: { type: "object", required: ["reason"], additionalProperties: false,
+              properties: { reason: { type: "string", minLength: 1, maxLength: 500 } } },
+            response: { 200: MatchSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.unarchiveMatch(request.params.id, request.body.reason, requireActor(request)),
+      );
+
+      admin.delete<{ Params: { id: string }; Body: { reason: string } }>(
+        "/matches/:id",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+            body: { type: "object", required: ["reason"], additionalProperties: false,
+              properties: { reason: { type: "string", minLength: 1, maxLength: 500 } } },
+            response: { 200: MatchDeleteResponseSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.deleteManualMatch(request.params.id, request.body.reason, requireActor(request)),
       );
 
       admin.patch<{ Params: { id: string }; Body: MatchSchedulePatchRequest }>(
@@ -875,13 +941,19 @@ export function registerPlatformRoutes(
         response: { 200: PublicMatchSchema, ...errorResponses },
       },
     },
-    async (request) => service.getPublicMatch(request.params.id),
+    async (request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return service.getPublicMatch(request.params.id);
+    },
   );
 
   app.get(
     "/api/v1/public/matches",
     { schema: { response: { 200: PublicMatchesSchema, ...errorResponses } } },
-    async () => service.getPublicMatches(),
+    async (_request, reply) => {
+      reply.header("Cache-Control", "no-store");
+      return service.getPublicMatches();
+    },
   );
 
   const publicPollIdParams = {

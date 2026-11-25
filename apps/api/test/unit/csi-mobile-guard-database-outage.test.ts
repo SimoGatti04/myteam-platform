@@ -13,7 +13,6 @@ test("CSI mobile acquisition fails closed before fetch when PostgreSQL is unavai
     scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
     operations: ["discover"],
     expiresAt: "2030-11-22T13:00:00.000Z",
-    maxAttempts: 8,
     automaticSync: false,
   };
   const transport = createCsiMobileGuardedTransport({

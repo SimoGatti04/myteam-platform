@@ -21,7 +21,6 @@ const campaignPolicy = {
   scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
   operations: ["discover", "snapshot"] as const,
   expiresAt: "2030-11-22T13:00:00.000Z",
-  maxAttempts: 8,
   automaticSync: false as const,
 };
 

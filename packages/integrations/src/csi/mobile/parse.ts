@@ -26,20 +26,24 @@ function intField(record: RecordValue, key: string): number | null {
   return null;
 }
 
-function officialResult(record: RecordValue, path: string, diagnostics: Diagnostic[]): MobileMatchFacts["officialResult"] {
+function resultFacts(record: RecordValue, path: string, diagnostics: Diagnostic[]): Pick<MobileMatchFacts, "officialResult" | "reportedResult" | "resultOfficiality"> {
   const home = intField(record, "Risultato_finale_squadra1");
   const away = intField(record, "Risultato_finale_squadra2");
-  if (home === null || away === null) return null;
+  const officialMarker = intField(record, "_RisultatoUfficialeInserito");
+  const resultOfficiality = officialMarker === 1 ? "confirmed" : officialMarker === 0 ? "unconfirmed" : "unknown";
+  if (home === null || away === null) return { officialResult: null, reportedResult: null, resultOfficiality };
   if (home > 99 || away > 99) {
     addDiagnostic(diagnostics, "mobile_result_invalid", path);
-    return null;
+    return { officialResult: null, reportedResult: null, resultOfficiality };
   }
-  // Only the explicit "official result inserted" marker promotes a score.
-  if (intField(record, "_RisultatoUfficialeInserito") !== 1) {
+  const reportedResult = { homeScore: home, awayScore: away };
+  // Only the explicit marker promotes a score into the Core. Keep a valid
+  // provisional score in the normalized snapshot for the protected Admin view.
+  if (officialMarker !== 1) {
     addDiagnostic(diagnostics, "mobile_result_not_official_ignored", path);
-    return null;
+    return { officialResult: null, reportedResult, resultOfficiality };
   }
-  return { homeScore: home, awayScore: away };
+  return { officialResult: reportedResult, reportedResult, resultOfficiality };
 }
 
 function addDiagnostic(
@@ -109,7 +113,7 @@ function parseMatchRecord(
     venueAddressRaw: stringField(record, "CG_INDIRIZZO", `${path}.CG_INDIRIZZO`, diagnostics),
     venueLatitudeRaw: stringField(record, "CG_Latitudine", `${path}.CG_Latitudine`, diagnostics),
     venueLongitudeRaw: stringField(record, "CG_Longitudine", `${path}.CG_Longitudine`, diagnostics),
-    officialResult: officialResult(record, path, diagnostics),
+    ...resultFacts(record, path, diagnostics),
   };
 }
 

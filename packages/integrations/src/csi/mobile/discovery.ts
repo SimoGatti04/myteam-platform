@@ -160,6 +160,8 @@ export interface MobileParticipant {
   name: string;
   /** `SOCIETA` — publishing club, when present. */
   club: string | null;
+  /** CSI-published crest URL, when the response includes one. */
+  logoUrl?: string | null;
 }
 
 export interface MobileParticipants {
@@ -210,7 +212,13 @@ export function parseMobileParticipantRows(input: unknown): MobileParseResult<Mo
       addDiagnostic(diagnostics, "mobile_standing_duplicate_code", path, "error");
       return;
     }
-    byCode.set(teamCode, { code: teamCode, name, club: text(row.SOCIETA) });
+    const logoUrl = text(row.LOGO);
+    byCode.set(teamCode, {
+      code: teamCode,
+      name,
+      club: text(row.SOCIETA),
+      ...(logoUrl === null ? {} : { logoUrl }),
+    });
   });
   if (diagnostics.some((item) => item.severity === "error")) return { data: null, diagnostics };
   const teams = [...byCode.values()];

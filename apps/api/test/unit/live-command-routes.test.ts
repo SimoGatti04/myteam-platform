@@ -474,6 +474,7 @@ test("admin LIVE state reload projects persisted session, match and event timeli
       homeParticipant: null, awayParticipant: null, isOurTeam: true,
       isOfficial: false, scheduledAt: null, scheduledDate: null, scheduledTime: null,
       venue: null, scheduleRevision: 0, status: "scheduled", publishedAt: null,
+      archivedAt: null, isProviderMatch: false,
     },
     recordedResult: null,
     score: null,

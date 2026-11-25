@@ -15,8 +15,10 @@ import type {
   ProviderSyncNowRequest,
   ProviderSyncRunDto,
   ProviderCapabilitiesDto,
+  ProviderMatchDetailsDto,
 } from "@myteam/contracts";
 import type { ProviderAdapter } from "@myteam/integrations";
+import { ProviderAccessHoldError } from "@myteam/integrations";
 import { isPostgresErrorCode } from "../errors.js";
 import { DomainError } from "../errors.js";
 import type { AdminActor } from "../auth.js";
@@ -24,6 +26,7 @@ import {
   CSI_MOBILE_NORMALIZATION_VERSION,
   CSI_MOBILE_PROVIDER_ID,
   csiMobileDiscoveryScopeFromRef,
+  isUsableCsiCrestUrl,
 } from "@myteam/integrations";
 import { csiMobileCampaignAllowsDiscovery, csiMobileCampaignAllowsSnapshot, type CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
 import { isValidIanaTimeZone } from "./provider-cutoff.js";
@@ -45,6 +48,7 @@ export interface ProviderAccessPolicy {
   readonly networkEnabled: boolean;
   readonly offlineProviderIds: ReadonlySet<string>;
   readonly csiMobileCampaignPolicy?: CsiMobileCampaignPolicy;
+  readonly csiMobileCooldownSeconds?: number;
 }
 
 /**
@@ -79,6 +83,59 @@ export function csiMobileCampaignAllowsBindingSnapshot(
 
 const iso = (value: Date | string | null): string | null =>
   value === null ? null : value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+
+function objectValue(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : null;
+}
+
+function providerMatchDetails(
+  row: {
+    provider_id: string; acquired_at: Date | string; normalized_data: unknown; external_ref: string;
+    status: MatchStatusResponse; schedule_revision: number | string;
+  },
+): ProviderMatchDetailsDto {
+  const normalized = objectValue(row.normalized_data);
+  const matches = Array.isArray(normalized?.matches) ? normalized.matches : [];
+  const match = matches.map(objectValue).find((candidate) => candidate?.ref === row.external_ref) ?? null;
+  if (!match) return null;
+  const participants = Array.isArray(normalized?.participants) ? normalized.participants.map(objectValue) : [];
+  const participantNames = new Map<string, string>();
+  for (const participant of participants) {
+    if (typeof participant?.ref === "string" && typeof participant.displayName === "string") {
+      participantNames.set(participant.ref, participant.displayName);
+    }
+  }
+  const result = objectValue(match.providerResult);
+  const reportedResult = result
+    && Number.isInteger(result.homeScore) && Number.isInteger(result.awayScore)
+    && Number(result.homeScore) >= 0 && Number(result.homeScore) <= 99
+    && Number(result.awayScore) >= 0 && Number(result.awayScore) <= 99
+    && ["confirmed", "unconfirmed", "unknown"].includes(String(result.officiality))
+    ? {
+        homeScore: Number(result.homeScore),
+        awayScore: Number(result.awayScore),
+        officiality: result.officiality as "confirmed" | "unconfirmed" | "unknown",
+      }
+    : null;
+  const date = typeof match.scheduledDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(match.scheduledDate)
+    ? match.scheduledDate : null;
+  const time = typeof match.scheduledTime === "string" && /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(match.scheduledTime)
+    ? match.scheduledTime : null;
+  return {
+    providerId: row.provider_id,
+    acquiredAt: iso(row.acquired_at)!,
+    homeName: typeof match.homeRef === "string" ? participantNames.get(match.homeRef) ?? null : null,
+    awayName: typeof match.awayRef === "string" ? participantNames.get(match.awayRef) ?? null : null,
+    scheduledDate: date,
+    scheduledTime: date === null ? null : time,
+    venue: typeof match.venue === "string" && match.venue.trim() ? match.venue.trim() : null,
+    status: row.status,
+    scheduleRevision: Number(row.schedule_revision),
+    reportedResult,
+  };
+}
 
 function isUniqueViolation(error: unknown): boolean {
   return isPostgresErrorCode(error, "23505");
@@ -136,6 +193,7 @@ function storedAcquisitionDiagnostics(normalizedData: unknown): ProviderSnapshot
 
 function snapshotSummary(input: {
   snapshotId: string;
+  providerId?: string;
   validAcquisition: boolean;
   officiality: ProviderSnapshotSummaryDto["officiality"];
   status: ProviderSnapshotSummaryDto["status"];
@@ -145,21 +203,33 @@ function snapshotSummary(input: {
   normalizedData: unknown;
 }): ProviderSnapshotSummaryDto {
   let participants: ProviderSnapshotSummaryDto["participants"] = [];
+  let matchPreview: ProviderSnapshotSummaryDto["matchPreview"] = [];
   let participantsAvailable = false;
   let requiresCompetitionMetadata = true;
   let suggestedCompetitionName: string | null = null;
   if (input.validAcquisition) {
     try {
-      const payload = parseImportPayload(input.normalizedData);
+      const payload = parseImportPayload(input.normalizedData, input.providerId);
       requiresCompetitionMetadata = payload.competition === undefined;
       suggestedCompetitionName = payload.suggestedCompetitionName ?? payload.competition?.name ?? null;
       participants = payload.participants
-        .map(({ ref, displayName, clubName }) => ({
+        .map(({ ref, displayName, clubName, logoRef }) => ({
           ref,
           displayName,
           ...(clubName === undefined ? {} : { clubName }),
+          ...(logoRef === undefined ? {} : { logoRef }),
         }))
         .sort((a, b) => (a.displayName < b.displayName ? -1 : a.displayName > b.displayName ? 1 : a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+      const participantNames = new Map(payload.participants.map((participant) => [participant.ref, participant.displayName]));
+      matchPreview = payload.matches.map((match) => ({
+        homeName: participantNames.get(match.homeRef)!,
+        awayName: participantNames.get(match.awayRef)!,
+        scheduledDate: match.scheduledDate ?? null,
+        scheduledTime: match.scheduledTime ?? null,
+        venue: match.venue ?? null,
+        status: match.status ?? "unknown",
+        reportedResult: match.providerResult ?? null,
+      }));
       participantsAvailable = true;
     } catch {
       // A snapshot without a fully validated import shape must never suggest a team identity.
@@ -172,6 +242,7 @@ function snapshotSummary(input: {
     suggestedCompetitionName,
     participantsAvailable,
     participants,
+    matchPreview,
     officiality: input.officiality,
     status: input.status,
     acquiredAt: iso(input.acquiredAt)!,
@@ -248,11 +319,18 @@ function conflictDto(row: ConflictRow): ProviderConflictDto {
   };
 }
 
-interface ImportParticipant { ref: string; displayName: string; clubName?: string | null }
+interface ImportParticipant { ref: string; displayName: string; clubName?: string | null; logoRef?: string | null }
 interface ImportMatch {
   ref: string; homeRef: string; awayRef: string;
+  matchdayPhase?: "andata" | "ritorno" | null;
+  matchdayNumber?: number | null;
   scheduledDate?: string | null; scheduledTime?: string | null;
   venue?: string | null; status?: MatchStatusResponse;
+  providerResult?: {
+    homeScore: number;
+    awayScore: number;
+    officiality: "confirmed" | "unconfirmed" | "unknown";
+  } | null;
 }
 interface ImportPayload {
   competition?: { name: string; category: string; isOfficial: boolean };
@@ -265,7 +343,7 @@ interface ImportPayload {
 const CATEGORIES = new Set(["league", "cup", "tournament", "friendly", "other"]);
 const MATCH_STATUSES = new Set(["scheduled", "to_be_scheduled", "postponed", "cancelled", "completed", "unknown"]);
 
-function parseImportPayload(data: unknown): ImportPayload {
+function parseImportPayload(data: unknown, providerId?: string): ImportPayload {
   const payload = data as Partial<ImportPayload> | null;
   const competition = payload?.competition;
   if (competition !== undefined && (!competition || typeof competition.name !== "string"
@@ -292,11 +370,27 @@ function parseImportPayload(data: unknown): ImportPayload {
     if ("clubName" in entry && entry.clubName !== null && typeof entry.clubName !== "string") {
       throw new DomainError(422, "provider_snapshot_invalid");
     }
+    if ("logoRef" in entry && entry.logoRef !== null) {
+      if (typeof entry.logoRef !== "string") throw new DomainError(422, "provider_snapshot_invalid");
+      const logo = entry.logoRef.trim();
+      const usable = providerId === CSI_MOBILE_PROVIDER_ID
+        ? isUsableCsiCrestUrl(logo)
+        : (() => {
+          try {
+            const parsed = new URL(logo);
+            return parsed.protocol === "https:" && Boolean(parsed.hostname) && !parsed.username && !parsed.password;
+          } catch {
+            return false;
+          }
+        })();
+      if (!usable) throw new DomainError(422, "provider_snapshot_invalid");
+    }
     seen.add(entry.ref);
     return {
       ref: entry.ref,
       displayName: entry.displayName.trim(),
       ...(entry.clubName === undefined ? {} : { clubName: typeof entry.clubName === "string" ? entry.clubName.trim() : null }),
+      ...(entry.logoRef === undefined ? {} : { logoRef: typeof entry.logoRef === "string" ? entry.logoRef.trim() : null }),
     };
   });
   const matches = payload?.matches ?? [];
@@ -314,18 +408,43 @@ function parseImportPayload(data: unknown): ImportPayload {
     if (entry.scheduledTime && !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(entry.scheduledTime)) {
       throw new DomainError(422, "provider_snapshot_invalid");
     }
+    if ((entry.matchdayPhase === undefined || entry.matchdayPhase === null)
+      !== (entry.matchdayNumber === undefined || entry.matchdayNumber === null)
+      || (entry.matchdayPhase !== undefined && entry.matchdayPhase !== null
+        && !["andata", "ritorno"].includes(entry.matchdayPhase))
+      || (entry.matchdayNumber !== undefined && entry.matchdayNumber !== null
+        && (!Number.isInteger(entry.matchdayNumber) || entry.matchdayNumber < 1 || entry.matchdayNumber > 999))) {
+      throw new DomainError(422, "provider_snapshot_invalid");
+    }
     if (entry.venue !== undefined && entry.venue !== null
       && (typeof entry.venue !== "string" || !entry.venue.trim() || entry.venue.trim().length > 240)) {
+      throw new DomainError(422, "provider_snapshot_invalid");
+    }
+    const reported = entry.providerResult;
+    if (reported !== undefined && reported !== null
+      && (!isRecord(reported)
+        || !Number.isInteger(reported.homeScore) || Number(reported.homeScore) < 0 || Number(reported.homeScore) > 99
+        || !Number.isInteger(reported.awayScore) || Number(reported.awayScore) < 0 || Number(reported.awayScore) > 99
+        || !["confirmed", "unconfirmed", "unknown"].includes(String(reported.officiality)))) {
       throw new DomainError(422, "provider_snapshot_invalid");
     }
     return {
       ref: entry.ref,
       homeRef: entry.homeRef,
       awayRef: entry.awayRef,
+      matchdayPhase: entry.matchdayPhase ?? null,
+      matchdayNumber: entry.matchdayNumber ?? null,
       scheduledDate: entry.scheduledDate ?? null,
       scheduledTime: entry.scheduledTime ?? null,
       venue: typeof entry.venue === "string" ? entry.venue.trim() : null,
       ...(entry.status === undefined ? {} : { status: entry.status }),
+      ...(reported === undefined ? {} : {
+        providerResult: reported === null ? null : {
+          homeScore: Number(reported.homeScore),
+          awayScore: Number(reported.awayScore),
+          officiality: reported.officiality as "confirmed" | "unconfirmed" | "unknown",
+        },
+      }),
     };
   });
   const officiality = payload?.officiality;
@@ -380,14 +499,27 @@ export class ProviderService {
     }
   }
 
+  private async waitForCsiMobileCooldown(providerId: string): Promise<void> {
+    if (providerId !== CSI_MOBILE_PROVIDER_ID) return;
+    const seconds = this.policy.csiMobileCooldownSeconds ?? 1;
+    if (seconds <= 0) return;
+    // The guard measures the global gap between acquisition starts. Waiting
+    // after the previous call prevents a follow-up E03 from being rejected by
+    // its own persistent lease when a general sync performs several details.
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1_000 + 100));
+  }
+
   listProviders(): ProviderInfoDto[] {
     return this.registry.list().map((adapter) => {
       const capabilities = adapter.capabilities({ now: this.clock() });
       const campaign = this.policy.csiMobileCampaignPolicy;
-      const campaignAllowsAcquisition = adapter.id === CSI_MOBILE_PROVIDER_ID && campaign !== undefined
-        && campaign.operations.some((operation) => operation === "discover" || operation === "snapshot")
+      const campaignAllowsWorkflow = adapter.id === CSI_MOBILE_PROVIDER_ID && campaign !== undefined
+        && campaign.operations.includes("discover")
         && Date.parse(campaign.expiresAt) > this.clock().getTime();
-      const enabled = this.policy.networkEnabled || this.policy.offlineProviderIds.has(adapter.id) || campaignAllowsAcquisition;
+      // A snapshot-only campaign is a narrow acquisition exception, not a
+      // complete discovery-to-snapshot workflow. Advertising the provider as
+      // enabled would leave the Admin on a discovery screen that fails closed.
+      const enabled = this.policy.networkEnabled || this.policy.offlineProviderIds.has(adapter.id) || campaignAllowsWorkflow;
       return {
         id: adapter.id,
         capabilities: {
@@ -401,13 +533,177 @@ export class ProviderService {
     });
   }
 
+  async getAdminMatchDetails(matchId: string): Promise<ProviderMatchDetailsDto> {
+    const result = await this.pool.query<{
+      provider_id: string; acquired_at: Date | string; normalized_data: unknown; external_ref: string;
+      status: MatchStatusResponse; schedule_revision: number | string;
+    }>(
+      `SELECT candidate.provider_id, candidate.acquired_at, candidate.normalized_data, link.external_ref,
+              m.status, m.schedule_revision
+       FROM provider_external_links link
+       JOIN provider_bindings binding ON binding.id=link.binding_id
+       JOIN matches m ON m.id=link.internal_id
+       JOIN LATERAL (
+         SELECT snapshot.provider_id, snapshot.acquired_at, snapshot.normalized_data
+         FROM provider_snapshots snapshot
+         WHERE snapshot.binding_id=binding.id
+         UNION ALL
+         SELECT snapshot.provider_id, snapshot.acquired_at, snapshot.normalized_data
+         FROM provider_import_requests imported
+         JOIN provider_snapshots snapshot ON snapshot.id=imported.snapshot_id
+         WHERE imported.competition_id=binding.competition_id
+       ) candidate ON true
+       WHERE link.entity_kind='match' AND link.internal_id=$1
+       ORDER BY candidate.acquired_at DESC
+       LIMIT 1`,
+      [matchId],
+    );
+    const row = result.rows[0];
+    return row ? providerMatchDetails(row) : null;
+  }
+
+  /**
+   * Acquire one explicit E03-style match detail, persist it as a snapshot and
+   * apply it through the same per-field authority rules as a general sync.
+   * Callers remain explicit (Admin refresh or the missing-venue follow-up); no
+   * plain GET triggers this path, and the adapter owns the network guard.
+   */
+  private async acquireAndApplyMatchDetail(
+    adapter: ProviderAdapter,
+    input: {
+      bindingId: string;
+      providerId: string;
+      competitionId: string;
+      scopeRef: string;
+      externalRef: string;
+      actorSubject: string;
+    },
+  ): Promise<{ appliedMatches: number; conflicts: number }> {
+    if (!adapter.refreshMatch) throw new DomainError(409, "provider_match_refresh_unsupported");
+    let snapshot;
+    try {
+      snapshot = await adapter.refreshMatch(
+        { now: this.clock(), actorSubject: input.actorSubject },
+        { scopeRef: input.scopeRef, matchRef: input.externalRef },
+      );
+    } catch (error) {
+      if (error instanceof ProviderAccessHoldError) throw new DomainError(503, "provider_access_hold");
+      throw error;
+    }
+    if (!snapshot.validAcquisition) throw new DomainError(409, "provider_snapshot_invalid");
+    const officiality = aggregateOfficiality(snapshot.officiality, snapshot.normalizedData);
+    const snapshotId = randomUUID();
+    await this.pool.query(
+      `INSERT INTO provider_snapshots
+        (id, binding_id, provider_id, scope_ref, acquired_at, valid_acquisition, officiality_by_match,
+         capabilities_version, normalized_payload_digest, normalized_data, source_observed_at, expires_at, status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, '1', $8, $9::jsonb, $5, NULL, $10)`,
+      [
+        snapshotId, input.bindingId, input.providerId, input.scopeRef,
+        snapshot.acquiredAt ?? this.clock().toISOString(), true, JSON.stringify(officiality.byMatch),
+        stableDigest(snapshot.normalizedData), JSON.stringify(snapshot.normalizedData), snapshot.status,
+      ],
+    );
+    return applyProviderSnapshot(this.pool, {
+      bindingId: input.bindingId,
+      competitionId: input.competitionId,
+      snapshotId,
+      providerId: input.providerId,
+      actorSubject: input.actorSubject,
+    });
+  }
+
+  /**
+   * E02/E06 publish the group calendar but not the venue name. For matches of
+   * our team with a missing venue, a general sync also reads the explicit E03
+   * detail. Each call still passes through the adapter's persistent guard, so
+   * the one-in-flight lease, global 1s gap and STOP semantics are unchanged.
+   */
+  private async enrichMissingOwnMatchVenues(
+    adapter: ProviderAdapter,
+    input: {
+      bindingId: string;
+      providerId: string;
+      competitionId: string;
+      scopeRef: string;
+      actorSubject: string;
+    },
+  ): Promise<{ appliedMatches: number; conflicts: number }> {
+    if (!adapter.refreshMatch) return { appliedMatches: 0, conflicts: 0 };
+    const missing = await this.pool.query<{ id: string; external_ref: string }>(
+      `SELECT DISTINCT m.id, link.external_ref
+       FROM provider_external_links link
+       JOIN matches m ON m.id=link.internal_id
+       JOIN competitions c ON c.id=m.competition_id
+       WHERE link.binding_id=$1 AND link.entity_kind='match'
+         AND m.competition_id=$2 AND m.archived_at IS NULL AND m.venue IS NULL
+         AND (
+           (c.our_participant_id IS NOT NULL
+             AND (m.home_participant_id=c.our_participant_id OR m.away_participant_id=c.our_participant_id))
+           OR (m.home_participant_id IS NULL AND m.away_participant_id IS NULL AND m.opponent_id IS NOT NULL)
+         )
+       ORDER BY m.id`,
+      [input.bindingId, input.competitionId],
+    );
+    let appliedMatches = 0;
+    let conflicts = 0;
+    for (const match of missing.rows) {
+      await this.waitForCsiMobileCooldown(input.providerId);
+      const outcome = await this.acquireAndApplyMatchDetail(adapter, {
+        ...input,
+        externalRef: match.external_ref,
+      });
+      appliedMatches += outcome.appliedMatches;
+      conflicts += outcome.conflicts;
+    }
+    return { appliedMatches, conflicts };
+  }
+
+  async refreshMatchDetails(matchId: string, actor: AdminActor): Promise<ProviderMatchDetailsDto> {
+    const link = await this.pool.query<{
+      external_ref: string;
+      binding_id: string;
+      provider_id: string;
+      competition_id: string;
+      source_ref: unknown;
+    }>(
+      `SELECT link.external_ref, binding.id AS binding_id, binding.provider_id,
+              binding.competition_id, binding.source_ref
+       FROM provider_external_links link
+       JOIN provider_bindings binding ON binding.id=link.binding_id
+       WHERE link.entity_kind='match' AND link.internal_id=$1 AND binding.unbound_at_utc IS NULL
+       LIMIT 1`,
+      [matchId],
+    );
+    const row = link.rows[0];
+    if (!row) throw new DomainError(404, "provider_match_link_not_found");
+    const adapter = this.adapter(row.provider_id);
+    if (!adapter.refreshMatch) throw new DomainError(409, "provider_match_refresh_unsupported");
+    const scopeRef = (row.source_ref as { ref?: unknown } | null)?.ref;
+    if (typeof scopeRef !== "string" || scopeRef.trim() === "") {
+      throw new DomainError(422, "provider_binding_source_invalid");
+    }
+
+    await this.acquireAndApplyMatchDetail(adapter, {
+      bindingId: row.binding_id,
+      providerId: row.provider_id,
+      competitionId: row.competition_id,
+      scopeRef,
+      externalRef: row.external_ref,
+      actorSubject: actor.subject,
+    });
+    // `skipped` also means "nothing changed": a refresh is idempotent and must
+    // still return the current provider/readback view to the Admin.
+    return this.getAdminMatchDetails(matchId);
+  }
+
   async discover(providerId: string, request: ProviderRequest, actorSubject?: string): Promise<ProviderDiscoveryPageDto> {
     const adapter = this.adapter(providerId);
     const now = this.clock();
     const campaign = this.policy.csiMobileCampaignPolicy;
     if (!this.policy.networkEnabled && !this.policy.offlineProviderIds.has(providerId)) {
       if (providerId === CSI_MOBILE_PROVIDER_ID && request.parentRef === undefined) {
-        // The static committee bootstrap is offline and never consumes campaign budget.
+        // The static committee bootstrap is offline and never opens a GET.
       } else if (providerId === CSI_MOBILE_PROVIDER_ID && request.parentRef && actorSubject && campaign) {
         let authorized = false;
         try {
@@ -491,6 +787,7 @@ export class ProviderService {
         ));
         return snapshotSummary({
           snapshotId: row.id,
+          providerId,
           validAcquisition: true,
           officiality: aggregateOfficiality("unknown", row.normalized_data).summary,
           status: "available",
@@ -528,6 +825,7 @@ export class ProviderService {
     );
     return snapshotSummary({
       snapshotId: id,
+      providerId,
       validAcquisition: snapshot.validAcquisition,
       officiality: officiality.summary,
       status: snapshot.status,
@@ -678,6 +976,7 @@ export class ProviderService {
 
   async importCompetition(actor: AdminActor, request: CompetitionImportRequest): Promise<CompetitionImportResponse> {
     this.adapter(request.providerId);
+    if (request.confirmedSchedule !== true) throw new DomainError(400, "provider_schedule_confirmation_required");
     if (request.timeZone !== undefined && request.timeZone !== null && !isValidIanaTimeZone(request.timeZone)) {
       throw new DomainError(422, "provider_time_zone_invalid");
     }
@@ -693,6 +992,8 @@ export class ProviderService {
     const digest = stableDigest({
       providerId: request.providerId, sourceRef: request.sourceRef, snapshotId: request.snapshotId,
       seasonId: request.seasonId, ourParticipantRef: request.ourParticipantRef, competitionMetadata,
+      confirmedSchedule: request.confirmedSchedule,
+      opponentMappings: request.opponentMappings ?? null,
       timeZone: request.timeZone ?? null,
     });
     const client = await this.pool.connect();
@@ -731,9 +1032,21 @@ export class ProviderService {
       const season = await client.query("SELECT 1 FROM seasons WHERE id=$1", [request.seasonId]);
       if (!season.rowCount) throw new DomainError(404, "season_not_found");
 
-      const payload = parseImportPayload(snap.normalized_data);
+      const payload = parseImportPayload(snap.normalized_data, request.providerId);
       if (!payload.participants.some((participant) => participant.ref === request.ourParticipantRef)) {
         throw new DomainError(422, "provider_participant_unknown");
+      }
+      const nonOurRefs = payload.participants.filter((participant) => participant.ref !== request.ourParticipantRef).map((participant) => participant.ref);
+      const opponentMappings = request.opponentMappings ?? [];
+      const mappedRefs = new Set<string>();
+      for (const mapping of opponentMappings) {
+        if (mapping.participantRef === request.ourParticipantRef || !nonOurRefs.includes(mapping.participantRef) || mappedRefs.has(mapping.participantRef)) {
+          throw new DomainError(422, "provider_opponent_mapping_invalid");
+        }
+        mappedRefs.add(mapping.participantRef);
+      }
+      if (request.opponentMappings !== undefined && mappedRefs.size !== nonOurRefs.length) {
+        throw new DomainError(422, "provider_opponent_mapping_invalid");
       }
       const competition = competitionMetadata ?? payload.competition;
       if (!competition) throw new DomainError(422, "provider_competition_metadata_required");
@@ -748,13 +1061,49 @@ export class ProviderService {
       const participantIds = new Map<string, string>();
       const sourceKind = snap.valid_acquisition && aggregateOfficiality("unknown", snap.normalized_data).summary === "confirmed"
         ? "external_official" : "external_unofficial";
+      const selectedOpponentIdByRef = new Map(opponentMappings.map(({ participantRef, opponentId }) => [participantRef, opponentId]));
+      const opponentIdByParticipantRef = new Map<string, string | null>();
       for (const participant of payload.participants) {
         const id = randomUUID();
+        let opponentId: string | null = null;
+        if (participant.ref !== request.ourParticipantRef) {
+          const selectedOpponentId = selectedOpponentIdByRef.get(participant.ref) ?? null;
+          if (selectedOpponentId) {
+            const existingOpponent = await client.query<{ id: string; crest_url: string | null }>(
+              "SELECT id, crest_url FROM opponents WHERE id=$1 FOR UPDATE",
+              [selectedOpponentId],
+            );
+            const opponentRow = existingOpponent.rows[0];
+            if (!opponentRow) throw new DomainError(404, "opponent_not_found");
+            opponentId = selectedOpponentId;
+            if (participant.logoRef && !opponentRow.crest_url) {
+              await client.query("UPDATE opponents SET crest_url=$2 WHERE id=$1", [opponentId, participant.logoRef]);
+              await appendAudit(client, actor, "opponent", opponentId, "provider_import_logo_added", {
+                crestUrl: { before: null, after: participant.logoRef },
+                providerId: request.providerId,
+                externalParticipantRef: participant.ref,
+              });
+            }
+          } else {
+            opponentId = randomUUID();
+            await client.query(
+              "INSERT INTO opponents (id, name, crest_url) VALUES ($1, $2, $3)",
+              [opponentId, participant.displayName, participant.logoRef ?? null],
+            );
+            await appendAudit(client, actor, "opponent", opponentId, "provider_import_create", {
+              name: { before: null, after: participant.displayName },
+              crestUrl: { before: null, after: participant.logoRef ?? null },
+              providerId: request.providerId,
+              externalParticipantRef: participant.ref,
+            });
+          }
+        }
+        opponentIdByParticipantRef.set(participant.ref, opponentId);
         await client.query(
           `INSERT INTO competition_participants
-            (id, competition_id, display_name, provider_key, external_ref, source_kind)
-           VALUES ($1, $2, $3, $4, $5, $6)`,
-          [id, competitionId, participant.displayName, request.providerId, participant.ref, sourceKind],
+            (id, competition_id, display_name, provider_key, external_ref, logo_ref, source_kind, opponent_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+          [id, competitionId, participant.displayName, request.providerId, participant.ref, participant.logoRef ?? null, sourceKind, opponentId],
         );
         participantIds.set(participant.ref, id);
       }
@@ -797,16 +1146,23 @@ export class ProviderService {
         const status: MatchStatusResponse = match.status ?? "unknown";
         if (status === "scheduled" && !scheduledDate) throw new DomainError(422, "provider_snapshot_invalid");
         if (status === "to_be_scheduled" && scheduledDate) throw new DomainError(422, "provider_snapshot_invalid");
+        const opposingParticipantRef = match.homeRef === request.ourParticipantRef
+          ? match.awayRef
+          : match.awayRef === request.ourParticipantRef ? match.homeRef : null;
+        const matchOpponentId = opposingParticipantRef
+          ? opponentIdByParticipantRef.get(opposingParticipantRef) ?? null
+          : null;
         // `scheduled_at` stays NULL here: the 0033 trigger derives the absolute
         // timestamp from the calendar parts exactly like every other writer, and
         // a date without a time never invents midnight.
         await client.query(
           `INSERT INTO matches
             (id, season_id, opponent_id, competition_id, is_official, scheduled_at, scheduled_date, scheduled_time, venue, status,
-             home_participant_id, away_participant_id)
-           VALUES ($1, $2, NULL, $3, $4, NULL, $5, $6, $7, $8, $9, $10)`,
-          [matchId, request.seasonId, competitionId, competition.isOfficial, scheduledDate, scheduledTime,
-            match.venue ?? null, status, homeId, awayId],
+             matchday_phase, matchday_number,
+             home_participant_id, away_participant_id, published_at)
+           VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, now())`,
+          [matchId, request.seasonId, matchOpponentId, competitionId, competition.isOfficial, scheduledDate, scheduledTime,
+            match.venue ?? null, status, match.matchdayPhase ?? null, match.matchdayNumber ?? null, homeId, awayId],
         );
         await client.query(
           `INSERT INTO provider_external_links (id, binding_id, entity_kind, external_ref, internal_id, status, confidence)
@@ -832,6 +1188,7 @@ export class ProviderService {
         providerId: request.providerId, snapshotId: request.snapshotId, bindingId,
         participants: participantIds.size, matches: matchIds.length,
         competitionMetadata: competition,
+        confirmedSchedule: request.confirmedSchedule,
         timeZone: request.timeZone ?? null,
       });
       await client.query("COMMIT");
@@ -1009,6 +1366,13 @@ export class ProviderService {
         providerId: row.provider_id,
         actorSubject,
       });
+      const venueDetails = await this.enrichMissingOwnMatchVenues(adapter, {
+        bindingId: row.id,
+        providerId: row.provider_id,
+        competitionId: row.competition_id,
+        scopeRef,
+        actorSubject,
+      });
       const updated = await this.pool.query<SyncRunRow>(
         `UPDATE provider_sync_runs
          SET state='completed', snapshot_id=$2, completed_at=clock_timestamp(),
@@ -1016,7 +1380,7 @@ export class ProviderService {
          WHERE id=$1
          RETURNING id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
                    applied_count, conflict_count, created_at`,
-        [runId, snapshotId, applied.appliedMatches, applied.conflicts],
+        [runId, snapshotId, applied.appliedMatches + venueDetails.appliedMatches, applied.conflicts + venueDetails.conflicts],
       );
       return syncRunDto(updated.rows[0]!);
     } catch (error) {
@@ -1121,6 +1485,9 @@ export class ProviderService {
             "SELECT provider_id FROM provider_bindings WHERE id=$1",
             [row.binding_id],
           );
+          if (binding.rows[0]?.provider_id === CSI_MOBILE_PROVIDER_ID) {
+            throw new DomainError(409, "provider_csi_events_require_admin_action");
+          }
           try {
             await applyConflictResolution(client, {
               bindingId: row.binding_id,

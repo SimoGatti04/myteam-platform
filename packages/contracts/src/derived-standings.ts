@@ -41,6 +41,7 @@ export const CompetitionPointAdjustmentSchema = Type.Object({
 export const DerivedCompetitionStandingRowSchema = Type.Object({
   participantId: Uuid,
   teamName: Type.String(),
+  logoRef: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   isOurTeam: Type.Boolean(),
   played: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
   wins: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),

@@ -37,8 +37,9 @@ function trimmedOrNull(value: string | null | undefined): string | null {
 }
 
 /**
- * Validates poll request shape. Candidate eligibility for POTM / Player of the
- * Month is checked against persisted match lineups in the save transaction.
+ * Validates poll request shape. Recognition candidates are evaluated over the
+ * selected period; older single-match POTM polls remain readable but cannot be
+ * created with the current period-only workflow.
  */
 export function validatePollCreateRequest(input: PollCreateRequest): NormalizedPollCreate {
   if (input.voteMode === "named") throw new DomainError(400, "poll_named_voting_not_supported");
@@ -50,9 +51,12 @@ export function validatePollCreateRequest(input: PollCreateRequest): NormalizedP
   const periodEnd = input.periodEnd ?? null;
 
   if (input.kind === "potm") {
-    if (matchId === null) throw new DomainError(400, "poll_potm_requires_match");
     if (periodStart !== null || periodEnd !== null) throw new DomainError(400, "poll_potm_forbids_period");
-  } else if (input.kind === "player_of_month") {
+    if (matchId === null) throw new DomainError(400, "poll_potm_requires_match");
+    throw new DomainError(400, "poll_single_match_scope_not_supported");
+  }
+
+  if (input.kind === "player_of_month") {
     if (periodStart === null || periodEnd === null) throw new DomainError(400, "poll_month_requires_period");
     if (matchId !== null) throw new DomainError(400, "poll_month_forbids_match");
     if (periodStart > periodEnd) throw new DomainError(400, "poll_period_invalid");

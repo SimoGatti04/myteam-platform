@@ -133,6 +133,7 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
       networkEnabled: options.providerNetworkEnabled === true,
       offlineProviderIds: options.providerOfflineProviderIds ?? [],
       ...(options.csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy: options.csiMobileCampaignPolicy }),
+      ...(options.csiMobileCooldownSeconds === undefined ? {} : { csiMobileCooldownSeconds: options.csiMobileCooldownSeconds }),
       ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
       ...(options.providerServiceCreated === undefined ? {} : { onService: options.providerServiceCreated }),
     });

@@ -34,6 +34,9 @@ export interface MobileMatchFacts {
    * scores are not promoted.
    */
   officialResult: { homeScore: number; awayScore: number } | null;
+  /** Read-only score shown to Admin even when CSI has not officially validated it. */
+  reportedResult: { homeScore: number; awayScore: number } | null;
+  resultOfficiality: "confirmed" | "unconfirmed" | "unknown";
 }
 
 export interface MobileTableInfo {
@@ -76,13 +79,14 @@ export interface MobileParseResult<T> {
 /**
  * One entry of the observed E02 `giornate_list` object.
  *
- * The dynamic key is preserved verbatim: it is an opaque provider key, not a
- * parsed matchday number. Dates remain raw source strings.
+ * The dynamic key and `INCONTRO_AR` are preserved verbatim. They remain opaque
+ * here; only the provider normalizer may interpret the observed `NN[A|R]` pair
+ * when both fields agree. Dates remain raw source strings.
  */
 export interface MobileMatchdayFacts {
   sourceSurface: "mobile-api";
   matchdayKey: string;
-  /** Observed sibling field `INCONTRO_AR`; meaning not attested, kept raw. */
+  /** Observed sibling field `INCONTRO_AR`; used only as corroborating evidence. */
   matchdayCodeRaw: MobileField<string>;
   calendarDateRaw: MobileField<string>;
   matches: MobileField<MobileMatchFacts[]>;

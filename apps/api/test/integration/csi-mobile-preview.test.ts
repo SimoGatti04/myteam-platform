@@ -16,7 +16,6 @@ const campaignPolicy = {
   scope: { committeeCode: "0001", sportCode: "G0001", competitionCode: "C0001", groupCode: "F" },
   operations: ["discover", "snapshot"] as const,
   expiresAt: "2030-11-22T13:00:00.000Z",
-  maxAttempts: 8,
   automaticSync: false as const,
 };
 const migrationsDirectory = fileURLToPath(new URL("../../../../db/migrations/", import.meta.url));

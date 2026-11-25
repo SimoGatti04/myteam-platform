@@ -1,5 +1,5 @@
 import { Type, type Static } from "@sinclair/typebox";
-import { CompetitionCategorySchema } from "./platform.js";
+import { CompetitionCategorySchema, MatchStatusResponseSchema } from "./platform.js";
 
 const UuidSchema = Type.String({ format: "uuid" });
 const DateTimeSchema = Type.String({ format: "date-time" });
@@ -78,6 +78,29 @@ export const ProviderSnapshotOfficialitySchema = Type.Union([
   Type.Literal("unknown"),
 ]);
 
+export const ProviderSnapshotMatchPreviewSchema = Type.Object(
+  {
+    homeName: Type.String({ minLength: 1 }),
+    awayName: Type.String({ minLength: 1 }),
+    scheduledDate: Type.Union([Type.String({ format: "date" }), Type.Null()]),
+    scheduledTime: Type.Union([Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }), Type.Null()]),
+    venue: Type.Union([Type.String(), Type.Null()]),
+    status: Type.Union([
+      Type.Literal("scheduled"), Type.Literal("to_be_scheduled"), Type.Literal("postponed"),
+      Type.Literal("cancelled"), Type.Literal("completed"), Type.Literal("unknown"),
+    ]),
+    reportedResult: Type.Union([
+      Type.Object({
+        homeScore: Type.Integer({ minimum: 0, maximum: 99 }),
+        awayScore: Type.Integer({ minimum: 0, maximum: 99 }),
+        officiality: ProviderSnapshotOfficialitySchema,
+      }, { additionalProperties: false }),
+      Type.Null(),
+    ]),
+  },
+  { additionalProperties: false },
+);
+
 export const ProviderSnapshotSummarySchema = Type.Object(
   {
     snapshotId: UuidSchema,
@@ -90,9 +113,11 @@ export const ProviderSnapshotSummarySchema = Type.Object(
         ref: Type.String({ minLength: 1 }),
         displayName: Type.String({ minLength: 1 }),
         clubName: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        logoRef: Type.Optional(Type.Union([Type.String({ format: "uri" }), Type.Null()])),
       },
       { additionalProperties: false },
     )),
+    matchPreview: Type.Array(ProviderSnapshotMatchPreviewSchema),
     officiality: ProviderSnapshotOfficialitySchema,
     status: Type.Union([Type.Literal("available"), Type.Literal("stale"), Type.Literal("unavailable")]),
     acquiredAt: Type.Optional(DateTimeSchema),
@@ -118,6 +143,14 @@ export const CompetitionImportRequestSchema = Type.Object(
     snapshotId: UuidSchema,
     seasonId: UuidSchema,
     ourParticipantRef: Type.String({ minLength: 1, maxLength: 200 }),
+    confirmedSchedule: Type.Literal(true),
+    opponentMappings: Type.Optional(Type.Array(Type.Object(
+      {
+        participantRef: Type.String({ minLength: 1, maxLength: 200 }),
+        opponentId: Type.Union([UuidSchema, Type.Null()]),
+      },
+      { additionalProperties: false },
+    ))),
     competitionMetadata: Type.Optional(CompetitionImportMetadataSchema),
     timeZone: Type.Optional(Type.Union([Type.String({ minLength: 1, maxLength: 64 }), Type.Null()])),
     requestId: UuidSchema,
@@ -228,6 +261,30 @@ export const ProviderConflictResolveRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+/** Safe, curated provider facts for the protected Admin match detail. */
+export const ProviderMatchDetailsSchema = Type.Union([
+  Type.Object({
+    providerId: Type.String({ minLength: 1 }),
+    acquiredAt: DateTimeSchema,
+    homeName: Type.Union([Type.String(), Type.Null()]),
+    awayName: Type.Union([Type.String(), Type.Null()]),
+    scheduledDate: Type.Union([Type.String({ format: "date" }), Type.Null()]),
+    scheduledTime: Type.Union([Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }), Type.Null()]),
+    venue: Type.Union([Type.String(), Type.Null()]),
+    status: MatchStatusResponseSchema,
+    scheduleRevision: Type.Integer({ minimum: 0 }),
+    reportedResult: Type.Union([
+      Type.Object({
+        homeScore: Type.Integer({ minimum: 0, maximum: 99 }),
+        awayScore: Type.Integer({ minimum: 0, maximum: 99 }),
+        officiality: ProviderSnapshotOfficialitySchema,
+      }, { additionalProperties: false }),
+      Type.Null(),
+    ]),
+  }, { additionalProperties: false }),
+  Type.Null(),
+]);
+
 export type ProviderCapabilitiesDto = Static<typeof ProviderCapabilitiesSchema>;
 export type ProviderInfoDto = Static<typeof ProviderInfoSchema>;
 export type ProviderDiscoveryPageDto = Static<typeof ProviderDiscoveryPageSchema>;
@@ -241,3 +298,4 @@ export type ProviderSyncNowRequest = Static<typeof ProviderSyncNowRequestSchema>
 export type ProviderSyncRunDto = Static<typeof ProviderSyncRunSchema>;
 export type ProviderConflictDto = Static<typeof ProviderConflictSchema>;
 export type ProviderConflictResolveRequest = Static<typeof ProviderConflictResolveRequestSchema>;
+export type ProviderMatchDetailsDto = Static<typeof ProviderMatchDetailsSchema>;

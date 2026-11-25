@@ -41,12 +41,12 @@ async function insertAudit(client: PoolClient, id: string, op: string, before: u
 export async function capturePeriodMatches(client: PoolClient, start: string, end: string): Promise<{ matchIds: string[]; status: "captured" | "incomplete_dates" }> {
   const matches = await client.query<{ id: string }>(
     `SELECT id FROM matches
-     WHERE status = 'completed' AND played_on BETWEEN $1::date AND $2::date
+     WHERE archived_at IS NULL AND status = 'completed' AND played_on BETWEEN $1::date AND $2::date
      ORDER BY played_on, id FOR SHARE`,
     [start, end],
   );
   const unknown = await client.query(
-    "SELECT 1 FROM matches WHERE status = 'completed' AND played_on IS NULL LIMIT 1",
+    "SELECT 1 FROM matches WHERE archived_at IS NULL AND status = 'completed' AND played_on IS NULL LIMIT 1",
   );
   return { matchIds: matches.rows.map((row) => row.id), status: unknown.rowCount ? "incomplete_dates" : "captured" };
 }
@@ -118,13 +118,13 @@ export function registerRecognitionRoutes(app: FastifyInstance, pool: Pool, veri
 
     let consideredMatchIds: string[];
     if (query.matchId) {
-      const { rowCount } = await pool.query("SELECT id FROM matches WHERE id = $1", [query.matchId]);
+      const { rowCount } = await pool.query("SELECT id FROM matches WHERE id = $1 AND archived_at IS NULL", [query.matchId]);
       if (!rowCount) throw new DomainError(404, "match_not_found");
       consideredMatchIds = [query.matchId];
     } else {
       const { rows } = await pool.query<{ id: string }>(
         `SELECT id FROM matches
-         WHERE status = 'completed' AND played_on BETWEEN $1::date AND $2::date
+         WHERE archived_at IS NULL AND status = 'completed' AND played_on BETWEEN $1::date AND $2::date
          ORDER BY played_on, id`,
         [query.periodStart, query.periodEnd],
       );
@@ -141,7 +141,7 @@ export function registerRecognitionRoutes(app: FastifyInstance, pool: Pool, veri
       ? { rows: [] as Array<{ id: string; started: boolean }> }
       : await pool.query<{ id: string; started: boolean }>(
         `SELECT m.id, EXISTS (SELECT 1 FROM match_sport_clock c WHERE c.match_id = m.id) AS started
-         FROM matches m WHERE m.id = ANY($1::uuid[]) ORDER BY m.id`,
+         FROM matches m WHERE m.id = ANY($1::uuid[]) AND m.archived_at IS NULL ORDER BY m.id`,
         [consideredMatchIds],
       );
     const matchesWithParticipation = sportStart.rows.filter((row) => row.started).map((row) => row.id);

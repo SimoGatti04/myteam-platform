@@ -51,7 +51,6 @@ test("a snapshot-only CSI campaign does not advertise the incomplete discovery-t
     scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
     operations: ["snapshot"] as const,
     expiresAt: "2030-11-22T13:00:00.000Z",
-    maxAttempts: 1,
     automaticSync: false as const,
   };
   const registry = createBootProviderRegistry({

@@ -288,7 +288,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
         awayParticipant: { displayName: string } | null; isOurTeam: boolean;
       }>();
       assert.deepEqual([dto.homeParticipant?.displayName, dto.awayParticipant?.displayName],
-        imported.home_ref === "team-b" ? ["Loro", "Terzi"] : ["MIA", "Loro"]);
+        imported.home_ref === "team-b" ? ["Loro", "Terzi"] : ["MAPI", "Loro"]);
       assert.equal(dto.isOurTeam, imported.home_ref === "team-a");
       assert.equal(dto.status, "unknown");
     }

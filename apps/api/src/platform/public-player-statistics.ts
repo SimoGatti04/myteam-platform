@@ -128,7 +128,7 @@ export async function loadPublicPlayerStatistics(
       const result = await client.query<ScopeMatch>(
         `SELECT m.id,m.season_id,m.competition_id,m.is_official,m.status
          FROM matches m LEFT JOIN competitions c ON c.id=m.competition_id
-         WHERE m.id=$1 AND m.published_at IS NOT NULL AND ${ownMatch}
+         WHERE m.id=$1 AND m.archived_at IS NULL AND m.published_at IS NOT NULL AND ${ownMatch}
            AND (m.status='completed' OR EXISTS (
              SELECT 1 FROM live_sessions ls WHERE ls.match_id=m.id AND ls.state='active'))
            AND ($2::boolean OR m.is_official=true)`,
@@ -140,7 +140,7 @@ export async function loadPublicPlayerStatistics(
       const result = await client.query<ScopeMatch>(
         `SELECT m.id,m.season_id,m.competition_id,m.is_official,m.status
          FROM matches m LEFT JOIN competitions c ON c.id=m.competition_id
-         WHERE m.published_at IS NOT NULL AND m.status='completed' AND ${ownMatch}
+         WHERE m.archived_at IS NULL AND m.published_at IS NOT NULL AND m.status='completed' AND ${ownMatch}
            AND ($1::boolean OR m.is_official=true)
            AND ($2::uuid IS NULL OR m.season_id=$2::uuid)
            AND ($3::uuid IS NULL OR m.competition_id=$3::uuid)

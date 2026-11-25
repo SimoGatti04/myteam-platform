@@ -61,6 +61,7 @@ test(
       for (const url of [
         "/api/v1/admin/seasons",
         "/api/v1/admin/players",
+        `/api/v1/admin/players/${randomUUID()}/references`,
         "/api/v1/admin/roster-memberships",
         "/api/v1/admin/opponents",
         "/api/v1/admin/competitions",
@@ -290,7 +291,7 @@ test(
       assert.equal(adminMatchesBeforePublish.statusCode, 200, adminMatchesBeforePublish.payload);
       const listedAdminMatches = adminMatchesBeforePublish.json<Array<{ id: string; publishedAt: string | null; status: string }>>();
       assert.equal(listedAdminMatches.length, 3);
-      assert.ok(listedAdminMatches.every(({ publishedAt }) => publishedAt === null));
+      assert.ok(listedAdminMatches.every(({ publishedAt }) => publishedAt !== null));
       assert.ok(listedAdminMatches.some(({ id }) => id === draftMatch.id && listedAdminMatches.find((item) => item.id === id)?.status === "to_be_scheduled"));
       const seasonMatches = await app.inject({
         method: "GET",
@@ -330,15 +331,22 @@ test(
       assert.equal(clearPublishedTeamName.statusCode, 400);
       assert.deepEqual(clearPublishedTeamName.json(), { error: "team_name_and_crest_required_when_published" });
 
-      const hiddenMatches = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
-      assert.equal(hiddenMatches.statusCode, 200, hiddenMatches.payload);
-      assert.deepEqual(hiddenMatches.json(), { scheduled: [], toBeScheduled: [] });
-      const unpublishedDetail = await app.inject({
+      const publicMatchesAfterTeamPublish = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
+      assert.equal(publicMatchesAfterTeamPublish.statusCode, 200, publicMatchesAfterTeamPublish.payload);
+      const publishedCalendar = publicMatchesAfterTeamPublish.json<{
+        scheduled: Array<{ id: string }>;
+        toBeScheduled: Array<{ id: string }>;
+      }>();
+      assert.deepEqual(
+        publishedCalendar.scheduled.map(({ id }) => id).sort(),
+        [match.id, beyondSeasonMatch.id].sort(),
+      );
+      assert.deepEqual(publishedCalendar.toBeScheduled.map(({ id }) => id), [draftMatch.id]);
+      const publishedDetail = await app.inject({
         method: "GET",
         url: `/api/v1/public/matches/${match.id}`,
       });
-      assert.equal(unpublishedDetail.statusCode, 404);
-      assert.deepEqual(unpublishedDetail.json(), { error: "public_match_not_found" });
+      assert.equal(publishedDetail.statusCode, 200, publishedDetail.payload);
 
       const matchPublish = await app.inject({
         method: "POST",
@@ -433,11 +441,16 @@ test(
       assert.deepEqual(publicMatchDetail.json(), {
         id: match.id,
         seasonId: season.id,
+        seasonLabel: "2026/2027",
         opponentId: opponent.id,
         competitionId: competition.id,
         homeParticipant: null,
         awayParticipant: null,
         isOurTeam: true,
+        ourSide: null,
+        isLive: false,
+        matchdayPhase: null,
+        matchdayNumber: null,
         opponentName: "Away Club",
         competitionName: "League",
         isOfficial: true,
@@ -447,13 +460,12 @@ test(
         venue: null,
         status: "scheduled",
       });
-      for (const unpublishedId of [beyondSeasonMatch.id, draftMatch.id]) {
-        const hiddenDetail: InjectResponse = await app.inject({
+      for (const publicId of [beyondSeasonMatch.id, draftMatch.id]) {
+        const publicDetail: InjectResponse = await app.inject({
           method: "GET",
-          url: `/api/v1/public/matches/${unpublishedId}`,
+          url: `/api/v1/public/matches/${publicId}`,
         });
-        assert.equal(hiddenDetail.statusCode, 404);
-        assert.deepEqual(hiddenDetail.json(), { error: "public_match_not_found" });
+        assert.equal(publicDetail.statusCode, 200, publicDetail.payload);
       }
       const allAdminMatches = await app.inject({ method: "GET", url: "/api/v1/admin/matches", headers });
       assert.equal(allAdminMatches.statusCode, 200, allAdminMatches.payload);

@@ -27,5 +27,8 @@ export function createCsiMobileHoldTransport(): CsiMobileProviderTransport {
     async snapshot(): Promise<CsiMobileSnapshotFacts> {
       throw new ProviderAccessHoldError("snapshot");
     },
+    async refreshMatch(): Promise<CsiMobileSnapshotFacts> {
+      throw new ProviderAccessHoldError("snapshot");
+    },
   };
 }

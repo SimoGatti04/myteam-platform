@@ -15,6 +15,7 @@
  */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
 import { mobileSourceReference } from "./identity.js";
+import { isUsableCsiCrestUrl } from "../core-mapping.js";
 import type { MobileMatchdayFacts } from "./types.js";
 
 export interface MobileSnapshotScope {
@@ -39,7 +40,7 @@ export interface MobileToSnapshotInput {
 export interface SnapshotTeam {
   externalId: string;
   name: string;
-  crestUrl: null;
+  crestUrl: string | null;
 }
 
 export interface SnapshotMatch {
@@ -182,8 +183,15 @@ export function mobileMatchdaysToSnapshot(input: MobileToSnapshotInput): MobileS
         add(diagnostics, "mobile_opponent_name_missing", `giornate_list[${matchday.matchdayKey}]`, "error");
         continue;
       }
+      const opponentLogo = isHome
+        ? (match.away.logo.state === "present" ? match.away.logo.value.trim() : null)
+        : (match.home.logo.state === "present" ? match.home.logo.value.trim() : null);
       if (!teams.has(opponentCode)) {
-        teams.set(opponentCode, { externalId: `mobile:${opponentCode}`, name: opponentName, crestUrl: null });
+        teams.set(opponentCode, {
+          externalId: `mobile:${opponentCode}`,
+          name: opponentName,
+          crestUrl: opponentLogo && isUsableCsiCrestUrl(opponentLogo) ? opponentLogo : null,
+        });
       }
       const dateRaw = match.effectiveDateRaw.state === "present"
         ? match.effectiveDateRaw.value

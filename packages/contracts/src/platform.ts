@@ -142,6 +142,44 @@ export const PlayerDeleteResponseSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const AdminPlayerReferenceKindSchema = Type.Union([
+  Type.Literal("matches"),
+  Type.Literal("roster"),
+  Type.Literal("polls"),
+  Type.Literal("recognitions"),
+  Type.Literal("photo"),
+]);
+
+export const AdminPlayerReferenceItemSchema = Type.Object(
+  {
+    label: Type.String(),
+    detail: Type.Union([Type.String(), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
+export const AdminPlayerReferenceGroupSchema = Type.Object(
+  {
+    kind: AdminPlayerReferenceKindSchema,
+    label: Type.String(),
+    count: Type.Integer({ minimum: 0 }),
+    items: Type.Array(AdminPlayerReferenceItemSchema),
+    truncated: Type.Boolean(),
+    blocksDeletion: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+
+export const AdminPlayerReferencesSchema = Type.Object(
+  {
+    playerId: UuidSchema,
+    displayName: Type.String(),
+    canDelete: Type.Boolean(),
+    references: Type.Array(AdminPlayerReferenceGroupSchema),
+  },
+  { additionalProperties: false },
+);
+
 export const RosterMembershipCreateRequestSchema = Type.Object(
   {
     playerId: UuidSchema,
@@ -233,14 +271,17 @@ export const PublicRosterSchema = Type.Object(
 );
 
 export const OpponentCreateRequestSchema = Type.Object(
-  { name: Type.String({ minLength: 1, maxLength: 120 }) },
+  {
+    name: Type.String({ minLength: 1, maxLength: 120 }),
+    crestUrl: Type.Optional(Type.Union([Type.String({ maxLength: 2048 }), Type.Null()])),
+  },
   { additionalProperties: false },
 );
 
 export const OpponentCorrectionRequestSchema = OpponentCreateRequestSchema;
 
 export const OpponentSchema = Type.Object(
-  { id: UuidSchema, name: Type.String() },
+  { id: UuidSchema, name: Type.String(), crestUrl: Type.Union([Type.String(), Type.Null()]) },
   { additionalProperties: false },
 );
 
@@ -309,6 +350,7 @@ export const CompetitionSchema = Type.Object(
     isOfficial: Type.Boolean(),
     numberOfPeriods: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
     periodDurationSeconds: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
+    matchCount: Type.Integer({ minimum: 0 }),
   },
   { additionalProperties: false },
 );
@@ -322,6 +364,8 @@ const MatchCreateLegacyRequestSchema = Type.Object(
     competitionId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     isOfficial: Type.Boolean(),
     scheduledAt: Type.Optional(Type.Union([DateTimeSchema, Type.Null()])),
+    scheduledDate: Type.Optional(Type.Union([DateSchema, Type.Null()])),
+    scheduledTime: Type.Optional(Type.Union([TimeSchema, Type.Null()])),
     status: Type.Optional(MatchStatusSchema),
   },
   { additionalProperties: false },
@@ -335,6 +379,8 @@ const MatchCreateParticipantsRequestSchema = Type.Object(
     awayParticipantId: UuidSchema,
     isOfficial: Type.Boolean(),
     scheduledAt: Type.Optional(Type.Union([DateTimeSchema, Type.Null()])),
+    scheduledDate: Type.Optional(Type.Union([DateSchema, Type.Null()])),
+    scheduledTime: Type.Optional(Type.Union([TimeSchema, Type.Null()])),
     status: Type.Optional(MatchStatusSchema),
   },
   { additionalProperties: false },
@@ -384,6 +430,8 @@ export const MatchSchema = Type.Object(
     scheduleRevision: Type.Integer({ minimum: 0 }),
     status: MatchStatusResponseSchema,
     publishedAt: Type.Union([DateTimeSchema, Type.Null()]),
+    archivedAt: Type.Optional(Type.Union([DateTimeSchema, Type.Null()])),
+    isProviderMatch: Type.Optional(Type.Boolean()),
   },
   { additionalProperties: false },
 );
@@ -391,7 +439,12 @@ export const MatchSchema = Type.Object(
 export const AdminMatchesSchema = Type.Array(MatchSchema);
 
 export const AdminMatchesQuerySchema = Type.Object(
-  { seasonId: Type.Optional(UuidSchema) },
+  { seasonId: Type.Optional(UuidSchema), includeArchived: Type.Optional(Type.Boolean()) },
+  { additionalProperties: false },
+);
+
+export const MatchDeleteResponseSchema = Type.Object(
+  { id: UuidSchema, deleted: Type.Literal(true) },
   { additionalProperties: false },
 );
 
@@ -399,11 +452,16 @@ export const PublicMatchSchema = Type.Object(
   {
     id: UuidSchema,
     seasonId: UuidSchema,
+    seasonLabel: Type.Optional(NullableString),
     opponentId: Type.Union([UuidSchema, Type.Null()]),
     competitionId: Type.Union([UuidSchema, Type.Null()]),
     homeParticipant: Type.Union([CompetitionParticipantSchema, Type.Null()]),
     awayParticipant: Type.Union([CompetitionParticipantSchema, Type.Null()]),
     isOurTeam: Type.Boolean(),
+    ourSide: Type.Optional(Type.Union([Type.Literal("home"), Type.Literal("away"), Type.Null()])),
+    isLive: Type.Optional(Type.Boolean()),
+    matchdayPhase: Type.Optional(Type.Union([Type.Literal("andata"), Type.Literal("ritorno"), Type.Null()])),
+    matchdayNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 999 }), Type.Null()])),
     opponentName: Type.Union([Type.String(), Type.Null()]),
     crestUrl: Type.Optional(NullableString),
     competitionName: NullableString,
@@ -644,6 +702,10 @@ export type PlayerCreateRequest = Static<typeof PlayerCreateRequestSchema>;
 export type PlayerCorrectionRequest = Static<typeof PlayerCorrectionRequestSchema>;
 export type PlayerDto = Static<typeof PlayerSchema>;
 export type PlayerDeleteResponse = Static<typeof PlayerDeleteResponseSchema>;
+export type AdminPlayerReferenceKind = Static<typeof AdminPlayerReferenceKindSchema>;
+export type AdminPlayerReferenceItem = Static<typeof AdminPlayerReferenceItemSchema>;
+export type AdminPlayerReferenceGroup = Static<typeof AdminPlayerReferenceGroupSchema>;
+export type AdminPlayerReferencesDto = Static<typeof AdminPlayerReferencesSchema>;
 export type AdminPlayersDto = Static<typeof AdminPlayersSchema>;
 export type RosterMembershipCreateRequest = Static<typeof RosterMembershipCreateRequestSchema>;
 export type SeasonRosterInitializeRequest =
@@ -697,11 +759,9 @@ export type VisibilityCategory = Static<typeof VisibilityCategorySchema>;
 export type VisibilityMode = Static<typeof VisibilityModeSchema>;
 
 // ---------------------------------------------------------------------------
-// Voting engine (polls). Foundational slice: POTM, Player of the Month and
-// generic polls share one engine. Candidate eligibility for POTM and Player of
-// the Month depends on match lineups, which are not part of the current data
-// model yet; the API fails closed instead of inferring eligibility (see
-// docs/VOTING-ENGINE-FOUNDATION.md).
+// Voting engine (polls). Generic polls and period-based recognitions share one
+// engine. `potm` remains in the read DTO contract for existing records; new
+// single-match recognition polls are no longer accepted.
 // ---------------------------------------------------------------------------
 
 export const PollKindSchema = Type.Union([

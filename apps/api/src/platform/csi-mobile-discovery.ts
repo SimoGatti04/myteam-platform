@@ -136,7 +136,7 @@ export function registerCsiMobileDiscoveryRoutes(
     scopeKey,
     runtime.cooldownSeconds,
     actor.subject,
-    { campaignId: policy.campaignId, maxAttempts: policy.maxAttempts },
+    { campaignId: policy.campaignId },
     () => run(runtime.clientFactory()),
   );
 

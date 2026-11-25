@@ -8,6 +8,7 @@ import {
   ProviderDiscoveryRequestSchema,
   ProviderSnapshotRequestSchema,
   ProviderSyncNowRequestSchema,
+  ProviderMatchDetailsSchema,
   type CompetitionImportRequest,
   type ProviderBindingDetachRequest,
   type ProviderBindingPutRequest,
@@ -45,6 +46,7 @@ export interface ProviderRoutesOptions {
   readonly networkEnabled: boolean;
   readonly offlineProviderIds: readonly string[];
   readonly csiMobileCampaignPolicy?: CsiMobileCampaignPolicy;
+  readonly csiMobileCooldownSeconds?: number;
   readonly verifyAdminToken?: AdminTokenVerifier;
   /** Lets the process wiring reuse the same service for scheduled runs. */
   readonly onService?: (service: ProviderService) => void;
@@ -55,6 +57,7 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
     networkEnabled: options.networkEnabled,
     offlineProviderIds: new Set(options.offlineProviderIds),
     ...(options.csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy: options.csiMobileCampaignPolicy }),
+    ...(options.csiMobileCooldownSeconds === undefined ? {} : { csiMobileCooldownSeconds: options.csiMobileCooldownSeconds }),
   });
   options.onService?.(service);
   const admin = async (request: FastifyRequest) => {
@@ -67,6 +70,22 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
     app.get(`${prefix}/integrations/providers`, { preHandler: admin }, async () => ({
       providers: service.listProviders(),
     }));
+
+    app.get(`${prefix}/matches/:matchId/provider-details`, {
+      schema: {
+        params: { type: "object", required: ["matchId"], properties: { matchId: { type: "string", format: "uuid" } } },
+        response: { 200: ProviderMatchDetailsSchema },
+      },
+      preHandler: admin,
+    }, async (request) => service.getAdminMatchDetails(uuidParam(request, "matchId")));
+
+    app.post(`${prefix}/matches/:matchId/provider-refresh`, {
+      schema: {
+        params: { type: "object", required: ["matchId"], properties: { matchId: { type: "string", format: "uuid" } } },
+        response: { 200: ProviderMatchDetailsSchema },
+      },
+      preHandler: admin,
+    }, async (request) => service.refreshMatchDetails(uuidParam(request, "matchId"), actor(request)));
 
     app.post(`${prefix}/integrations/providers/:providerId/discover`, {
       schema: { body: ProviderDiscoveryRequestSchema },
@@ -90,7 +109,8 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
     app.post(`${prefix}/competitions/import`, {
       schema: { body: CompetitionImportRequestSchema },
       preValidation: async (request) => rejectUnknownBody(request.body, [
-        "providerId", "sourceRef", "snapshotId", "seasonId", "ourParticipantRef", "competitionMetadata", "timeZone", "requestId",
+        "providerId", "sourceRef", "snapshotId", "seasonId", "ourParticipantRef",
+        "confirmedSchedule", "opponentMappings", "competitionMetadata", "timeZone", "requestId",
       ]),
       preHandler: admin,
     }, async (request, reply) => {
