@@ -124,7 +124,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "group-1" }, snapshotId: snapshot.snapshotId,
-        seasonId: season.id, ourParticipantRef: "not-in-snapshot", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "not-in-snapshot", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(unknownParticipant.statusCode, 422, unknownParticipant.payload);
@@ -137,7 +137,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "group-1" }, snapshotId: snapshot.snapshotId,
-        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(missingMetadata.statusCode, 422, missingMetadata.payload);
@@ -147,7 +147,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "another-group" }, snapshotId: snapshot.snapshotId,
-        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
         competitionMetadata: { name: "Campionato Stub", category: "league", isOfficial: false },
       },
     });
@@ -161,6 +161,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       snapshotId: snapshot.snapshotId,
       seasonId: season.id,
       ourParticipantRef: "team-a",
+      confirmedSchedule: true,
       competitionMetadata: { name: "Campionato confermato", category: "other", isOfficial: false },
       requestId: importRequestId,
     };
@@ -230,7 +231,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "legacy-complete" }, snapshotId: legacySnapshotId,
-        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(legacyImport.statusCode, 201, legacyImport.payload);
@@ -473,7 +474,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "broken" }, snapshotId: invalidSnapshotId,
-        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(invalidImport.statusCode, 422, invalidImport.payload);
@@ -497,7 +498,7 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
       method: "POST", url: "/api/v1/admin/competitions/import", headers,
       payload: {
         providerId: "stub-mobile", sourceRef: { ref: "invalid-acquisition" }, snapshotId: invalidAcquisitionSnapshotId,
-        seasonId: season.id, ourParticipantRef: "team-a", requestId: randomUUID(),
+        seasonId: season.id, ourParticipantRef: "team-a", confirmedSchedule: true, requestId: randomUUID(),
       },
     });
     assert.equal(invalidAcquisitionImport.statusCode, 409, invalidAcquisitionImport.payload);

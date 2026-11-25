@@ -652,6 +652,10 @@ test("CSI snapshot confirmation imports, binds and applies through sync-now with
     assert.equal(importedResponse.statusCode, 201, importedResponse.payload);
     const imported = importedResponse.json<{ competitionId: string; bindingId: string; matchIds: string[] }>();
     assert.equal(imported.matchIds.length, 1);
+    // Matches are public by default after the explicit Admin import. Unpublish
+    // this fixture so the following sync-now check still proves that provider
+    // application does not republish a deliberately private match.
+    await pool.query("UPDATE matches SET published_at = NULL WHERE id = $1", [imported.matchIds[0]]);
     const bindingReadback = await application.inject({
       method: "GET", url: `/api/v1/admin/competitions/${imported.competitionId}/provider-binding`, headers,
     });

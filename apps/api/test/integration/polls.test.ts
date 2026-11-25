@@ -117,7 +117,6 @@ test(
         return response.json<{ id: string }>().id;
       };
       const officialMatchId = await createMatch(true, officialCompetition.id);
-      const friendlyMatchId = await createMatch(false, null);
 
       const actualDate = await api.inject({
         method: "PUT", url: `/api/v1/admin/matches/${officialMatchId}/played-date`,
@@ -233,28 +232,26 @@ test(
       assert.equal(forbidden.statusCode, 403);
       assert.equal(forbidden.json<{ error: string }>().error, "admin_permission_required");
 
-      // ---- POTM eligibility stays closed until lineups exist ----
-      const friendlyPotm = await call("POST", "/api/v1/admin/polls", {
+      // ---- single-match recognition scope is no longer supported ----
+      const singleMatchRejected = await call("POST", "/api/v1/admin/polls", {
         kind: "potm",
-        title: "POTM amichevole",
-        matchId: friendlyMatchId,
-      });
-      assert.equal(friendlyPotm.statusCode, 201, friendlyPotm.payload);
-
-      const officialPotm = await call("POST", "/api/v1/admin/polls", {
-        kind: "potm",
-        title: "POTM ufficiale",
+        title: "Riconoscimento partita",
         matchId: officialMatchId,
       });
-      assert.equal(officialPotm.statusCode, 201, officialPotm.payload);
-      const potm = officialPotm.json<{ id: string; status: string; kind: string }>();
-      assert.equal(potm.status, "draft");
-      assert.equal(potm.kind, "potm");
+      assert.equal(singleMatchRejected.statusCode, 400, singleMatchRejected.payload);
+      assert.equal(
+        singleMatchRejected.json<{ error: string }>().error,
+        "poll_single_match_scope_not_supported",
+      );
 
-      const potmCandidates = await call("PUT", `/api/v1/admin/polls/${potm.id}/candidates`, {
-        playerIds: [playerA.id, playerB.id],
+      const periodRecognition = await call("POST", "/api/v1/admin/polls", {
+        kind: "player_of_month",
+        title: "Riconoscimento del periodo",
+        periodStart: "2026-10-01",
+        periodEnd: "2026-10-31",
       });
-      assert.equal(potmCandidates.statusCode, 200, potmCandidates.payload);
+      assert.equal(periodRecognition.statusCode, 201, periodRecognition.payload);
+      assert.equal(periodRecognition.json<{ kind: string }>().kind, "player_of_month");
 
       // ---- generic poll lifecycle ----
       const named = await call("POST", "/api/v1/admin/polls", {

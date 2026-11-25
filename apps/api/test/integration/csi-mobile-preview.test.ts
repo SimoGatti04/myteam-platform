@@ -303,15 +303,17 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(refresh.applicable, true);
     assert.deepEqual(refresh.plan.matches.map((match) => [match.externalId, match.action]).sort(), [
       ["9000001", "review"],
-      ["9000002", "update"],
+      ["9000002", "review"],
       ["9000003", "update"],
     ]);
     const refreshApply = await app.inject({ method: "POST", url: applyPath, headers, payload: { previewId: refresh.previewId, digest: refresh.digest, idempotencyKey: "csi-mobile-vertical-02", confirm: true } });
     assert.equal(refreshApply.statusCode, 200, refreshApply.payload);
     const refreshOutcome = refreshApply.json<{ updatedMatches: number; updatedResults: number; deferredMatches: number }>();
     assert.equal(refreshOutcome.updatedMatches, 1, "only the non-overridden scheduled match is rescheduled");
-    assert.equal(refreshOutcome.updatedResults, 1);
-    assert.equal(refreshOutcome.deferredMatches, 1);
+    // The provisional local result on 9000002 requires review; the overridden
+    // schedule on 9000001 is also deferred. No result is silently overwritten.
+    assert.equal(refreshOutcome.updatedResults, 0);
+    assert.equal(refreshOutcome.deferredMatches, 2);
     const preserved = await pool.query<{ scheduled_at: Date }>("SELECT scheduled_at FROM matches WHERE id=$1", [firstMatchId]);
     assert.equal(preserved.rows[0]!.scheduled_at.toISOString(), firstSchedule.rows[0]!.scheduled_at.toISOString());
     assert.equal(requests.length, 2);

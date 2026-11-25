@@ -3561,7 +3561,7 @@ export class PlatformService {
       const eventRows = (await client.query<MatchEventRow>(
         `SELECT ${MATCH_EVENT_COLUMNS}
          ${MATCH_EVENT_JOINS}
-         WHERE e.match_id = $1
+         WHERE e.match_id = $1 AND e.source_kind <> 'score_placeholder'
          ORDER BY e.period, e.minute, e.created_at, e.id`,
         [match.id],
       )).rows;

@@ -276,7 +276,7 @@ test("an owner can run one complete LIVE match across an API restart", {
     assert.equal(cannotReopen.statusCode, 409, cannotReopen.body);
     assert.deepEqual(cannotReopen.json(), { error: "match_sportingly_concluded" });
     assert.equal(
-      (await pool.query("SELECT count(*)::int AS n FROM match_events WHERE match_id = $1", [matchId])).rows[0]?.n,
+      (await pool.query("SELECT count(*)::int AS n FROM match_events WHERE match_id = $1 AND source_kind <> 'score_placeholder'", [matchId])).rows[0]?.n,
       1,
     );
     assert.equal(
