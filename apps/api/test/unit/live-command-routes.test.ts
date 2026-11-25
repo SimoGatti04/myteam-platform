@@ -308,7 +308,7 @@ class ScriptedClient {
         .map((event) => ({ id: event.id, source_kind: event.source_kind }));
       return rows(goals as unknown as T[]);
     }
-    if (normalized.includes("WHERE e.match_id = $1 ORDER BY e.period")) {
+    if (normalized.includes("WHERE e.match_id = $1") && normalized.includes("ORDER BY e.period")) {
       const timeline = this.events.filter((event) => event.match_id === params[0]);
       return rows(timeline as unknown as T[]);
     }

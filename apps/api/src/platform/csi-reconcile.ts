@@ -440,23 +440,6 @@ export async function reconcileTrustedCsiPreview(
       if (match.venue) await client.query(`INSERT INTO csi_field_authority(entity_type,entity_id,field_name,source_kind,source_reference,observed_at,is_admin_override) VALUES('match',$1,'venue',$2,$3,$4,false) ON CONFLICT(entity_type,entity_id,field_name) DO NOTHING`, [matchId, scheduleSource, snapshot.sourceReference, snapshot.observedAt]);
       await audit(client, actor, "match", matchId, "csi_create", scheduleSource, { seasonId: { before: null, after: snapshot.seasonId }, opponentId: { before: null, after: opponentId }, competitionId: { before: null, after: snapshot.competitionId }, isOfficial: { before: null, after: isOfficial }, scheduledAt: { before: null, after: match.scheduledAt }, status: { before: null, after: match.status }, sourceReference: snapshot.sourceReference, externalId: match.externalId, observedAt: snapshot.observedAt });
       outcome.createdMatches += 1;
-      if (match.result) {
-        const resultSource: SourceKind = match.result.status === "official" ? "external_official" : "external_unofficial";
-        await client.query(
-          `INSERT INTO match_results
-            (match_id, team_score, opponent_score, home_score, away_score, source_kind, recorded_by, source_reference, observed_at)
-           VALUES ($1, $2, $3, NULL, NULL, $4, $5, $6, $7)`,
-          [matchId, match.result.teamScore, match.result.opponentScore, resultSource, actor.subject, snapshot.sourceReference, snapshot.observedAt],
-        );
-        outcome.createdResults += 1;
-        await audit(client, actor, "match_result", matchId, "csi_result_create", resultSource, {
-          teamScore: { before: null, after: match.result.teamScore },
-          opponentScore: { before: null, after: match.result.opponentScore },
-          status: match.result.status,
-          sourceReference: snapshot.sourceReference,
-          observedAt: snapshot.observedAt,
-        });
-      }
     }
 
     if (standingsAction === "create") {

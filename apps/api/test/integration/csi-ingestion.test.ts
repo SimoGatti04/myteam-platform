@@ -132,7 +132,7 @@ test("CSI trusted preview applies atomically, idempotently, and never promotes o
     assert.equal(applied.applied, true);
     assert.equal(applied.createdOpponents, 1);
     assert.equal(applied.createdMatches, 1);
-    assert.equal(applied.createdResults, 1);
+    assert.equal(applied.createdResults, 0);
     assert.equal(applied.standingRevision, null);
     const retry = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/apply", headers, payload: applyPayload });
     assert.equal(retry.statusCode, 200, retry.payload);
@@ -140,28 +140,11 @@ test("CSI trusted preview applies atomically, idempotently, and never promotes o
     assert.equal(Number((await pool.query("SELECT count(*) FROM matches")).rows[0]?.count), 1);
     assert.equal(Number((await pool.query("SELECT count(*) FROM opponents")).rows[0]?.count), 1);
     assert.equal(Number((await pool.query("SELECT count(*) FROM csi_import_runs WHERE idempotency_key=$1", [applyPayload.idempotencyKey])).rows[0]?.count), 1);
-    const imported = await pool.query<{ team_score: number; opponent_score: number; source_kind: string; published_at: Date | null }>("SELECT mr.team_score,mr.opponent_score,mr.source_kind,m.published_at FROM match_results mr JOIN matches m ON m.id=mr.match_id");
-    assert.deepEqual(imported.rows[0], { team_score: 2, opponent_score: 1, source_kind: "external_unofficial", published_at: null });
+    const resultRows = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM match_results");
+    assert.equal(resultRows.rows[0]?.count, 0, "provisional CSI results remain preview candidates");
     const scheduleAuthority = await pool.query<{ source_kind: string }>("SELECT source_kind FROM csi_field_authority WHERE entity_type='match' AND field_name='schedule'");
     assert.equal(scheduleAuthority.rows[0]?.source_kind, "external_unofficial");
     assert.equal(Number((await pool.query("SELECT count(*) FROM competition_standings")).rows[0]?.count), 0);
-
-    const matchId = (await pool.query<{ id: string }>("SELECT id FROM matches LIMIT 1")).rows[0]!.id;
-    const override = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/overrides", headers, payload: { entityType: "match", entityId: matchId, field: "result", reason: "Synthetic admin correction for precedence test" } });
-    assert.equal(override.statusCode, 200, override.payload);
-    html = csiFixture(3, 1);
-    const updatePreviewResponse = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/sync-preview", headers, payload: { seasonId, competitionId } });
-    assert.equal(updatePreviewResponse.statusCode, 200, updatePreviewResponse.payload);
-    const updatePreview = updatePreviewResponse.json<{ previewId: string; digest: string; applicable: boolean; mappingStatus: string; plan: { matches: Array<{ action: string; reasons: string[] }> } }>();
-    assert.equal(updatePreview.mappingStatus, "mapped");
-    assert.equal(updatePreview.applicable, false);
-    assert.deepEqual(updatePreview.plan.matches[0]?.reasons, ["no_higher_authority_field_to_update"]);
-    const updateApply = await app.inject({ method: "POST", url: "/api/v1/admin/integrations/csi/apply", headers, payload: { previewId: updatePreview.previewId, digest: updatePreview.digest, idempotencyKey: "csi-s11-integration-02", confirm: true } });
-    assert.equal(updateApply.statusCode, 409);
-    assert.equal(updateApply.json<{ error: string }>().error, "csi_mapping_review_required");
-    const preserved = await pool.query<{ team_score: number; opponent_score: number; source_kind: string }>("SELECT team_score,opponent_score,source_kind FROM match_results WHERE match_id=$1", [matchId]);
-    assert.deepEqual(preserved.rows[0], { team_score: 2, opponent_score: 1, source_kind: "external_unofficial" });
-    assert.equal(Number((await pool.query("SELECT count(*) FROM matches")).rows[0]?.count), 1);
     assert.equal(Number((await pool.query("SELECT count(*) FROM csi_import_runs")).rows[0]?.count), 1);
   } finally {
     await app.close();

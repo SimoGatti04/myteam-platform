@@ -264,7 +264,7 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(applied.applied, true);
     assert.equal(applied.createdOpponents, 3);
     assert.equal(applied.createdMatches, 3);
-    assert.equal(applied.createdResults, 1);
+    assert.equal(applied.createdResults, 0);
     assert.equal(applied.standingRevision, null);
     const retried = await app.inject({ method: "POST", url: applyPath, headers, payload: applyPayload });
     assert.equal(retried.statusCode, 200, retried.payload);
@@ -310,8 +310,8 @@ test("CSI mobile calendar preview flows through the shared preview/apply pipelin
     assert.equal(refreshApply.statusCode, 200, refreshApply.payload);
     const refreshOutcome = refreshApply.json<{ updatedMatches: number; updatedResults: number; deferredMatches: number }>();
     assert.equal(refreshOutcome.updatedMatches, 1, "only the non-overridden scheduled match is rescheduled");
-    // The provisional local result on 9000002 requires review; the overridden
-    // schedule on 9000001 is also deferred. No result is silently overwritten.
+    // The equal-priority refresh on 9000002 and the admin override on 9000001
+    // remain review items; no result is silently overwritten.
     assert.equal(refreshOutcome.updatedResults, 0);
     assert.equal(refreshOutcome.deferredMatches, 2);
     const preserved = await pool.query<{ scheduled_at: Date }>("SELECT scheduled_at FROM matches WHERE id=$1", [firstMatchId]);
