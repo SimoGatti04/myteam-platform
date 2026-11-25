@@ -54,9 +54,9 @@ mancanti sono riportate come prove non eseguite, mai come prove passate.
 - [Stato verificato e gate aperti](docs/STATUS.md)
 - [Architettura](docs/ARCHITECTURE.md)
 - [API](docs/API.md)
+- [Capacità ancora da completare](docs/ROADMAP.md)
 - [Test](docs/TESTING.md)
 - [Operatività](docs/OPERATIONS.md)
-- [Archivio storico delle specifiche pre-refactor (non normativo)](docs/archive/README.md)
 - [Regole per agenti](AGENTS.md)
 
 Il dossier di prodotto precedente al refactor è conservato **soltanto come archivio storico, non come specifica vigente**. I requisiti funzionali aggiornati vengono approvati dall'owner e forniti nel brief della supervisione prima di modifiche applicative; non inferire feature dall'archivio o dal codice. Gli ADR di integrazioni esterne qui conservati sono materiale storico e non determinano il contratto del backend.

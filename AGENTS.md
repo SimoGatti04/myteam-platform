@@ -1,6 +1,6 @@
 # myteam-platform — Agent entry point
 
-Router per supervisori e sviluppatori indipendenti. Prima di modificare il progetto leggere, in quest'ordine: questo file, [`README.md`](README.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/STATUS.md`](docs/STATUS.md), [`docs/TESTING.md`](docs/TESTING.md), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), il [registro storico del prodotto (non normativo)](docs/archive/README.md) **solo per ricostruire il contesto**, gli ADR attivi in [`docs/decisions/`](docs/decisions/README.md).
+Router per supervisori e sviluppatori indipendenti. Prima di modificare il progetto leggere, in quest'ordine: questo file, [`README.md`](README.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/STATUS.md`](docs/STATUS.md), [`docs/TESTING.md`](docs/TESTING.md), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), gli ADR **attivi** in [`docs/decisions/`](docs/decisions/README.md).
 
 Le convenzioni di ingegneria generali sono del workspace dell'owner e **non fanno parte di questo repository pubblico**: ogni supervisore applica il proprio standard vigente. Questo repository è autosufficiente per sviluppo, test ed esecuzione locale.
 
