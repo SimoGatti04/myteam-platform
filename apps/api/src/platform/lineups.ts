@@ -55,6 +55,7 @@ interface MatchRow extends QueryResultRow {
 interface LineupHeaderRow extends QueryResultRow {
   id: string;
   match_id: string;
+  season_id: string;
   revision: number;
   source_kind: LineupSourceKind;
   recorded_by: string;
@@ -148,7 +149,12 @@ function toPlayerDto(row: LineupPlayerRow): LineupPlayerDto {
   return { id: row.id, displayName: row.display_name };
 }
 
-function toHeaderDto(row: LineupHeaderRow, players: LineupPlayerDto[], entries: MatchLineupEntryDto[]): MatchLineupDto {
+function toHeaderDto(
+  row: LineupHeaderRow,
+  players: LineupPlayerDto[],
+  entries: MatchLineupEntryDto[],
+  availablePlayers: MatchLineupDto["availablePlayers"],
+): MatchLineupDto {
   return {
     matchId: row.match_id,
     revision: row.revision,
@@ -158,6 +164,7 @@ function toHeaderDto(row: LineupHeaderRow, players: LineupPlayerDto[], entries: 
     createdAt: toIso(row.created_at),
     players,
     entries,
+    availablePlayers,
   };
 }
 
@@ -166,10 +173,11 @@ async function loadCurrentLineup(input: {
   matchId: string;
 }): Promise<MatchLineupDto | null> {
   const header = await input.client.query<LineupHeaderRow>(
-    `SELECT id, match_id, revision, source_kind, recorded_by, reason, created_at
-     FROM match_lineups
-     WHERE match_id = $1
-     ORDER BY revision DESC
+    `SELECT l.id, l.match_id, m.season_id, l.revision, l.source_kind, l.recorded_by, l.reason, l.created_at
+     FROM match_lineups l
+     JOIN matches m ON m.id = l.match_id
+     WHERE l.match_id = $1
+     ORDER BY l.revision DESC
      LIMIT 1`,
     [input.matchId],
   );
@@ -188,6 +196,16 @@ async function loadCurrentLineup(input: {
      ORDER BY e.sort_order, e.subject_id`,
     [row.id],
   );
+  const available = await input.client.query<{ player_id: string; display_name: string; jersey_number: number | null }>(
+    `SELECT rm.player_id, p.display_name, rm.jersey_number
+     FROM season_roster_memberships rm
+     JOIN players p ON p.id = rm.player_id
+     WHERE rm.season_id = $1
+       AND rm.active_until IS NULL
+       AND rm.archived_at IS NULL
+     ORDER BY p.display_name, p.id`,
+    [row.season_id],
+  );
   return toHeaderDto(
     row,
     entries.rows.filter((entry) => entry.player_id !== null).map((entry) => ({ id: entry.player_id!, displayName: entry.display_name })),
@@ -201,6 +219,11 @@ async function loadCurrentLineup(input: {
       jerseyNumber: entry.jersey_number,
       suggestedJerseyNumber: entry.suggested_jersey_number,
       needsNumberResolution: entry.suggested_jersey_number !== null && entry.jersey_number === null,
+    })),
+    available.rows.map((player) => ({
+      playerId: player.player_id,
+      displayName: player.display_name,
+      jerseyNumber: player.jersey_number,
     })),
   );
 }
@@ -279,21 +302,22 @@ export async function patchMatchLineup(
   pool: Pool,
   input: {
     matchId: string; expectedRevision: number; changes: MatchLineupPatchRequest["changes"];
+    addPlayers?: MatchLineupPatchRequest["addPlayers"];
     addExtras?: MatchLineupPatchRequest["addExtras"]; actor: LineupActor;
     reason?: string | null; liveProof?: LiveSessionOwnership | null;
   },
 ): Promise<MatchLineupDto> {
   const reason = input.reason?.trim() || null;
   if (reason && reason.length > 500) throw new DomainError(400, "lineup_reason_too_long");
-  if (input.changes.length === 0 && (input.addExtras?.length ?? 0) === 0) {
+  if (input.changes.length === 0 && (input.addPlayers?.length ?? 0) === 0 && (input.addExtras?.length ?? 0) === 0) {
     throw new DomainError(400, "lineup_patch_empty");
   }
   return withTransaction(pool, async (client) => {
     await assertLiveSportWriteAllowed(client, input.matchId, input.liveProof ?? null);
     const match = await client.query<{
-      id: string; home_participant_id: string | null; away_participant_id: string | null; our_participant_id: string | null;
+      id: string; season_id: string; home_participant_id: string | null; away_participant_id: string | null; our_participant_id: string | null;
     }>(
-      `SELECT m.id, m.home_participant_id, m.away_participant_id, c.our_participant_id
+      `SELECT m.id, m.season_id, m.home_participant_id, m.away_participant_id, c.our_participant_id
        FROM matches m LEFT JOIN competitions c ON c.id = m.competition_id
        WHERE m.id = $1 FOR UPDATE OF m`, [input.matchId],
     );
@@ -330,6 +354,71 @@ export async function patchMatchLineup(
       if (change.jerseyNumber !== undefined) entry.jersey_number = change.jerseyNumber;
       if (entry.starter && !entry.present) throw new DomainError(400, "lineup_starter_must_be_present");
       if (wasPresent && change.present === false) removedSubjects.add(change.subjectId);
+    }
+    const addedPlayerEntries: Array<{
+      subjectId: string; playerId: string; present: boolean; starter: boolean; jerseyNumber: number | null;
+    }> = [];
+    const addPlayerIds = (input.addPlayers ?? []).map((player) => player.playerId);
+    if (new Set(addPlayerIds).size !== addPlayerIds.length) {
+      throw new DomainError(400, "lineup_player_duplicated");
+    }
+    if (addPlayerIds.length > 0) {
+      const roster = await client.query<{ player_id: string; jersey_number: number | null }>(
+        `SELECT player_id, jersey_number
+         FROM season_roster_memberships
+         WHERE season_id = $1
+           AND player_id = ANY($2::uuid[])
+           AND active_until IS NULL
+           AND archived_at IS NULL`,
+        [identity.season_id, addPlayerIds],
+      );
+      const rosterById = new Map(roster.rows.map((member) => [member.player_id, member]));
+      if (rosterById.size !== addPlayerIds.length) {
+        throw new DomainError(409, "lineup_player_not_in_roster");
+      }
+      const byPlayerId = new Map(
+        [...byId.values()]
+          .filter((entry) => entry.player_id !== null)
+          .map((entry) => [entry.player_id!, entry] as const),
+      );
+      for (const add of input.addPlayers!) {
+        const existing = byPlayerId.get(add.playerId);
+        if (existing) {
+          if (add.present !== undefined) existing.present = add.present;
+          if (add.starter !== undefined) existing.starter = add.starter;
+          if (add.jerseyNumber !== undefined) existing.jersey_number = add.jerseyNumber;
+          if (existing.starter && !existing.present) throw new DomainError(400, "lineup_starter_must_be_present");
+          continue;
+        }
+        const rosterEntry = rosterById.get(add.playerId)!;
+        const subject = await client.query<{ id: string }>(
+          `INSERT INTO match_lineup_subjects (id, match_id, player_id, suggested_jersey_number)
+           VALUES ($1, $2, $3, $4)
+           ON CONFLICT (match_id, player_id) WHERE player_id IS NOT NULL
+           DO UPDATE SET suggested_jersey_number = COALESCE(match_lineup_subjects.suggested_jersey_number, EXCLUDED.suggested_jersey_number)
+           RETURNING id`,
+          [randomUUID(), input.matchId, add.playerId, rosterEntry.jersey_number],
+        );
+        const entry = {
+          subject_id: subject.rows[0]!.id,
+          player_id: add.playerId,
+          extra_first_name: null,
+          extra_last_name: null,
+          present: add.present ?? true,
+          starter: add.starter ?? false,
+          jersey_number: add.jerseyNumber !== undefined ? add.jerseyNumber : rosterEntry.jersey_number,
+        };
+        if (entry.starter && !entry.present) throw new DomainError(400, "lineup_starter_must_be_present");
+        byId.set(entry.subject_id, entry);
+        byPlayerId.set(add.playerId, entry);
+        addedPlayerEntries.push({
+          subjectId: entry.subject_id,
+          playerId: add.playerId,
+          present: entry.present,
+          starter: entry.starter,
+          jerseyNumber: entry.jersey_number,
+        });
+      }
     }
     const seenNumbers = new Set<number>();
     for (const entry of byId.values()) {
@@ -404,6 +493,7 @@ export async function patchMatchLineup(
       [randomUUID(), lineupId, input.actor.subject, reason, JSON.stringify({
         revision: { before: previous.revision, after: revision },
         entries: input.changes,
+        addedPlayers: addedPlayerEntries,
         addedExtras: (input.addExtras ?? []).map((extra) => ({
           firstName: extra.firstName.trim(), lastName: extra.lastName.trim(), jerseyNumber: extra.jerseyNumber ?? null,
         })),

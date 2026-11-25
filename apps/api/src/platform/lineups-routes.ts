@@ -52,7 +52,7 @@ const errorResponses = {
 
 const nullableLineupSchema = { anyOf: [MatchLineupSchema, { type: "null" }] } as const;
 const replaceBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "playerIds", "reason"]);
-const patchBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "changes", "addExtras", "reason"]);
+const patchBodyKeys: ReadonlySet<string> = new Set(["expectedRevision", "changes", "addPlayers", "addExtras", "reason"]);
 
 /**
  * Fastify's default Ajv configuration can strip unknown body properties before
@@ -171,6 +171,7 @@ export function registerLineupsRoutes(
             matchId: request.params.matchId,
             expectedRevision: request.body.expectedRevision,
             changes: request.body.changes,
+            addPlayers: request.body.addPlayers,
             addExtras: request.body.addExtras,
             actor,
             reason: request.body.reason ?? null,

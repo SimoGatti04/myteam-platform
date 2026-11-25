@@ -7,6 +7,8 @@ import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { DomainError } from "../../src/platform/errors.js";
 import {
   getMatchLineup,
+  initializeMatchLineup,
+  patchMatchLineup,
   getPlayerOfMonthLineupEligibility,
   getPotmLineupEligibility,
   replaceMatchLineup,
@@ -568,6 +570,70 @@ test(
       await assert.rejects(
         () => getPlayerOfMonthLineupEligibility(pool, "2026-10-31", "2026-10-01"),
         (error) => domainCode(error) === "poll_period_invalid",
+      );
+    });
+  },
+);
+
+test(
+  "PostgreSQL lineup exposes active roster players and adds missing ones after initialization",
+  { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
+  async () => {
+    await withPg(async ({ pool }) => {
+      const seasonId = await insertSeason(pool);
+      const opponentId = await insertOpponent(pool);
+      const competitionId = await insertCompetition(pool, "league", true);
+      const playerA = await insertPlayer(pool, "Roster One");
+      const playerB = await insertPlayer(pool, "Roster Two");
+      const playerC = await insertPlayer(pool, "Roster Three");
+      const matchId = await insertMatch(pool, {
+        seasonId,
+        opponentId,
+        competitionId,
+        isOfficial: true,
+        scheduledAt: "2026-10-10T15:00:00Z",
+        status: "scheduled",
+      });
+      await pool.query(
+        `INSERT INTO season_roster_memberships (id, player_id, season_id, jersey_number, active_from)
+         VALUES ($1, $2, $3, 10, '2026-08-01'), ($4, $5, $3, 7, '2026-08-01')`,
+        [randomUUID(), playerA, seasonId, randomUUID(), playerB],
+      );
+
+      const initialized = await initializeMatchLineup(pool, { matchId, actor });
+      assert.equal(initialized.initialized, true);
+      assert.deepEqual(initialized.entries.map((entry) => entry.playerId).sort(), [playerA, playerB].sort());
+      assert.deepEqual(initialized.availablePlayers.map((player) => player.playerId).sort(), [playerA, playerB].sort());
+
+      const membershipC = randomUUID();
+      await pool.query(
+        `INSERT INTO season_roster_memberships (id, player_id, season_id, jersey_number, active_from)
+         VALUES ($1, $2, $3, 11, '2026-09-01')`,
+        [membershipC, playerC, seasonId],
+      );
+      const reloaded = await getMatchLineup(pool, matchId);
+      assert.deepEqual(reloaded?.availablePlayers.map((player) => player.playerId).sort(), [playerA, playerB, playerC].sort());
+
+      const patched = await patchMatchLineup(pool, {
+        matchId,
+        expectedRevision: initialized.revision,
+        changes: [],
+        addPlayers: [{ playerId: playerC, jerseyNumber: 11 }],
+        actor,
+      });
+      assert.equal(patched.revision, initialized.revision + 1);
+      assert.deepEqual(patched.entries.map((entry) => entry.playerId).sort(), [playerA, playerB, playerC].sort());
+
+      const nonRosterPlayer = await insertPlayer(pool, "Not In Roster");
+      await assert.rejects(
+        () => patchMatchLineup(pool, {
+          matchId,
+          expectedRevision: patched.revision,
+          changes: [],
+          addPlayers: [{ playerId: nonRosterPlayer }],
+          actor,
+        }),
+        (error: unknown) => domainCode(error) === "lineup_player_not_in_roster",
       );
     });
   },

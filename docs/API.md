@@ -67,8 +67,8 @@ Le tabelle seguenti documentano **solo rotte che risultano registrate nel codice
 | `POST /api/v1/admin/roster-memberships/{id}/restore` | Ripristina la membership archiviata nella rosa attiva; `409 roster_membership_already_active` se esiste già un'altra membership attiva per lo stesso giocatore/stagione. |
 | `PATCH /api/v1/admin/roster-memberships/{id}/jersey` | Aggiorna il numero di maglia della membership attiva o archiviata, con audit e motivo facoltativo. |
 | `POST /api/v1/admin/matches/{matchId}/lineup/initialize` | Inizializza una volta la distinta dalla rosa stagionale |
-| `GET /api/v1/admin/matches/{matchId}/lineup` | Legge la revisione corrente con soggetti, presenza, titolare e numeri |
-| `PATCH /api/v1/admin/matches/{matchId}/lineup` | Registra una revisione con modifiche di distinta o nuovi extra gara |
+| `GET /api/v1/admin/matches/{matchId}/lineup` | Legge la revisione corrente con soggetti, presenza, titolare e numeri; include `availablePlayers` dalla rosa attiva, anche se non ancora presenti nella distinta |
+| `PATCH /api/v1/admin/matches/{matchId}/lineup` | Registra una revisione con modifiche di distinta, `addPlayers` dalla rosa attiva o nuovi extra gara. Un `playerId` non attivo nella rosa risponde `409 lineup_player_not_in_roster`. |
 | `POST /api/v1/admin/opponents` | Crea un'avversaria |
 | `PATCH /api/v1/admin/opponents/{id}` | Corregge il nome mantenendo l'identità e registrando l'audit solo se l'anagrafica non è referenziata; `409 opponent_in_use` se usata da partite o classifiche, `404 opponent_not_found` se assente. |
 | `DELETE /api/v1/admin/opponents/{id}` | Elimina un'anagrafica non usata; `409 opponent_in_use` se riferita da una partita o altra risorsa, `404 opponent_not_found` se assente. Nessuna cancellazione a cascata. |

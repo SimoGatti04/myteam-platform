@@ -24,6 +24,15 @@ export const LineupPlayerSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const LineupAvailablePlayerSchema = Type.Object(
+  {
+    playerId: UuidSchema,
+    displayName: Type.String(),
+    jerseyNumber: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+
 export const MatchLineupEntrySchema = Type.Object(
   {
     subjectId: UuidSchema,
@@ -60,6 +69,7 @@ export const MatchLineupSchema = Type.Object(
     createdAt: DateTimeSchema,
     players: Type.Array(LineupPlayerSchema),
     entries: Type.Array(MatchLineupEntrySchema),
+    availablePlayers: Type.Array(LineupAvailablePlayerSchema),
   },
   { additionalProperties: false },
 );
@@ -102,6 +112,20 @@ export const MatchLineupPatchRequestSchema = Type.Object(
         { additionalProperties: false, minProperties: 2 },
       ),
     ),
+    addPlayers: Type.Optional(
+      Type.Array(
+        Type.Object(
+          {
+            playerId: UuidSchema,
+            present: Type.Optional(Type.Boolean()),
+            starter: Type.Optional(Type.Boolean()),
+            jerseyNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()])),
+          },
+          { additionalProperties: false },
+        ),
+        { minItems: 1 },
+      ),
+    ),
     addExtras: Type.Optional(
       Type.Array(
         Type.Object(
@@ -141,6 +165,7 @@ export type LineupMatchParams = Static<typeof LineupMatchParamsSchema>;
 export type LineupPeriodQuery = Static<typeof LineupPeriodQuerySchema>;
 export type LineupPlayerDto = Static<typeof LineupPlayerSchema>;
 export type MatchLineupEntryDto = Static<typeof MatchLineupEntrySchema>;
+export type LineupAvailablePlayerDto = Static<typeof LineupAvailablePlayerSchema>;
 export type MatchLineupDto = Static<typeof MatchLineupSchema>;
 export type MatchLineupInitializeResultDto = Static<typeof MatchLineupInitializeResultSchema>;
 export type MatchLineupReplaceRequest = Static<typeof MatchLineupReplaceRequestSchema>;
