@@ -90,6 +90,7 @@ export function createTestDatabase(): TestDatabase {
       jersey_number INTEGER,
       active_from TEXT NOT NULL,
       active_until TEXT,
+      archived_at TEXT,
       created_at TEXT DEFAULT (now()),
       updated_at TEXT DEFAULT (now())
     );

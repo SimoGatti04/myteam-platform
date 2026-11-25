@@ -236,7 +236,7 @@ export async function initializeMatchLineup(
       `SELECT player_id, jersey_number,
               CASE WHEN jersey_number IS NULL THEN 0 ELSE count(*) OVER (PARTITION BY jersey_number)::int END AS jersey_count
        FROM season_roster_memberships
-       WHERE season_id = $1 AND active_until IS NULL
+       WHERE season_id = $1 AND active_until IS NULL AND archived_at IS NULL
        ORDER BY player_id`, [identity.season_id],
     );
     const lineupId = randomUUID();
@@ -541,7 +541,7 @@ export async function replaceMatchLineup(
          FROM matches match
          LEFT JOIN LATERAL (
            SELECT jersey_number FROM season_roster_memberships
-           WHERE season_id = match.season_id AND player_id = $2
+           WHERE season_id = match.season_id AND player_id = $2 AND archived_at IS NULL
            ORDER BY active_until NULLS FIRST, active_from DESC, id DESC LIMIT 1
          ) membership ON true
          WHERE match.id = $1 AND subject.id = $3 AND subject.suggested_jersey_number IS NULL`,

@@ -59,6 +59,8 @@ import {
   RosterMembershipCreateRequestSchema,
   RosterMembershipCorrectionRequestSchema,
   RosterMembershipEndRequestSchema,
+  RosterMembershipRestoreRequestSchema,
+  RosterMembershipJerseyUpdateRequestSchema,
   RosterMembershipSchema,
   SeasonRosterInitializeRequestSchema,
   SeasonRosterInitializeResultSchema,
@@ -94,6 +96,9 @@ import type {
   PollVoteRequest,
   RosterMembershipCreateRequest,
   RosterMembershipCorrectionRequest,
+  RosterMembershipEndRequest,
+  RosterMembershipRestoreRequest,
+  RosterMembershipJerseyUpdateRequest,
   SeasonRosterInitializeRequest,
   SeasonCreateRequest,
   SeasonArchiveRequest,
@@ -330,16 +335,43 @@ export function registerPlatformRoutes(
         async (request) => service.correctRosterMembership(request.params.id, request.body, requireActor(request)),
       );
 
-      admin.post<{ Params: { id: string }; Body: { activeUntil: string; reason?: string } }>(
+      admin.post<{ Params: { id: string }; Body: RosterMembershipEndRequest }>(
         "/roster-memberships/:id/end",
         {
           schema: {
             params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
             body: RosterMembershipEndRequestSchema,
-            response: errorResponses,
+            response: { 200: RosterMembershipSchema, ...errorResponses },
           },
         },
-        async () => { throw new DomainError(409, "ordinary_roster_departures_not_supported"); },
+        async (request) =>
+          service.archiveRosterMembership(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.patch<{ Params: { id: string }; Body: RosterMembershipJerseyUpdateRequest }>(
+        "/roster-memberships/:id/jersey",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+            body: RosterMembershipJerseyUpdateRequestSchema,
+            response: { 200: RosterMembershipSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.updateRosterMembershipJersey(request.params.id, request.body, requireActor(request)),
+      );
+
+      admin.post<{ Params: { id: string }; Body: RosterMembershipRestoreRequest }>(
+        "/roster-memberships/:id/restore",
+        {
+          schema: {
+            params: { type: "object", required: ["id"], properties: { id: { type: "string", format: "uuid" } } },
+            body: RosterMembershipRestoreRequestSchema,
+            response: { 200: RosterMembershipSchema, ...errorResponses },
+          },
+        },
+        async (request) =>
+          service.restoreRosterMembership(request.params.id, request.body, requireActor(request)),
       );
 
       admin.get(

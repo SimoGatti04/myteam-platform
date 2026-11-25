@@ -143,13 +143,6 @@ test(
         { id: formerPlayer.id, displayName: "Former Player", firstName: "Former", lastName: "Player" },
       );
 
-      const uninitializedAdd = await app.inject({
-        method: "POST", url: "/api/v1/admin/roster-memberships", headers,
-        payload: { playerId: player.id, seasonId: season.id, jerseyNumber: 10 },
-      });
-      assert.equal(uninitializedAdd.statusCode, 409);
-      assert.deepEqual(uninitializedAdd.json(), { error: "season_roster_not_initialized" });
-
       const currentInit = await app.inject({
         method: "POST", url: `/api/v1/admin/seasons/${season.id}/roster/initialize`, headers,
         payload: { mode: "select_previous", sourceSeasonId: historicalSeason.id, playerIds: [formerPlayer.id] },
@@ -166,13 +159,58 @@ test(
         payload: { playerId: player.id, seasonId: season.id, jerseyNumber: 10 },
       });
       assert.equal(membershipResponse.statusCode, 201, membershipResponse.payload);
-      const membership = membershipResponse.json<{ id: string }>();
-      const ordinaryDeparture = await app.inject({
+      const membership = membershipResponse.json<{ id: string; archivedAt: string | null }>();
+      assert.equal(membership.archivedAt, null);
+
+      const archived = await app.inject({
         method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/end`, headers,
-        payload: { activeUntil: "2027-07-30", reason: "Temporary departure" },
+        payload: { activeUntil: "2027-07-30", reason: "Temporary archive" },
       });
-      assert.equal(ordinaryDeparture.statusCode, 409);
-      assert.deepEqual(ordinaryDeparture.json(), { error: "ordinary_roster_departures_not_supported" });
+      assert.equal(archived.statusCode, 200, archived.payload);
+      assert.notEqual(archived.json<{ archivedAt: string | null }>().archivedAt, null);
+
+      const restored = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/restore`, headers,
+        payload: { jerseyNumber: 11, reason: "Back to active roster" },
+      });
+      assert.equal(restored.statusCode, 200, restored.payload);
+      assert.equal(restored.json<{ archivedAt: string | null; activeUntil: string | null; jerseyNumber: number | null }>().archivedAt, null);
+      assert.equal(restored.json<{ activeUntil: string | null }>().activeUntil, null);
+      assert.equal(restored.json<{ jerseyNumber: number | null }>().jerseyNumber, 11);
+
+      const autoSeasonResponse = await app.inject({
+        method: "POST", url: "/api/v1/admin/seasons", headers,
+        payload: { label: "2025/2026", startsOn: "2025-08-01", endsOn: "2026-07-31" },
+      });
+      assert.equal(autoSeasonResponse.statusCode, 201, autoSeasonResponse.payload);
+      const autoSeason = autoSeasonResponse.json<{ id: string }>();
+      const atomicPlayerResponse = await app.inject({
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "Grace", lastName: "Hopper", seasonId: autoSeason.id, jerseyNumber: 4 },
+      });
+      assert.equal(atomicPlayerResponse.statusCode, 201, atomicPlayerResponse.payload);
+      const atomicPlayer = atomicPlayerResponse.json<{ id: string }>();
+      const autoMemberships = await app.inject({
+        method: "GET", url: `/api/v1/admin/roster-memberships?seasonId=${autoSeason.id}`, headers,
+      });
+      assert.equal(autoMemberships.statusCode, 200, autoMemberships.payload);
+      const autoMembership = autoMemberships.json<Array<{ playerId: string; jerseyNumber: number | null; archivedAt: string | null }>>()[0];
+      assert.equal(autoMembership?.playerId, atomicPlayer.id);
+      assert.equal(autoMembership?.jerseyNumber, 4);
+      assert.equal(autoMembership?.archivedAt, null);
+
+      const playersBeforeInvalidAtomic = await app.inject({ method: "GET", url: "/api/v1/admin/players", headers });
+      const invalidAtomicPlayer = await app.inject({
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "No", lastName: "Season", seasonId: randomUUID() },
+      });
+      assert.equal(invalidAtomicPlayer.statusCode, 404);
+      const playersAfterInvalidAtomic = await app.inject({ method: "GET", url: "/api/v1/admin/players", headers });
+      assert.equal(
+        playersAfterInvalidAtomic.json<unknown[]>().length,
+        playersBeforeInvalidAtomic.json<unknown[]>().length,
+        "a failed atomic roster add must not leave an orphan player",
+      );
 
       const correctedPlayer = await app.inject({
         method: "PATCH", url: `/api/v1/admin/players/${player.id}`, headers,
@@ -418,6 +456,23 @@ test(
       const publicTeam = await app.inject({ method: "GET", url: "/api/v1/public/team" });
       assert.equal(publicTeam.statusCode, 200, publicTeam.payload);
       assert.equal(publicTeam.json<{ currentSeason: { id: string } }>().currentSeason.id, season.id);
+
+      const archiveForPublic = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/end`, headers,
+        payload: { reason: "Archive before public roster readback" },
+      });
+      assert.equal(archiveForPublic.statusCode, 200, archiveForPublic.payload);
+      const publicRosterWithoutArchived = await app.inject({ method: "GET", url: "/api/v1/public/roster" });
+      assert.equal(publicRosterWithoutArchived.statusCode, 200, publicRosterWithoutArchived.payload);
+      assert.deepEqual(
+        publicRosterWithoutArchived.json<{ players: Array<{ id: string }> }>().players.map(({ id }) => id),
+        [formerPlayer.id],
+      );
+      const restoreForPublic = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/restore`, headers,
+        payload: { reason: "Restore after public roster readback" },
+      });
+      assert.equal(restoreForPublic.statusCode, 200, restoreForPublic.payload);
 
       const publicRoster = await app.inject({ method: "GET", url: "/api/v1/public/roster" });
       assert.equal(publicRoster.statusCode, 200, publicRoster.payload);

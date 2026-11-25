@@ -63,6 +63,9 @@ import type {
   RosterMembershipCreateRequest,
   RosterMembershipCorrectionRequest,
   RosterMembershipDto,
+  RosterMembershipEndRequest,
+  RosterMembershipRestoreRequest,
+  RosterMembershipJerseyUpdateRequest,
   SeasonCreateRequest,
   SeasonRosterInitializeRequest,
   SeasonRosterInitializeResult,
@@ -142,6 +145,7 @@ interface MembershipRow extends QueryResultRow {
   jersey_number: number | null;
   active_from: string;
   active_until: string | null;
+  archived_at: string | Date | null;
 }
 
 interface OpponentRow extends QueryResultRow {
@@ -648,7 +652,124 @@ function membershipDto(row: MembershipRow): RosterMembershipDto {
     jerseyNumber: row.jersey_number,
     activeFrom: row.active_from,
     activeUntil: row.active_until,
+    archivedAt: row.archived_at === null
+      ? null
+      : row.archived_at instanceof Date
+        ? row.archived_at.toISOString()
+        : row.archived_at,
   };
+}
+
+/**
+ * Activate a player in a season: insert a new active membership, restore the
+ * latest archived one, or keep the current active one. Adding a player is the
+ * only creation path for the active roster; archive and restore are explicit
+ * moves and never delete sport history.
+ */
+async function activateRosterMembership(
+  client: PoolClient,
+  playerId: string,
+  seasonId: string,
+  jerseyNumber: number | null | undefined,
+  actor: AdminActor,
+): Promise<RosterMembershipDto> {
+  const season = (await client.query<{ starts_on: string }>(
+    "SELECT starts_on::text FROM seasons WHERE id = $1",
+    [seasonId],
+  )).rows[0];
+  if (!season) throw new DomainError(404, "season_not_found");
+  await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+    `roster:${playerId}:${seasonId}`,
+  ]);
+
+  const current = (await client.query<MembershipRow>(
+    `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
+     FROM season_roster_memberships
+     WHERE player_id = $1 AND season_id = $2 AND archived_at IS NULL AND active_until IS NULL
+     FOR UPDATE`,
+    [playerId, seasonId],
+  )).rows[0];
+  if (current) {
+    const nextJersey = jerseyNumber === undefined ? current.jersey_number : jerseyNumber;
+    if (nextJersey === current.jersey_number) return membershipDto(current);
+    const updated = (await client.query<MembershipRow>(
+      `UPDATE season_roster_memberships SET jersey_number = $2
+       WHERE id = $1
+       RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+      [current.id, nextJersey],
+    )).rows[0]!;
+    await appendAudit(client, actor, "roster_membership", current.id, "update", {
+      jerseyNumber: { before: current.jersey_number, after: updated.jersey_number },
+    });
+    return membershipDto(updated);
+  }
+
+  const archived = (await client.query<MembershipRow>(
+    `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
+     FROM season_roster_memberships
+     WHERE player_id = $1 AND season_id = $2 AND archived_at IS NOT NULL
+     ORDER BY archived_at DESC, id DESC
+     LIMIT 1
+     FOR UPDATE`,
+    [playerId, seasonId],
+  )).rows[0];
+  if (archived) {
+    const nextJersey = jerseyNumber === undefined ? archived.jersey_number : jerseyNumber;
+    const restored = (await client.query<MembershipRow>(
+      `UPDATE season_roster_memberships
+       SET archived_at = NULL, active_until = NULL, jersey_number = $2
+       WHERE id = $1
+       RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+      [archived.id, nextJersey],
+    )).rows[0]!;
+    await appendAudit(client, actor, "roster_membership", archived.id, "restore", {
+      archivedAt: { before: archived.archived_at, after: null },
+      activeUntil: { before: archived.active_until, after: null },
+      jerseyNumber: { before: archived.jersey_number, after: restored.jersey_number },
+    });
+    return membershipDto(restored);
+  }
+
+  const initialized = await client.query(
+    "SELECT 1 FROM season_roster_initializations WHERE season_id = $1",
+    [seasonId],
+  );
+  if (initialized.rowCount === 0) {
+    const anyMembership = await client.query(
+      "SELECT 1 FROM season_roster_memberships WHERE season_id = $1 LIMIT 1",
+      [seasonId],
+    );
+    if (anyMembership.rowCount === 0) {
+      await client.query(
+        `INSERT INTO season_roster_initializations
+          (season_id, mode, source_season_id, selected_player_ids, initialized_by)
+         VALUES ($1, 'empty', NULL, '{}'::uuid[], $2)`,
+        [seasonId, actor.subject],
+      );
+      await appendAudit(client, actor, "season_roster", seasonId, "initialize", {
+        mode: { before: null, after: "empty" },
+        sourceSeasonId: { before: null, after: null },
+        playerIds: { before: null, after: [] },
+      });
+    }
+  }
+
+  const id = randomUUID();
+  const row = (await client.query<MembershipRow>(
+    `INSERT INTO season_roster_memberships
+      (id, player_id, season_id, jersey_number, active_from, active_until)
+     VALUES ($1, $2, $3, $4, $5, NULL)
+     RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+    [id, playerId, seasonId, jerseyNumber ?? null, season.starts_on],
+  )).rows[0];
+  if (!row) throw new Error("Roster membership insert returned no row");
+  await appendAudit(client, actor, "roster_membership", id, "create", {
+    playerId: { before: null, after: row.player_id },
+    seasonId: { before: null, after: row.season_id },
+    jerseyNumber: { before: null, after: row.jersey_number },
+    activeFrom: { before: null, after: row.active_from },
+  });
+  return membershipDto(row);
 }
 
 function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
@@ -1602,7 +1723,7 @@ export class PlatformService {
 
   async listAdminRosterMemberships(query: AdminRosterMembershipsQuery): Promise<RosterMembershipDto[]> {
     const result = await this.pool.query<MembershipRow>(
-      `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text
+      `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
        FROM season_roster_memberships
        WHERE ($1::uuid IS NULL OR season_id = $1::uuid)
          AND ($2::uuid IS NULL OR player_id = $2::uuid)
@@ -1940,7 +2061,15 @@ export class PlatformService {
         firstName: { before: null, after: row.first_name },
         lastName: { before: null, after: row.last_name },
         displayName: { before: null, after: row.display_name },
+        seasonId: { before: null, after: input.seasonId ?? null },
       });
+      // A player created from the active roster is rostered in the same
+      // transaction. If the membership cannot be created, the player row is
+      // rolled back too: the UI must never report a successful add while
+      // leaving an orphan identity behind.
+      if (input.seasonId) {
+        await activateRosterMembership(client, id, input.seasonId, input.jerseyNumber, actor);
+      }
       return { id: row.id, displayName: row.display_name, firstName: row.first_name, lastName: row.last_name };
     });
   }
@@ -2093,6 +2222,7 @@ export class PlatformService {
           `SELECT DISTINCT ON (player_id) player_id, jersey_number
            FROM season_roster_memberships
            WHERE season_id = $1 AND player_id = ANY($2::uuid[])
+             AND archived_at IS NULL AND active_until IS NULL
            ORDER BY player_id, active_until NULLS FIRST, active_from DESC, id DESC`,
           [source.id, playerIds],
         );
@@ -2128,68 +2258,140 @@ export class PlatformService {
     input: RosterMembershipCreateRequest,
     actor: AdminActor,
   ): Promise<RosterMembershipDto> {
-    const id = randomUUID();
     return inTransaction(this.pool, async (client) => {
-      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-        `roster:${input.playerId}:${input.seasonId}`,
-      ]);
       const player = await client.query("SELECT 1 FROM players WHERE id = $1", [input.playerId]);
       if (player.rowCount === 0) throw new DomainError(404, "player_not_found");
-      const season = await client.query<{ starts_on: string }>(
-        "SELECT starts_on::text FROM seasons WHERE id = $1",
-        [input.seasonId],
+      return activateRosterMembership(
+        client,
+        input.playerId,
+        input.seasonId,
+        input.jerseyNumber,
+        actor,
       );
-      const seasonRow = season.rows[0];
-      if (!seasonRow) throw new DomainError(404, "season_not_found");
-      const initialized = await client.query(
-        "SELECT 1 FROM season_roster_initializations WHERE season_id = $1",
-        [input.seasonId],
-      );
-      if (initialized.rowCount === 0) throw new DomainError(409, "season_roster_not_initialized");
+    });
+  }
+
+  async archiveRosterMembership(
+    id: string,
+    input: RosterMembershipEndRequest,
+    actor: AdminActor,
+  ): Promise<RosterMembershipDto> {
+    const reason = textOrNull(input.reason);
+    return inTransaction(this.pool, async (client) => {
       const current = (await client.query<MembershipRow>(
-        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text
-         FROM season_roster_memberships
-         WHERE player_id = $1 AND season_id = $2 AND active_until IS NULL
-         FOR UPDATE`,
-        [input.playerId, input.seasonId],
+        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
+         FROM season_roster_memberships WHERE id = $1 FOR UPDATE`,
+        [id],
       )).rows[0];
-      if (current) {
-        if (input.jerseyNumber === undefined) return membershipDto(current);
-        if (current.jersey_number === (input.jerseyNumber ?? null)) return membershipDto(current);
-        const updated = (await client.query<MembershipRow>(
-          `UPDATE season_roster_memberships SET jersey_number = $2
-           WHERE id = $1
-           RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text`,
-          [current.id, input.jerseyNumber ?? null],
-        )).rows[0]!;
-        await appendAudit(client, actor, "roster_membership", current.id, "update", {
-          jerseyNumber: { before: current.jersey_number, after: updated.jersey_number },
-        });
-        return membershipDto(updated);
+      if (!current) throw new DomainError(404, "roster_membership_not_found");
+      if (current.archived_at !== null) return membershipDto(current);
+
+      let activeUntil = input.activeUntil ?? null;
+      if (activeUntil !== null) {
+        if (!isValidCalendarDate(activeUntil)) {
+          throw new DomainError(400, "roster_membership_active_until_invalid");
+        }
+        const season = (await client.query<{ ends_on: string }>(
+          "SELECT ends_on::text FROM seasons WHERE id = $1",
+          [current.season_id],
+        )).rows[0];
+        if (!season || activeUntil < current.active_from || activeUntil > season.ends_on) {
+          throw new DomainError(422, "roster_membership_active_until_out_of_season");
+        }
+      } else {
+        activeUntil = current.active_until;
       }
 
-      const historical = await client.query(
-        "SELECT 1 FROM season_roster_memberships WHERE player_id = $1 AND season_id = $2 LIMIT 1",
-        [input.playerId, input.seasonId],
-      );
-      if (historical.rowCount !== 0) throw new DomainError(409, "season_roster_membership_already_exists");
+      const updated = (await client.query<MembershipRow>(
+        `UPDATE season_roster_memberships
+         SET archived_at = now(), active_until = $2
+         WHERE id = $1
+         RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+        [current.id, activeUntil],
+      )).rows[0]!;
+      await appendAudit(client, actor, "roster_membership", current.id, "archive", {
+        archivedAt: { before: current.archived_at, after: updated.archived_at },
+        activeUntil: { before: current.active_until, after: updated.active_until },
+      }, reason);
+      return membershipDto(updated);
+    });
+  }
 
-      const result = await client.query<MembershipRow>(
-        `INSERT INTO season_roster_memberships
-          (id, player_id, season_id, jersey_number, active_from, active_until)
-         VALUES ($1, $2, $3, $4, $5, NULL)
-         RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text`,
-        [id, input.playerId, input.seasonId, input.jerseyNumber ?? null, seasonRow.starts_on],
+  async restoreRosterMembership(
+    id: string,
+    input: RosterMembershipRestoreRequest,
+    actor: AdminActor,
+  ): Promise<RosterMembershipDto> {
+    const reason = textOrNull(input.reason);
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<MembershipRow>(
+        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
+         FROM season_roster_memberships WHERE id = $1 FOR UPDATE`,
+        [id],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "roster_membership_not_found");
+      if (current.archived_at === null) return membershipDto(current);
+
+      await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+        `roster:${current.player_id}:${current.season_id}`,
+      ]);
+      const active = await client.query(
+        `SELECT 1 FROM season_roster_memberships
+         WHERE player_id = $1 AND season_id = $2 AND archived_at IS NULL AND active_until IS NULL
+           AND id <> $3
+         LIMIT 1`,
+        [current.player_id, current.season_id, current.id],
       );
-      const row = result.rows[0];
-      if (!row) throw new Error("Roster membership insert returned no row");
-      await appendAudit(client, actor, "roster_membership", id, "create", {
-        playerId: { before: null, after: row.player_id },
-        seasonId: { before: null, after: row.season_id },
-        jerseyNumber: { before: null, after: row.jersey_number },
-        activeFrom: { before: null, after: row.active_from },
-      });
-      return membershipDto(row);
+      if (active.rowCount !== 0) throw new DomainError(409, "roster_membership_already_active");
+
+      const nextJersey = input.jerseyNumber === undefined ? current.jersey_number : input.jerseyNumber;
+      try {
+        const restored = (await client.query<MembershipRow>(
+          `UPDATE season_roster_memberships
+           SET archived_at = NULL, active_until = NULL, jersey_number = $2
+           WHERE id = $1
+           RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+          [current.id, nextJersey],
+        )).rows[0]!;
+        await appendAudit(client, actor, "roster_membership", current.id, "restore", {
+          archivedAt: { before: current.archived_at, after: null },
+          activeUntil: { before: current.active_until, after: null },
+          jerseyNumber: { before: current.jersey_number, after: restored.jersey_number },
+        }, reason);
+        return membershipDto(restored);
+      } catch (error) {
+        if (isPostgresErrorCode(error, "23505")) {
+          throw new DomainError(409, "roster_membership_already_active");
+        }
+        throw error;
+      }
+    });
+  }
+
+  async updateRosterMembershipJersey(
+    id: string,
+    input: RosterMembershipJerseyUpdateRequest,
+    actor: AdminActor,
+  ): Promise<RosterMembershipDto> {
+    const reason = textOrNull(input.reason);
+    return inTransaction(this.pool, async (client) => {
+      const current = (await client.query<MembershipRow>(
+        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
+         FROM season_roster_memberships WHERE id = $1 FOR UPDATE`,
+        [id],
+      )).rows[0];
+      if (!current) throw new DomainError(404, "roster_membership_not_found");
+      if (current.jersey_number === input.jerseyNumber) return membershipDto(current);
+      const updated = (await client.query<MembershipRow>(
+        `UPDATE season_roster_memberships SET jersey_number = $2
+         WHERE id = $1
+         RETURNING id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at`,
+        [current.id, input.jerseyNumber],
+      )).rows[0]!;
+      await appendAudit(client, actor, "roster_membership", current.id, "update_jersey", {
+        jerseyNumber: { before: current.jersey_number, after: updated.jersey_number },
+      }, reason);
+      return membershipDto(updated);
     });
   }
 
@@ -2202,7 +2404,7 @@ export class PlatformService {
     if (!reason) throw new DomainError(400, "roster_membership_correction_reason_required");
     return inTransaction(this.pool, async (client) => {
       const current = (await client.query<MembershipRow>(
-        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text
+        `SELECT id, player_id, season_id, jersey_number, active_from::text, active_until::text, archived_at
          FROM season_roster_memberships WHERE id = $1 FOR UPDATE`,
         [id],
       )).rows[0];
@@ -3698,7 +3900,7 @@ export class PlatformService {
        FROM season_roster_memberships m
        JOIN players p ON p.id = m.player_id
        WHERE m.season_id = $1
-         AND ($2::boolean = false OR m.active_until IS NULL)
+         AND ($2::boolean = false OR (m.active_until IS NULL AND m.archived_at IS NULL))
        ORDER BY p.id, m.active_until NULLS FIRST, m.active_from DESC, m.id DESC`,
       [season.id, isCurrentSeason],
     );

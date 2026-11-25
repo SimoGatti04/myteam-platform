@@ -329,6 +329,7 @@ export class PostgresMediaPhotoService implements MediaPhotoService {
              FROM season_roster_memberships rm
              WHERE rm.player_id = p.id
                AND rm.season_id = t.current_season_id
+               AND rm.archived_at IS NULL
                AND rm.active_from <= CURRENT_DATE
                AND (rm.active_until IS NULL OR rm.active_until >= CURRENT_DATE)
            )

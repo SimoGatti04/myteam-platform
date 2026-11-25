@@ -1,6 +1,6 @@
 # Core API — contratti HTTP implementati e limiti
 
-**Stato al 25/11/2026.** Il Core include la catena PostgreSQL `0001–0046`. I contratti runtime sono definiti dai route registrar Fastify e dagli schemi TypeBox. I flussi di trasferimento LIVE e acquisizione snapshot CSI richiedono ancora integrazione e collaudo.
+**Stato al 25/11/2026.** Il Core include la catena PostgreSQL `0001–0047`. I contratti runtime sono definiti dai route registrar Fastify e dagli schemi TypeBox. I flussi di trasferimento LIVE e acquisizione snapshot CSI richiedono ancora integrazione e collaudo.
 
 ## W10 — partecipanti e gare di competizione (verificato con gate mirato)
 
@@ -36,7 +36,7 @@ Tutte le rotte admin, **incluse le letture**, richiedono `Authorization: Bearer 
 | `GET /api/v1/admin/team` | Configurazione singleton, inclusa la bozza |
 | `GET /api/v1/admin/seasons` | Array di `SeasonDto`, stagioni recenti prima |
 | `GET /api/v1/admin/players` | Array di `PlayerDto`, ordinato stabilmente per nome |
-| `GET /api/v1/admin/roster-memberships` | Array di `RosterMembershipDto`; filtri opzionali `seasonId` e `playerId` (UUID) combinabili |
+| `GET /api/v1/admin/roster-memberships` | Array di `RosterMembershipDto` con `archivedAt`; filtri opzionali `seasonId` e `playerId` (UUID) combinabili. `archivedAt: null` = rosa attiva, valore presente = archivio. |
 | `GET /api/v1/admin/opponents` | Array di `OpponentDto` |
 | `GET /api/v1/admin/competitions` | Array di `CompetitionDto`, con `seasonId` nullable per record legacy |
 | `GET /api/v1/admin/competitions/{id}/participants` | Partecipanti della competizione e ID della squadra interna |
@@ -56,14 +56,16 @@ Le tabelle seguenti documentano **solo rotte che risultano registrate nel codice
 | `PUT /api/v1/admin/competitions/{id}/clock-settings` | Configura numero di periodi e durata indicativa per periodo, entrambi interi positivi |
 | `POST /api/v1/admin/team/publish` | Pubblica il branding (nome e stemma obbligatori) |
 | `POST /api/v1/admin/seasons` | Crea una stagione |
-| `POST /api/v1/admin/players` | Crea un giocatore con nome e cognome strutturati |
+| `POST /api/v1/admin/players` | Crea un giocatore con nome e cognome strutturati. Con `seasonId` (e `jerseyNumber` facoltativo) crea anche la membership attiva nella stessa transazione: un errore di roster annulla l'intero inserimento. |
 | `PATCH /api/v1/admin/players/{id}` | Corregge nome/cognome conservando l'ID e registrando motivo/audit |
 | `GET /api/v1/admin/players/{id}/references` | Restituisce i collegamenti leggibili del giocatore: partite, rose stagionali, votazioni, riconoscimenti e foto, con conteggio, esempi e indicazione di quelli che bloccano l'eliminazione. `404 player_not_found` se assente. |
 | `DELETE /api/v1/admin/players/{id}` | Elimina l'anagrafica e rimuove nella stessa transazione tesseramenti stagionali e foto profilo. `409 player_in_use` se esistono partite/distinte/presenze/eventi, candidati di votazione o riconoscimenti; nessuna cascata su questi dati. `404 player_not_found` se assente. |
 | `POST /api/v1/admin/seasons/{seasonId}/roster/initialize` | Inizializza una volta la rosa vuota o copia una selezione dalla stagione precedente |
-| `POST /api/v1/admin/roster-memberships` | Aggiunge un giocatore alla rosa già inizializzata |
+| `POST /api/v1/admin/roster-memberships` | Attiva un giocatore: crea la membership, ripristina quella archiviata più recente oppure aggiorna quella attiva. Se la stagione non ha ancora membership, registra implicitamente l'inizializzazione `empty`. |
 | `DELETE /api/v1/admin/roster-memberships/{id}` | Correzione motivata; rifiutata se la membership è referenziata da dati sportivi |
-| `POST /api/v1/admin/roster-memberships/{id}/end` | Rifiuta l'uscita ordinaria con `409 ordinary_roster_departures_not_supported` |
+| `POST /api/v1/admin/roster-memberships/{id}/end` | Archivia la membership (`archivedAt` valorizzato). `activeUntil` è facoltativo; senza data non viene inventato un periodo. Idempotente se già archiviata. |
+| `POST /api/v1/admin/roster-memberships/{id}/restore` | Ripristina la membership archiviata nella rosa attiva; `409 roster_membership_already_active` se esiste già un'altra membership attiva per lo stesso giocatore/stagione. |
+| `PATCH /api/v1/admin/roster-memberships/{id}/jersey` | Aggiorna il numero di maglia della membership attiva o archiviata, con audit e motivo facoltativo. |
 | `POST /api/v1/admin/matches/{matchId}/lineup/initialize` | Inizializza una volta la distinta dalla rosa stagionale |
 | `GET /api/v1/admin/matches/{matchId}/lineup` | Legge la revisione corrente con soggetti, presenza, titolare e numeri |
 | `PATCH /api/v1/admin/matches/{matchId}/lineup` | Registra una revisione con modifiche di distinta o nuovi extra gara |

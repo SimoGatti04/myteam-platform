@@ -32,7 +32,8 @@ const retainedTables = [
 // the data that existed before the upgrade must still be byte-identical.
 const schemaEvolvedColumns: Record<string, string[]> = {
   competitions: ["season_id", "our_participant_id", "number_of_periods", "period_duration_seconds"],
-  matches: ["venue", "played_on", "played_at_utc", "home_participant_id", "away_participant_id", "scheduled_date", "scheduled_time", "schedule_revision"],
+  season_roster_memberships: ["archived_at"],
+  matches: ["venue", "played_on", "played_at_utc", "home_participant_id", "away_participant_id", "scheduled_date", "scheduled_time", "schedule_revision", "archived_at", "matchday_number", "matchday_phase", "published_at"],
   seasons: ["status", "archived_at"],
   match_schedule_history: ["scheduled_date", "scheduled_time", "venue", "schedule_revision"],
   match_results: ["source_reference", "observed_at", "live_command_id", "home_score", "away_score", "revision"],

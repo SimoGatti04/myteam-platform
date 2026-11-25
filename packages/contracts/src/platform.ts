@@ -113,8 +113,14 @@ export const PlayerCreateRequestSchema = Type.Object(
   {
     firstName: Type.String({ minLength: 1, maxLength: 120 }),
     lastName: Type.String({ minLength: 1, maxLength: 120 }),
+    seasonId: Type.Optional(UuidSchema),
+    jerseyNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()])),
   },
-  { additionalProperties: false },
+  {
+    additionalProperties: false,
+    if: { required: ["jerseyNumber"] },
+    then: { required: ["seasonId"] },
+  },
 );
 
 export const PlayerCorrectionRequestSchema = Type.Object(
@@ -232,6 +238,7 @@ export const RosterMembershipSchema = Type.Object(
     jerseyNumber: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
     activeFrom: DateSchema,
     activeUntil: Type.Union([DateSchema, Type.Null()]),
+    archivedAt: Type.Union([DateTimeSchema, Type.Null()]),
   },
   { additionalProperties: false },
 );
@@ -247,7 +254,23 @@ export const AdminRosterMembershipsQuerySchema = Type.Object(
 );
 
 export const RosterMembershipEndRequestSchema = Type.Object(
-  { activeUntil: DateSchema, reason: Type.Optional(Type.String({ maxLength: 500 })) },
+  { activeUntil: Type.Optional(DateSchema), reason: Type.Optional(Type.String({ maxLength: 500 })) },
+  { additionalProperties: false },
+);
+
+export const RosterMembershipRestoreRequestSchema = Type.Object(
+  {
+    jerseyNumber: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()])),
+    reason: Type.Optional(Type.String({ maxLength: 500 })),
+  },
+  { additionalProperties: false },
+);
+
+export const RosterMembershipJerseyUpdateRequestSchema = Type.Object(
+  {
+    jerseyNumber: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
+    reason: Type.Optional(Type.String({ maxLength: 500 })),
+  },
   { additionalProperties: false },
 );
 
@@ -717,6 +740,8 @@ export type RosterMembershipDto = Static<typeof RosterMembershipSchema>;
 export type AdminRosterMembershipsDto = Static<typeof AdminRosterMembershipsSchema>;
 export type AdminRosterMembershipsQuery = Static<typeof AdminRosterMembershipsQuerySchema>;
 export type RosterMembershipEndRequest = Static<typeof RosterMembershipEndRequestSchema>;
+export type RosterMembershipRestoreRequest = Static<typeof RosterMembershipRestoreRequestSchema>;
+export type RosterMembershipJerseyUpdateRequest = Static<typeof RosterMembershipJerseyUpdateRequestSchema>;
 export type PublicRosterDto = Static<typeof PublicRosterSchema>;
 export type PublicRosterQuery = Static<typeof PublicRosterQuerySchema>;
 export type OpponentCreateRequest = Static<typeof OpponentCreateRequestSchema>;
