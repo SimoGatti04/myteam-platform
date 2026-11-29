@@ -92,6 +92,8 @@ export interface StatMatch {
    * Distinta / presenze della partita (se registrate).
    */
   readonly rosterEntries?: readonly StatRosterEntry[];
+  /** Current, publicly visible lineup entries marked present; independent of D5 participation. */
+  readonly listedPlayers?: readonly StatEventPerson[];
   /**
    * Copertura delle presenze per questa gara.
    * Se omesso e rosterEntries è presente con almeno un giocatore, viene considerato parziale o pieno.
@@ -183,6 +185,8 @@ export interface PlayerStatsRecord {
    * Presenze accertate (giocatore effettivamente entrato in campo).
    */
   readonly appearances: number;
+  /** Public count of current lineup entries marked present; separate from D5 appearances. */
+  readonly lineupAppearances: number;
   /**
    * Gol totali segnati dal giocatore nel perimetro.
    */
@@ -245,6 +249,7 @@ export interface AggregatedStatsResult {
   readonly leaderboards: {
     readonly topScorers: readonly PlayerStatsRecord[];
     readonly topAppearances: readonly PlayerStatsRecord[];
+    readonly topLineupAppearances: readonly PlayerStatsRecord[];
     readonly topAwards: readonly PlayerStatsRecord[];
   };
   readonly coverage: CoverageReport;

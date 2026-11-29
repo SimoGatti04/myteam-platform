@@ -29,11 +29,12 @@ export const publicStatsQuerySchema = {
 const publicPlayerStatsSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["playerId", "recordedAppearances", "goals", "yellowCards", "redCards", "awards"],
+  required: ["playerId", "recordedAppearances", "lineupAppearances", "goals", "yellowCards", "redCards", "awards"],
   properties: {
     playerId: { type: "string" },
     playerName: { type: "string" },
     recordedAppearances: { type: "integer", minimum: 0 },
+    lineupAppearances: { type: "integer", minimum: 0 },
     goals: { type: "integer", minimum: 0 },
     yellowCards: { type: "integer", minimum: 0 },
     redCards: { type: "integer", minimum: 0 },
@@ -102,10 +103,11 @@ export const publicStatsResponseSchema = {
     leaderboards: {
       type: "object",
       additionalProperties: false,
-      required: ["topScorers", "topRecordedAppearances", "topAwards"],
+      required: ["topScorers", "topRecordedAppearances", "topLineupAppearances", "topAwards"],
       properties: {
         topScorers: { type: "array", items: publicPlayerStatsSchema },
         topRecordedAppearances: { type: "array", items: publicPlayerStatsSchema },
+        topLineupAppearances: { type: "array", items: publicPlayerStatsSchema },
         topAwards: { type: "array", items: publicPlayerStatsSchema },
       },
     },
@@ -116,6 +118,7 @@ export interface PublicPlayerStats {
   readonly playerId: string;
   readonly playerName?: string;
   readonly recordedAppearances: number;
+  readonly lineupAppearances: number;
   readonly goals: number;
   readonly yellowCards: number;
   readonly redCards: number;
@@ -151,6 +154,7 @@ export interface PublicStatsResponse {
   readonly leaderboards: {
     readonly topScorers: readonly PublicPlayerStats[];
     readonly topRecordedAppearances: readonly PublicPlayerStats[];
+    readonly topLineupAppearances: readonly PublicPlayerStats[];
     readonly topAwards: readonly PublicPlayerStats[];
   };
 }
@@ -166,6 +170,7 @@ function adaptPlayer(player: PlayerStatsRecord): PublicPlayerStats {
     playerId: player.playerId,
     ...(player.playerName === undefined ? {} : { playerName: player.playerName }),
     recordedAppearances: player.appearances,
+    lineupAppearances: player.lineupAppearances ?? 0,
     goals: player.goals,
     yellowCards: player.yellowCards,
     redCards: player.redCards,
@@ -207,6 +212,7 @@ export function adaptPublicStats(
     leaderboards: {
       topScorers: aggregate.leaderboards.topScorers.map(adaptPlayer),
       topRecordedAppearances: aggregate.leaderboards.topAppearances.map(adaptPlayer),
+      topLineupAppearances: (aggregate.leaderboards.topLineupAppearances ?? []).map(adaptPlayer),
       topAwards: aggregate.leaderboards.topAwards.map(adaptPlayer),
     },
   };

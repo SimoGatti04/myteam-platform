@@ -255,11 +255,24 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
 
     const thresholds = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${thresholdMatchId}` });
     assert.equal(thresholds.statusCode, 200, thresholds.body);
-    const thresholdPlayers = thresholds.json().players as Array<{playerId:string;appearanceStatus:string;recordedAppearances:number|null;minutesPlayedMs:number|null}>;
+    const thresholdPlayers = thresholds.json().players as Array<{playerId:string;appearanceStatus:string;recordedAppearances:number|null;lineupAppearances:number;minutesPlayedMs:number|null}>;
     const underThreshold = thresholdPlayers.find((row) => row.playerId === playerId)!;
     assert.equal(underThreshold.appearanceStatus, "unknown", "999ms is not an appearance");
     assert.equal(underThreshold.recordedAppearances, null);
+    assert.equal(underThreshold.lineupAppearances, 1, "a published current-lineup entry counts for the public roster metric");
     assert.equal(underThreshold.minutesPlayedMs, 999, "measured sub-second time remains visible as time");
+
+    const hiddenLineupId = randomUUID();
+    await pool.query(
+      `INSERT INTO visibility_overrides (id,scope_type,scope_id,category,subject_id,mode,actor_subject)
+       VALUES ($1,'match',$2,'lineup',$3,'hidden','test')`,
+      [hiddenLineupId,thresholdMatchId,thresholdScorerSubjectId],
+    );
+    const hiddenLineup = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${thresholdMatchId}` });
+    assert.equal(hiddenLineup.statusCode, 200, hiddenLineup.body);
+    const hiddenThresholdLineupPlayer = (hiddenLineup.json().players as typeof thresholdPlayers).find((row) => row.playerId === playerId)!;
+    assert.equal(hiddenThresholdLineupPlayer.lineupAppearances, 0, "a hidden lineup entry must not enter the public display count");
+    await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [hiddenLineupId]);
     const atThreshold = thresholdPlayers.find((row) => row.playerId === assistId)!;
     assert.equal(atThreshold.appearanceStatus, "confirmed", "1000ms is a confirmed appearance");
     assert.equal(atThreshold.recordedAppearances, 1);
@@ -410,11 +423,13 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const hiddenLineupBody = aggregateWithHiddenLineup.json<{
       isIncomplete: boolean;
       incompleteCategories: string[];
-      players: Array<{ playerId: string; recordedAppearances: number | null; assists: number | null }>;
+      players: Array<{ playerId: string; recordedAppearances: number | null; lineupAppearances: number; assists: number | null }>;
     }>();
     const hiddenLineupPlayer = hiddenLineupBody.players.find((row) => row.playerId === assistId)!;
     assert.equal(hiddenLineupPlayer.recordedAppearances, 1,
       "a hidden lineup subject contributes no appearance, while the same player's other match remains counted");
+    assert.equal(hiddenLineupPlayer.lineupAppearances, 1,
+      "the same player's visible current-lineup entry in another match remains counted");
     assert.equal(hiddenLineupPlayer.assists, 1,
       "hiding lineup presence does not hide an independently visible assist fact");
     assert.equal(hiddenLineupBody.isIncomplete, true);

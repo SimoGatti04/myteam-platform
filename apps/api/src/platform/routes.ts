@@ -66,6 +66,7 @@ import {
   SeasonRosterInitializeRequestSchema,
   SeasonRosterInitializeResultSchema,
   SeasonCreateRequestSchema,
+  SeasonRenameRequestSchema,
   SeasonArchiveRequestSchema,
   SeasonReopenRequestSchema,
   SeasonSchema,
@@ -103,6 +104,7 @@ import type {
   RosterMembershipJerseyUpdateRequest,
   SeasonRosterInitializeRequest,
   SeasonCreateRequest,
+  SeasonRenameRequest,
   SeasonArchiveRequest,
   SeasonReopenRequest,
   TeamConfigurationRequest,
@@ -200,6 +202,18 @@ export function registerPlatformRoutes(
           },
         },
         async (request, reply) => reply.code(201).send(await service.createSeason(request.body, requireActor(request))),
+      );
+
+      admin.patch<{ Params: { seasonId: string }; Body: SeasonRenameRequest }>(
+        "/seasons/:seasonId",
+        {
+          schema: {
+            params: { type: "object", required: ["seasonId"], properties: { seasonId: { type: "string", format: "uuid" } }, additionalProperties: false },
+            body: SeasonRenameRequestSchema,
+            response: { 200: SeasonSchema, ...errorResponses },
+          },
+        },
+        async (request) => service.renameSeason(request.params.seasonId, request.body, requireActor(request)),
       );
 
       for (const [action, schema] of [

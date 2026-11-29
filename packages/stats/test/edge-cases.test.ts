@@ -170,6 +170,7 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       totalAwards: 0,
       goalsPerAppearance: 1.0,
       recordedAppearancesCount: 0,
+      lineupAppearances: 0,
       minutesPlayedMs: null,
       minutesAreComplete: false,
     };
@@ -185,6 +186,7 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       totalAwards: 0,
       goalsPerAppearance: 0.5,
       recordedAppearancesCount: 0,
+      lineupAppearances: 0,
       minutesPlayedMs: null,
       minutesAreComplete: false,
     };

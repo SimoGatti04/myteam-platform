@@ -23,6 +23,7 @@ class FakePool implements StatsPool {
   awardRows: QueryResultRow[] = [];
   recognitionRows: QueryResultRow[] = [];
   subjectPlayerRows: QueryResultRow[] = [];
+  rosterRows: QueryResultRow[] = [];
   visibilityRows: QueryResultRow[] = [];
   teamVisibility: "published" | "unpublished" | "missing" = "published";
   connects = 0;
@@ -80,6 +81,7 @@ class FakePool implements StatsPool {
     if (text.includes("FROM recognitions r")) return { rows: this.recognitionRows as R[] };
     if (text.includes("FROM match_events")) return { rows: this.eventRows as R[] };
     if (text.includes("FROM match_lineup_subjects")) return { rows: this.subjectPlayerRows as R[] };
+    if (text.includes("FROM match_lineups ml")) return { rows: this.rosterRows as R[] };
     if (text.includes("FROM match_lineups")) return { rows: [] as R[] };
     if (text.includes("FROM match_participation_intervals")) return { rows: [] as R[] };
     if (text.includes("FROM match_participation_facts")) return { rows: [] as R[] };
@@ -147,6 +149,34 @@ function assertPublicSourceQueries(fake: FakePool): void {
 }
 
 describe("Stats SQL read model", () => {
+  it("counts visible current-lineup entries separately from D5 participation", async () => {
+    const fake = new FakePool([MATCH_WIN], []);
+    fake.rosterRows = [{
+      match_id: "match-win", subject_id: "subject-listed", player_id: "player-listed",
+      present: true, starter: false, player_name: "Listed Player", extra_first_name: null, extra_last_name: null,
+    }];
+
+    const result = await loadPublicStats(fake);
+    const listed = result.aggregate.players.find((player) => player.playerId === "player-listed");
+    assert.equal(listed?.lineupAppearances, 1);
+    assert.equal(listed?.appearances, 0, "a published lineup entry is not an actual D5 appearance");
+  });
+
+  it("does not count a lineup entry hidden by D6", async () => {
+    const fake = new FakePool([MATCH_WIN], []);
+    fake.rosterRows = [{
+      match_id: "match-win", subject_id: "subject-listed", player_id: "player-listed",
+      present: true, starter: false, player_name: "Listed Player", extra_first_name: null, extra_last_name: null,
+    }];
+    fake.visibilityRows = [{
+      match_id: "match-win", category: "lineup", subject_id: "subject-listed", field_name: null,
+      mode: "hidden", scope_type: "match", scope_id: "match-win",
+    }];
+
+    const result = await loadPublicStats(fake);
+    assert.equal(result.aggregate.players.some((player) => player.playerId === "player-listed"), false);
+  });
+
   it("queries only the public default perimeter and maps lineups as result_only", async () => {
     const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     const source = await loadStatsSource(fake);

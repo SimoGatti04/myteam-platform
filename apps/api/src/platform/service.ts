@@ -68,6 +68,7 @@ import type {
   RosterMembershipRestoreRequest,
   RosterMembershipJerseyUpdateRequest,
   SeasonCreateRequest,
+  SeasonRenameRequest,
   SeasonRosterInitializeRequest,
   SeasonRosterInitializeResult,
   SeasonDto,
@@ -1859,6 +1860,41 @@ export class PlatformService {
 
   async archiveSeason(seasonId: string, input: SeasonArchiveRequest, actor: AdminActor): Promise<SeasonDto> {
     return this.transitionSeasonStatus(seasonId, "active", "archived", input.expectedStatus, input.reason, actor);
+  }
+
+  async renameSeason(seasonId: string, input: SeasonRenameRequest, actor: AdminActor): Promise<SeasonDto> {
+    const label = input.label.trim();
+    if (!label) throw new DomainError(400, "invalid_season_label");
+
+    try {
+      return await inTransaction(this.pool, async (client) => {
+        const current = (await client.query<SeasonRow>(
+          `SELECT id, label, starts_on::text, ends_on::text, status, archived_at
+           FROM seasons WHERE id = $1 FOR UPDATE`,
+          [seasonId],
+        )).rows[0];
+        if (!current) throw new DomainError(404, "season_not_found");
+        if (current.label !== input.expectedLabel) throw new DomainError(409, "season_label_conflict");
+
+        const result = await client.query<SeasonRow>(
+          `UPDATE seasons SET label = $2
+           WHERE id = $1
+           RETURNING id, label, starts_on::text, ends_on::text, status, archived_at`,
+          [seasonId, label],
+        );
+        const row = result.rows[0];
+        if (!row) throw new Error("Season rename returned no row");
+        if (current.label !== row.label) {
+          await appendAudit(client, actor, "season", seasonId, "rename", {
+            label: { before: current.label, after: row.label },
+          });
+        }
+        return seasonDto(row);
+      });
+    } catch (error) {
+      if (isPostgresErrorCode(error, "23505")) throw new DomainError(409, "season_label_exists");
+      throw error;
+    }
   }
 
   async reopenSeason(seasonId: string, input: SeasonReopenRequest, actor: AdminActor): Promise<SeasonDto> {

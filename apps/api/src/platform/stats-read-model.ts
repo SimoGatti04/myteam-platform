@@ -718,6 +718,7 @@ async function loadStatsSourceWithQueryable(
   for (const row of factRows) factsBySubject.set(`${row.match_id}:${row.lineup_subject_id}`, row);
 
   const rosterByMatch = new Map<string, StatRosterEntry[]>();
+  const listedPlayersByMatch = new Map<string, Array<{ id: string; displayName?: string }>>();
   const partialRosterMatches = new Set<string>();
   for (const row of rosterRows) {
     const rules = visibilityByMatch.get(row.match_id) ?? [];
@@ -728,6 +729,11 @@ async function loadStatsSourceWithQueryable(
         && (rule.field_name === null || rule.field_name === fieldName));
     // Extras have no season identity: they never create player statistics.
     if (row.player_id === null) continue;
+    if (row.present && !hidden("lineup")) {
+      const listed = listedPlayersByMatch.get(row.match_id) ?? [];
+      listed.push({ id: row.player_id, ...(row.player_name === null ? {} : { displayName: row.player_name }) });
+      listedPlayersByMatch.set(row.match_id, listed);
+    }
     if (hidden("lineup") || hidden("participation")) continue;
 
     const key = `${row.match_id}:${row.subject_id}`;
@@ -770,6 +776,7 @@ async function loadStatsSourceWithQueryable(
     scheduledAt: toIsoDateTime(row.scheduled_at),
     events: eventsByMatch.get(row.id) ?? [],
     rosterEntries: rosterByMatch.get(row.id) ?? [],
+    listedPlayers: listedPlayersByMatch.get(row.id) ?? [],
     rosterCoverage: rosterByMatch.has(row.id)
       ? (partialRosterMatches.has(row.id) ? "partial_roster" : "full")
       : "result_only",

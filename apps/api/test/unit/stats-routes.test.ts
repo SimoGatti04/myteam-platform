@@ -136,6 +136,7 @@ describe("public stats route", () => {
       assert.equal(body.scope.status, "completed");
       assert.equal(body.team.recordedMatches, 1);
       assert.equal(body.players[0].recordedAppearances, 1);
+      assert.equal(body.players[0].lineupAppearances, 1);
       assert.equal(body.players[0].goals, 1);
 
       // Public response snapshot: no backend coverage/diagnostic object, raw
@@ -163,6 +164,7 @@ describe("public stats route", () => {
       const publicPlayerKeys = [
         "awards",
         "goals",
+        "lineupAppearances",
         "playerId",
         "playerName",
         "recordedAppearances",
@@ -170,6 +172,7 @@ describe("public stats route", () => {
         "yellowCards",
       ];
       assert.deepEqual(Object.keys(body.players[0]).sort(), publicPlayerKeys);
+      assert.deepEqual(Object.keys(body.leaderboards).sort(), ["topAwards", "topLineupAppearances", "topRecordedAppearances", "topScorers"]);
       assert.deepEqual(Object.keys(body.players[0].awards).sort(), ["playerOfMonth", "potm", "total"]);
       for (const key of [
         "coverage",

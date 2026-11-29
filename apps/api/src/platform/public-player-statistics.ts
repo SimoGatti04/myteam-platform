@@ -41,6 +41,7 @@ interface SubjectRow extends QueryResultRow {
   display_name: string | null;
   extra_first_name: string | null;
   extra_last_name: string | null;
+  present: boolean | null;
 }
 
 export class PublicPlayerStatisticsNotFound extends Error {
@@ -92,6 +93,7 @@ interface MutablePlayer {
   displayName: string | null;
   appearanceStatus: "confirmed" | "excluded" | "unknown" | null;
   recordedAppearances: number | null;
+  lineupAppearances: number;
   minutesPlayedMs: number | null;
   minutesPrecision: "known" | "partial" | "provisional" | "unknown";
   goals: number | null;
@@ -158,7 +160,7 @@ export async function loadPublicPlayerStatistics(
     const getPlayer = (id: string, name: string | null): MutablePlayer => {
       let player = players.get(id);
       if (!player) {
-        player = { playerId: id, displayName: name, appearanceStatus: null, recordedAppearances: null, minutesPlayedMs: null, minutesPrecision: "unknown", goals: null, assists: null, yellowCards: null, redCards: null, coverage: zeroCoverage() };
+        player = { playerId: id, displayName: name, appearanceStatus: null, recordedAppearances: null, lineupAppearances: 0, minutesPlayedMs: null, minutesPrecision: "unknown", goals: null, assists: null, yellowCards: null, redCards: null, coverage: zeroCoverage() };
         players.set(id, player);
       } else if (player.displayName === null && name !== null) player.displayName = name;
       return player;
@@ -173,12 +175,24 @@ export async function loadPublicPlayerStatistics(
 
       const participation = await readMatchParticipation(client as PoolClient, match.id);
       const subjectRows = await client.query<SubjectRow>(
-        `SELECT s.id AS subject_id,s.player_id,p.display_name,s.extra_first_name,s.extra_last_name
-         FROM match_lineup_subjects s LEFT JOIN players p ON p.id=s.player_id WHERE s.match_id=$1`, [match.id],
+        `SELECT s.id AS subject_id,s.player_id,p.display_name,s.extra_first_name,s.extra_last_name,e.present
+         FROM match_lineup_subjects s
+         LEFT JOIN players p ON p.id=s.player_id
+         LEFT JOIN match_lineups ml ON ml.match_id=s.match_id
+           AND ml.revision=(SELECT max(x.revision) FROM match_lineups x WHERE x.match_id=s.match_id)
+         LEFT JOIN match_lineup_entries e ON e.lineup_id=ml.id AND e.subject_id=s.id
+         WHERE s.match_id=$1`, [match.id],
       );
       const subjects = new Map(subjectRows.rows.map((row) => [row.subject_id, row]));
       const participationBySubject = new Map(participation.entries.map((entry) => [entry.subjectId, entry]));
+      const listedPlayerIds = new Set<string>();
       for (const row of subjectRows.rows) {
+        const lineupHidden = hidden(rules, "lineup", row.subject_id);
+        if (row.player_id !== null && row.present === true && !lineupHidden && !listedPlayerIds.has(row.player_id)) {
+          listedPlayerIds.add(row.player_id);
+          const player = getPlayer(row.player_id, row.display_name);
+          player.lineupAppearances += 1;
+        }
         if (missing(rules, "lineup", row.subject_id)) markIncomplete("lineup");
         if (missing(rules, "participation", row.subject_id)
           || missing(rules, "participation", row.subject_id, "appearance")
@@ -203,7 +217,6 @@ export async function loadPublicPlayerStatistics(
           }
           continue;
         }
-        const lineupHidden = hidden(rules, "lineup", row.subject_id);
         if (lineupHidden) {
           markIncomplete("lineup");
           continue;

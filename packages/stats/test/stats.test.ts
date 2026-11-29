@@ -240,6 +240,25 @@ describe("Pure Stats Aggregations Module", () => {
       assert.equal(leaderboards.topAwards[0].playerId, PLAYER_ROSSI.id);
       assert.ok(leaderboards.topAwards[0].totalAwards >= 3);
     });
+
+    it("conta le presenze in distinta separatamente dalle presenze D5", () => {
+      const listedOnly: StatMatch = {
+        id: "listed-only-match",
+        seasonId: "season-1",
+        isOfficial: true,
+        status: "completed",
+        rosterCoverage: "full",
+        listedPlayers: [{ id: "listed-player", displayName: "Listed Player" }],
+      };
+
+      const result = aggregateAllStats([listedOnly]);
+      const listedPlayer = result.players.find((player) => player.playerId === "listed-player");
+
+      assert.equal(listedPlayer?.lineupAppearances, 1);
+      assert.equal(listedPlayer?.appearances, 0, "listing in the lineup must not satisfy D5 participation");
+      assert.equal(result.leaderboards.topLineupAppearances[0]?.playerId, "listed-player");
+      assert.equal(result.leaderboards.topAppearances.some((player) => player.playerId === "listed-player"), false);
+    });
   });
 
   describe("Premi ufficiali e storici (POTM, Player of the Month)", () => {

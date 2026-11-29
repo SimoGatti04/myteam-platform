@@ -42,6 +42,14 @@ export const SeasonCreateRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const SeasonRenameRequestSchema = Type.Object(
+  {
+    label: Type.String({ minLength: 1, maxLength: 80 }),
+    expectedLabel: Type.String({ minLength: 1, maxLength: 80 }),
+  },
+  { additionalProperties: false },
+);
+
 export const SeasonStatusSchema = Type.Union([
   Type.Literal("active"),
   Type.Literal("archived"),
@@ -725,6 +733,7 @@ export const ApiErrorSchema = Type.Object(
 
 export type SeasonStatus = Static<typeof SeasonStatusSchema>;
 export type SeasonCreateRequest = Static<typeof SeasonCreateRequestSchema>;
+export type SeasonRenameRequest = Static<typeof SeasonRenameRequestSchema>;
 export type SeasonArchiveRequest = Static<typeof SeasonArchiveRequestSchema>;
 export type SeasonReopenRequest = Static<typeof SeasonReopenRequestSchema>;
 export type SeasonDto = Static<typeof SeasonSchema>;

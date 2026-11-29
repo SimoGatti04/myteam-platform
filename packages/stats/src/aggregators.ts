@@ -234,6 +234,7 @@ export function aggregatePlayerStats(
     playerId: string;
     playerName?: string;
     matchIdsAppeared: Set<string>;
+    matchIdsListedInLineup: Set<string>;
     recordedAppearancesCount: number;
     minutesPlayedMs: number;
     minutesUnknown: boolean;
@@ -254,6 +255,7 @@ export function aggregatePlayerStats(
         playerId: id,
         playerName: name,
         matchIdsAppeared: new Set(),
+        matchIdsListedInLineup: new Set(),
         recordedAppearancesCount: 0,
         minutesPlayedMs: 0,
         minutesUnknown: false,
@@ -291,6 +293,10 @@ export function aggregatePlayerStats(
           }
         }
       }
+    }
+
+    for (const listedPlayer of match.listedPlayers ?? []) {
+      getOrCreate(listedPlayer.id, listedPlayer.displayName).matchIdsListedInLineup.add(match.id);
     }
 
     // 2. Processa gli eventi della gara (gol e cartellini della NOSTRA squadra)
@@ -387,6 +393,7 @@ export function aggregatePlayerStats(
       totalAwards,
       goalsPerAppearance,
       recordedAppearancesCount: stat.recordedAppearancesCount,
+      lineupAppearances: stat.matchIdsListedInLineup.size,
       minutesPlayedMs,
       minutesAreComplete: appearances > 0 && !stat.minutesUnknown,
     });
@@ -426,6 +433,16 @@ export function computeLeaderboards(players: readonly PlayerStatsRecord[]) {
       return (a.playerName || "").localeCompare(b.playerName || "");
     });
 
+  // This public display metric is distinct from D5 participation in the pitch.
+  const topLineupAppearances = players
+    .filter((p) => p.lineupAppearances > 0)
+    .slice()
+    .sort((a, b) => {
+      const difference = b.lineupAppearances - a.lineupAppearances;
+      if (difference !== 0) return difference;
+      return (a.playerName || "").localeCompare(b.playerName || "");
+    });
+
   // Top awards (almeno 1 premio vinto)
   const topAwards = players
     .filter((p) => p.totalAwards > 0)
@@ -442,6 +459,7 @@ export function computeLeaderboards(players: readonly PlayerStatsRecord[]) {
   return {
     topScorers,
     topAppearances,
+    topLineupAppearances,
     topAwards,
   };
 }

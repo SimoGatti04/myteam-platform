@@ -43,6 +43,7 @@ export const PublicPlayerStatisticsPlayerSchema = Type.Object({
   displayName: NullableString,
   appearanceStatus: AppearanceStatus,
   recordedAppearances: NullableNonNegativeInteger,
+  lineupAppearances: Type.Integer({ minimum: 0 }),
   minutesPlayedMs: NullableNonNegativeInteger,
   minutesPrecision: MinutesPrecision,
   goals: NullableNonNegativeInteger,
