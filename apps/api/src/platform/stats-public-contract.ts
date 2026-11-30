@@ -83,6 +83,7 @@ export const publicStatsResponseSchema = {
         "goalDifference",
         "winRatePercentage",
         "streak",
+        "recentForm",
       ],
       properties: {
         recordedMatches: { type: "integer", minimum: 0 },
@@ -94,6 +95,19 @@ export const publicStatsResponseSchema = {
         goalDifference: { type: "integer" },
         winRatePercentage: { type: "number", minimum: 0, maximum: 100 },
         streak: { type: "array", items: { type: "string", enum: ["W", "D", "L"] } },
+        recentForm: {
+          type: "array",
+          maxItems: 5,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["outcome", "opponentName"],
+            properties: {
+              outcome: { type: "string", enum: ["W", "D", "L"] },
+              opponentName: { type: ["string", "null"] },
+            },
+          },
+        },
       },
     },
     players: {
@@ -149,6 +163,10 @@ export interface PublicStatsResponse {
     readonly goalDifference: number;
     readonly winRatePercentage: number;
     readonly streak: readonly ("W" | "D" | "L")[];
+    readonly recentForm: readonly {
+      readonly outcome: "W" | "D" | "L";
+      readonly opponentName: string | null;
+    }[];
   };
   readonly players: readonly PublicPlayerStats[];
   readonly leaderboards: {
@@ -207,6 +225,7 @@ export function adaptPublicStats(
       goalDifference: aggregate.team.goalDifference,
       winRatePercentage: aggregate.team.winRatePercentage,
       streak: aggregate.team.streak,
+      recentForm: aggregate.team.recentForm,
     },
     players: aggregate.players.map(adaptPlayer),
     leaderboards: {

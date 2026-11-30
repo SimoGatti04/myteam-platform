@@ -101,6 +101,7 @@ class FakePool implements StatsPool {
           id: "match-win",
           season_id: "season-1",
           competition_id: "league-1",
+          opponent_name: "Grb Calcio",
           is_official: true,
           status: "completed",
           scheduled_at: "2026-10-10T15:00:00.000Z",
@@ -135,6 +136,7 @@ describe("public stats route", () => {
       assert.equal(body.scope.includeFriendlies, false);
       assert.equal(body.scope.status, "completed");
       assert.equal(body.team.recordedMatches, 1);
+      assert.deepEqual(body.team.recentForm, [{ outcome: "W", opponentName: "Grb Calcio" }]);
       assert.equal(body.players[0].recordedAppearances, 1);
       assert.equal(body.players[0].lineupAppearances, 1);
       assert.equal(body.players[0].goals, 1);
@@ -155,6 +157,7 @@ describe("public stats route", () => {
           "goalsAgainst",
           "goalsFor",
           "losses",
+          "recentForm",
           "recordedMatches",
           "streak",
           "winRatePercentage",

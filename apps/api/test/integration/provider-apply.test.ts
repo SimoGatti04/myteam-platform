@@ -217,6 +217,28 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     );
     assert.deepEqual(admin.rows[0], { source_kind: "admin_entry", retired_at: null });
 
+    const opponentPlaceholder = await pool.query<{ id: string }>(
+      `SELECT id FROM match_events
+       WHERE match_id=$1 AND kind='goal' AND credited_side='opponent'
+         AND source_kind='score_placeholder' AND retired_at IS NULL`,
+      [matchId],
+    );
+    assert.equal(opponentPlaceholder.rowCount, 1);
+    const opponentGoalId = opponentPlaceholder.rows[0]!.id;
+    const correctedOpponentGoal = await app.inject({
+      method: "PATCH",
+      url: `/api/v1/admin/matches/${matchId}/events/${opponentGoalId}`,
+      headers,
+      payload: { period: 2, minute: 6, reason: "minuto rilevato dall'amministratore" },
+    });
+    assert.equal(correctedOpponentGoal.statusCode, 200, correctedOpponentGoal.payload);
+    assert.deepEqual(
+      (({ side, period, minute, player, assist }) => ({ side, period, minute, player, assist }))(
+        correctedOpponentGoal.json(),
+      ),
+      { side: "opponent", period: 2, minute: 6, player: null, assist: null },
+    );
+
     const link = await pool.query<{ internal_id: string }>(
       "SELECT l.internal_id FROM provider_external_links l WHERE l.entity_kind='event' AND l.external_ref='pg1'",
     );
@@ -235,7 +257,7 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     const publicEvents = await pool.query(
       `SELECT 1 FROM (SELECT * FROM match_events WHERE retired_at IS NULL) e WHERE e.match_id=$1`, [matchId],
     );
-    assert.equal(publicEvents.rowCount, 4);
+    assert.equal(publicEvents.rowCount, 5);
 
     // Replay of the same official report must not duplicate events or links.
     const runTwo = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
@@ -244,7 +266,7 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     const activeAfterReplay = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL", [matchId],
     );
-    assert.equal(activeAfterReplay.rows[0]!.count, "4");
+    assert.equal(activeAfterReplay.rows[0]!.count, "5");
     const links = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM provider_external_links WHERE entity_kind='event'", [],
     );
@@ -256,7 +278,7 @@ test("A4.5 apply: official provider results apply while events stay candidates a
        VALUES ($1,$2,'a45-admin','ios-1',$3)`,
       [randomUUID(), matchId, "a".repeat(64)],
     );
-    phase = { ...phase, score: { team: 4, opponent: 1 } };
+    phase = { ...phase, score: { team: 4, opponent: 2 } };
     const runBlocked = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
     const blocked = await service.executeSyncRun("a45-admin", runBlocked.runId);
     assert.equal(blocked.state, "completed");
@@ -275,10 +297,22 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     const runReleased = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
     const released = await service.executeSyncRun("a45-admin", runReleased.runId);
     assert.equal(released.state, "completed");
-    const updated = await pool.query<{ team_score: number }>(
-      "SELECT team_score FROM match_results WHERE match_id=$1", [matchId],
+    const updated = await pool.query<{ team_score: number; opponent_score: number }>(
+      "SELECT team_score, opponent_score FROM match_results WHERE match_id=$1", [matchId],
     );
-    assert.equal(updated.rows[0]!.team_score, 4);
+    assert.deepEqual(updated.rows[0], { team_score: 4, opponent_score: 2 });
+    const preservedCorrection = await pool.query<{
+      source_kind: string; period: number | null; minute: number | null;
+      scorer_subject_id: string | null; retired_at: Date | null;
+    }>(
+      `SELECT source_kind, period, minute, scorer_subject_id, retired_at
+       FROM match_events WHERE id=$1`,
+      [opponentGoalId],
+    );
+    assert.deepEqual(preservedCorrection.rows[0], {
+      source_kind: "admin_correction", period: 2, minute: 6,
+      scorer_subject_id: null, retired_at: null,
+    });
 
     // Unofficial report: zero sport mutations.
     phase = { officiality: "unconfirmed", score: { team: 9, opponent: 9 }, goals: [], yellowCards: [] };
@@ -288,15 +322,15 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     const untouched = await pool.query<{ team_score: number; opponent_score: number }>(
       "SELECT team_score, opponent_score FROM match_results WHERE match_id=$1", [matchId],
     );
-    assert.deepEqual(untouched.rows[0], { team_score: 4, opponent_score: 1 });
+    assert.deepEqual(untouched.rows[0], { team_score: 4, opponent_score: 2 });
     const stillActive = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind <> 'score_placeholder'", [matchId],
     );
-    assert.equal(stillActive.rows[0]!.count, "4");
+    assert.equal(stillActive.rows[0]!.count, "5");
     const stillPlaceholder = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind = 'score_placeholder'", [matchId],
     );
-    assert.equal(stillPlaceholder.rows[0]!.count, "1");
+    assert.equal(stillPlaceholder.rows[0]!.count, "2");
   } finally {
     if (app) await app.close();
     if (pool) { await pool.end(); }

@@ -647,9 +647,9 @@ export const MatchEventSchema = Type.Object(
 
 export const AdminMatchEventsSchema = Type.Array(MatchEventSchema);
 
-export const MatchEventAttributionRequestSchema = Type.Object(
+export const MatchEventCorrectionRequestSchema = Type.Object(
   {
-    subjectId: UuidSchema,
+    subjectId: Type.Optional(UuidSchema),
     period: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
     minute: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 120 }), Type.Null()])),
     assistSubjectId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
@@ -657,6 +657,9 @@ export const MatchEventAttributionRequestSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+
+/** @deprecated Use MatchEventCorrectionRequestSchema. Kept for route/client compatibility. */
+export const MatchEventAttributionRequestSchema = MatchEventCorrectionRequestSchema;
 
 const PublicLiveSportClockSchema = Type.Object({
   sessionId: UuidSchema,
@@ -793,7 +796,9 @@ export type MatchResultSourceKind = Static<typeof MatchResultSourceKindSchema>;
 export type MatchResultDto = Static<typeof MatchResultSchema>;
 export type MatchEventCreateRequest = Static<typeof MatchEventCreateRequestSchema>;
 export type MatchEventDto = Static<typeof MatchEventSchema>;
-export type MatchEventAttributionRequest = Static<typeof MatchEventAttributionRequestSchema>;
+export type MatchEventCorrectionRequest = Static<typeof MatchEventCorrectionRequestSchema>;
+/** @deprecated Use MatchEventCorrectionRequest. */
+export type MatchEventAttributionRequest = MatchEventCorrectionRequest;
 export type AdminMatchEventsDto = Static<typeof AdminMatchEventsSchema>;
 export type PublicMatchScoreboardDto = Static<typeof PublicMatchScoreboardSchema>;
 export type VisibilityOverrideDto = Static<typeof VisibilityOverrideSchema>;

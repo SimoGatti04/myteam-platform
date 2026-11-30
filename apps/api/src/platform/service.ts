@@ -11,7 +11,7 @@ import type {
   MatchCreateRequest,
   MatchDto,
   MatchEventCreateRequest,
-  MatchEventAttributionRequest,
+  MatchEventCorrectionRequest,
   MatchEventDto,
   MatchEventSubtype,
   MatchParticipationDto,
@@ -3840,7 +3840,7 @@ export class PlatformService {
               client, match, eventId, clientEventId, validated.creditedSide, actor, sourceKind,
             )).score
           : null;
-        if (validated.kind === "goal" && validated.teamSide === "team") {
+        if (validated.kind === "goal") {
           await syncScorePlaceholderGoals(client, matchId, actor.subject);
         }
 
@@ -3900,10 +3900,10 @@ export class PlatformService {
     }
   }
 
-  async assignMatchEventPlayer(
+  async correctMatchEvent(
     matchId: string,
     eventId: string,
-    input: MatchEventAttributionRequest,
+    input: MatchEventCorrectionRequest,
     actor: AdminActor,
   ): Promise<MatchEventDto> {
     const reason = textOrNull(input.reason);
@@ -3915,46 +3915,76 @@ export class PlatformService {
       if (!match) throw new DomainError(404, "match_not_found");
 
       const event = (await client.query<{
-        id: string; kind: string; team_side: string; player_id: string | null;
+        id: string; kind: string; team_side: string; source_kind: string; player_id: string | null;
         subject_id: string | null; scorer_subject_id: string | null; period: number | null; minute: number | null;
         assist_subject_id: string | null; assist_player_id: string | null; retired_at: Date | null;
       }>(
-        `SELECT id, kind, team_side, player_id, subject_id, scorer_subject_id, period, minute,
+        `SELECT id, kind, team_side, source_kind, player_id, subject_id, scorer_subject_id, period, minute,
                 assist_subject_id, assist_player_id, retired_at
          FROM match_events WHERE id = $1 AND match_id = $2 FOR UPDATE`,
         [eventId, matchId],
       )).rows[0];
       if (!event) throw new DomainError(404, "match_event_not_found");
       if (event.retired_at !== null) throw new DomainError(409, "match_event_retired");
-      if (event.kind !== "goal" || event.team_side !== "team") {
+      if (event.kind !== "goal" || !["team", "opponent"].includes(event.team_side)) {
         throw new DomainError(409, "match_event_not_assignable");
       }
+      const hasCorrection = input.subjectId !== undefined || input.period !== undefined
+        || input.minute !== undefined || input.assistSubjectId !== undefined;
+      if (!hasCorrection) throw new DomainError(400, "match_event_correction_empty");
+      if (event.team_side === "opponent" && (input.subjectId !== undefined || input.assistSubjectId !== undefined)) {
+        throw new DomainError(409, "match_event_opponent_identity_not_allowed");
+      }
 
-      const lineup = await client.query<{
-        subject_id: string; player_id: string | null; present: boolean;
-      }>(
-        `SELECT e.subject_id, s.player_id, e.present
-         FROM match_lineup_entries e
-         JOIN match_lineup_subjects s ON s.id = e.subject_id AND s.match_id = e.match_id
-         WHERE e.lineup_id = (
-           SELECT id FROM match_lineups WHERE match_id = $1 ORDER BY revision DESC LIMIT 1
-         )`,
-        [matchId],
-      );
+      const needsLineup = event.team_side === "team"
+        && (input.subjectId !== undefined || (input.assistSubjectId !== undefined && input.assistSubjectId !== null));
+      const lineup = needsLineup
+        ? await client.query<{ subject_id: string; player_id: string | null; present: boolean }>(
+            `SELECT e.subject_id, s.player_id, e.present
+             FROM match_lineup_entries e
+             JOIN match_lineup_subjects s ON s.id = e.subject_id AND s.match_id = e.match_id
+             WHERE e.lineup_id = (
+               SELECT id FROM match_lineups WHERE match_id = $1 ORDER BY revision DESC LIMIT 1
+             )`,
+            [matchId],
+          )
+        : { rows: [] as Array<{ subject_id: string; player_id: string | null; present: boolean }> };
       const subjects = new Map(lineup.rows.map((entry) => [entry.subject_id, entry]));
-      const scorer = subjects.get(input.subjectId);
-      if (!scorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
-      const existingScorer = event.scorer_subject_id === scorer.subject_id;
-      if (!scorer.present && !existingScorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
-      const assist = input.assistSubjectId ? subjects.get(input.assistSubjectId) ?? null : null;
-      if (input.assistSubjectId && !assist) {
-        throw new DomainError(409, "goal_assist_not_in_lineup");
+
+      let playerId = event.player_id;
+      let subjectId = event.subject_id;
+      let scorerSubjectId = event.scorer_subject_id;
+      let assistPlayerId = event.assist_player_id;
+      let assistSubjectId = event.assist_subject_id;
+
+      if (input.subjectId !== undefined) {
+        const scorer = subjects.get(input.subjectId);
+        if (!scorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+        const existingScorer = input.subjectId === event.scorer_subject_id || input.subjectId === event.subject_id;
+        if (!scorer.present && !existingScorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+        playerId = scorer.player_id;
+        subjectId = null;
+        scorerSubjectId = scorer.subject_id;
       }
-      const existingAssist = assist !== null && event.assist_subject_id === assist.subject_id;
-      if (assist && !assist.present && !existingAssist) {
-        throw new DomainError(409, "goal_assist_not_in_lineup");
+
+      if (input.assistSubjectId !== undefined) {
+        if (input.assistSubjectId === null) {
+          assistPlayerId = null;
+          assistSubjectId = null;
+        } else {
+          const assist = subjects.get(input.assistSubjectId);
+          if (!assist) throw new DomainError(409, "goal_assist_not_in_lineup");
+          const existingAssist = input.assistSubjectId === event.assist_subject_id;
+          if (!assist.present && !existingAssist) throw new DomainError(409, "goal_assist_not_in_lineup");
+          assistPlayerId = assist.player_id;
+          assistSubjectId = assist.subject_id;
+        }
       }
-      if (assist && assist.subject_id === scorer.subject_id) {
+      const finalScorerSubjectId = scorerSubjectId ?? subjectId;
+      if (assistSubjectId !== null && finalScorerSubjectId === null) {
+        throw new DomainError(409, "goal_assist_requires_scorer");
+      }
+      if (assistSubjectId !== null && assistSubjectId === finalScorerSubjectId) {
         throw new DomainError(409, "goal_assist_must_differ_from_scorer");
       }
 
@@ -3970,22 +4000,54 @@ export class PlatformService {
 
       const period = input.period === undefined ? event.period : input.period;
       const minute = input.minute === undefined ? event.minute : input.minute;
-      const assistSubjectId = input.assistSubjectId === undefined ? event.assist_subject_id : input.assistSubjectId;
-      const assistPlayerId = assistSubjectId === null
-        ? null
-        : subjects.get(assistSubjectId)?.player_id ?? null;
+
+      const valuesChanged = playerId !== event.player_id || subjectId !== event.subject_id
+        || scorerSubjectId !== event.scorer_subject_id || assistPlayerId !== event.assist_player_id
+        || assistSubjectId !== event.assist_subject_id || period !== event.period || minute !== event.minute;
+      if (!valuesChanged) {
+        const unchanged = (await client.query<MatchEventRow>(
+          `SELECT ${MATCH_EVENT_COLUMNS} ${MATCH_EVENT_JOINS} WHERE e.id = $1`,
+          [eventId],
+        )).rows[0];
+        if (!unchanged) throw new Error("Match event hydration returned no row");
+        return matchEventDto(unchanged);
+      }
+
+      const changes = changesBetween(
+        {
+          playerId: event.player_id,
+          subjectId: event.subject_id,
+          scorerSubjectId: event.scorer_subject_id,
+          assistPlayerId: event.assist_player_id,
+          assistSubjectId: event.assist_subject_id,
+          period: event.period,
+          minute: event.minute,
+          sourceKind: event.source_kind,
+        },
+        {
+          playerId,
+          subjectId,
+          scorerSubjectId,
+          assistPlayerId,
+          assistSubjectId,
+          period,
+          minute,
+          sourceKind: "admin_correction",
+        },
+      );
 
       await client.query(
         `UPDATE match_events
-         SET player_id = $2, subject_id = NULL, scorer_subject_id = $3,
-             assist_player_id = $4, assist_subject_id = $5,
-             period = $6, minute = $7,
-             source_kind = 'admin_correction', recorded_by = $8, updated_at = now()
+         SET player_id = $2, subject_id = $3, scorer_subject_id = $4,
+             assist_player_id = $5, assist_subject_id = $6,
+             period = $7, minute = $8,
+             source_kind = 'admin_correction', recorded_by = $9, updated_at = now()
          WHERE id = $1`,
         [
           eventId,
-          scorer.player_id,
-          scorer.subject_id,
+          playerId,
+          subjectId,
+          scorerSubjectId,
           assistPlayerId,
           assistSubjectId,
           period,
@@ -3993,14 +4055,15 @@ export class PlatformService {
           actor.subject,
         ],
       );
-      await appendAudit(client, actor, "match_event", eventId, "assign_player", {
-        scorerSubjectId: { before: event.scorer_subject_id, after: scorer.subject_id },
-        playerId: { before: event.player_id, after: scorer.player_id },
-        assistSubjectId: { before: event.assist_subject_id, after: assistSubjectId },
-        assistPlayerId: { before: event.assist_player_id, after: assistPlayerId },
-        period: { before: event.period, after: period },
-        minute: { before: event.minute, after: minute },
-      }, reason);
+      await appendAudit(
+        client,
+        actor,
+        "match_event",
+        eventId,
+        input.subjectId !== undefined ? "assign_player" : "correct_details",
+        changes,
+        reason,
+      );
       await syncScorePlaceholderGoals(client, matchId, actor.subject);
 
       const hydrated = (await client.query<MatchEventRow>(

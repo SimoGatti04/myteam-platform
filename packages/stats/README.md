@@ -11,6 +11,7 @@ Modulo TypeScript puro e isolato per l'aggregazione statistica di squadra e gioc
   - Gol fatti (GF) e gol subiti (GS), differenza reti.
   - Percentuale di vittorie (`winRatePercentage`).
   - Andamento cronologico e serie (`streak`: `['W', 'D', 'L']`).
+  - Forma recente degli ultimi cinque risultati (`recentForm`), con avversaria associata quando disponibile.
   - Posizione della squadra: inclusa solo se attendibile (`isReliable: true`); omessa se non verificata, senza mai dedurre la classifica generale dai soli incontri della squadra.
 - **Presenze giocatori (Regola di Dominio):**
   - Una presenza scatta **SOLO se il giocatore è effettivamente sceso in campo** (titolare all'avvio, subentrato con minuto registrato, o attestato esplicitamente `playedInMatch: true` dall'admin).

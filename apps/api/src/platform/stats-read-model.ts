@@ -186,6 +186,7 @@ interface MatchRow extends QueryResultRow {
   id: string;
   season_id: string;
   competition_id: string | null;
+  opponent_name: string | null;
   is_official: boolean;
   status: MatchStatus;
   scheduled_at: Date | string | null;
@@ -536,12 +537,29 @@ async function loadStatsSourceWithQueryable(
       `SELECT m.id,
               m.season_id,
               m.competition_id,
+              CASE
+                WHEN c.our_participant_id IS NOT NULL
+                  AND m.home_participant_id = c.our_participant_id
+                  THEN COALESCE(NULLIF(btrim(away_opponent.name), ''), NULLIF(btrim(legacy_opponent.name), ''), away_participant.display_name)
+                WHEN c.our_participant_id IS NOT NULL
+                  AND m.away_participant_id = c.our_participant_id
+                  THEN COALESCE(NULLIF(btrim(home_opponent.name), ''), NULLIF(btrim(legacy_opponent.name), ''), home_participant.display_name)
+                ELSE legacy_opponent.name
+              END AS opponent_name,
               m.is_official,
               m.status,
               m.scheduled_at,
               r.team_score,
               r.opponent_score
        FROM matches m
+       LEFT JOIN competitions c ON c.id = m.competition_id
+       LEFT JOIN competition_participants home_participant
+         ON home_participant.id = m.home_participant_id
+       LEFT JOIN opponents home_opponent ON home_opponent.id = home_participant.opponent_id
+       LEFT JOIN competition_participants away_participant
+         ON away_participant.id = m.away_participant_id
+       LEFT JOIN opponents away_opponent ON away_opponent.id = away_participant.opponent_id
+       LEFT JOIN opponents legacy_opponent ON legacy_opponent.id = m.opponent_id
        LEFT JOIN match_results r ON r.match_id = m.id
        WHERE m.archived_at IS NULL AND m.status = 'completed'
          ${teamProfilePublicationPredicate(scope)}
@@ -765,6 +783,7 @@ async function loadStatsSourceWithQueryable(
     id: row.id,
     seasonId: row.season_id,
     competitionId: row.competition_id,
+    opponentName: row.opponent_name,
     isOfficial: row.is_official,
     status: row.status,
     teamScore: scope === "public" && (visibilityByMatch.get(row.id) ?? []).some((rule) => rule.mode === "hidden"

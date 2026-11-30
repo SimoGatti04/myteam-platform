@@ -20,7 +20,7 @@ import {
   AdminCompetitionParticipantsSchema,
   MatchCreateRequestSchema,
   MatchEventCreateRequestSchema,
-  MatchEventAttributionRequestSchema,
+  MatchEventCorrectionRequestSchema,
   MatchEventSchema,
   MatchParticipationSchema,
   MatchParticipationFactUpsertRequestSchema,
@@ -78,7 +78,7 @@ import type {
   CompetitionCreateRequest,
   MatchCreateRequest,
   MatchEventCreateRequest,
-  MatchEventAttributionRequest,
+  MatchEventCorrectionRequest,
   MatchParticipationFactClearRequest,
   MatchParticipationFactUpsertRequest,
   MatchResultUpsertRequest,
@@ -687,30 +687,39 @@ export function registerPlatformRoutes(
           return reply.code(outcome.created ? 201 : 200).send(outcome.event);
         },
       );
-      admin.patch<{ Params: { id: string; eventId: string }; Body: MatchEventAttributionRequest }>(
-        "/matches/:id/events/:eventId/attribution",
-        {
-          schema: {
-            params: {
-              type: "object",
-              required: ["id", "eventId"],
-              properties: {
-                id: { type: "string", format: "uuid" },
-                eventId: { type: "string", format: "uuid" },
-              },
-              additionalProperties: false,
+      const eventCorrectionOptions = {
+        schema: {
+          params: {
+            type: "object",
+            required: ["id", "eventId"],
+            properties: {
+              id: { type: "string", format: "uuid" },
+              eventId: { type: "string", format: "uuid" },
             },
-            body: MatchEventAttributionRequestSchema,
-            response: { 200: MatchEventSchema, ...errorResponses },
+            additionalProperties: false,
           },
+          body: MatchEventCorrectionRequestSchema,
+          response: { 200: MatchEventSchema, ...errorResponses },
         },
-        async (request) =>
-          service.assignMatchEventPlayer(
-            request.params.id,
-            request.params.eventId,
-            request.body,
-            requireActor(request),
-          ),
+      };
+      const correctMatchEvent = async (
+        request: FastifyRequest<{ Params: { id: string; eventId: string }; Body: MatchEventCorrectionRequest }>,
+      ) => service.correctMatchEvent(
+        request.params.id,
+        request.params.eventId,
+        request.body,
+        requireActor(request),
+      );
+      admin.patch<{ Params: { id: string; eventId: string }; Body: MatchEventCorrectionRequest }>(
+        "/matches/:id/events/:eventId",
+        eventCorrectionOptions,
+        correctMatchEvent,
+      );
+      // Existing Web clients may still call this path; both routes share the same correction.
+      admin.patch<{ Params: { id: string; eventId: string }; Body: MatchEventCorrectionRequest }>(
+        "/matches/:id/events/:eventId/attribution",
+        eventCorrectionOptions,
+        correctMatchEvent,
       );
 
       admin.get<{ Params: { id: string } }>(

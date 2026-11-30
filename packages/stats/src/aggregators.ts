@@ -77,6 +77,7 @@ export function aggregateTeamStats(
   let goalsFor = 0;
   let goalsAgainst = 0;
   const streak: ("W" | "D" | "L")[] = [];
+  const recentForm: Array<{ outcome: "W" | "D" | "L"; opponentName: string | null }> = [];
 
   for (const match of eligibleMatches) {
     const outcome = getMatchOutcome(match.teamScore, match.opponentScore);
@@ -89,6 +90,7 @@ export function aggregateTeamStats(
     else if (outcome === "L") losses++;
 
     streak.push(outcome);
+    recentForm.push({ outcome, opponentName: match.opponentName ?? null });
 
     goalsFor += Math.max(0, match.teamScore ?? 0);
     goalsAgainst += Math.max(0, match.opponentScore ?? 0);
@@ -115,6 +117,7 @@ export function aggregateTeamStats(
     goalDifference,
     winRatePercentage,
     streak,
+    recentForm: recentForm.slice(-5),
     standingPosition,
     totalTeamsInStanding,
   };

@@ -58,6 +58,11 @@ a hostile `publishedOnly=false`.
   Shared winners are preserved. Historical admin awards are not modeled yet.
 - W/D/L and GF/GS are computed only for completed matches with a result; missing
   results do not invent a score.
+- `team.streak` remains the chronological result-only series for compatibility.
+  `team.recentForm` adds the latest five scored results, oldest to newest, as
+  `{ outcome, opponentName }`; the name is the canonical public opponent name
+  when available and `null` when the opponent identity is not registered.
+  Hidden results and unpublished matches do not appear in this list.
 
 ## Current data gaps
 

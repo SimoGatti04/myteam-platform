@@ -79,6 +79,8 @@ export interface StatMatch {
   readonly id: string;
   readonly seasonId: string;
   readonly competitionId?: string | null;
+  /** Public display name of the opposing team, when the match has one. */
+  readonly opponentName?: string | null;
   readonly isOfficial: boolean;
   readonly status: MatchStatus;
   readonly teamScore?: number | null;
@@ -172,6 +174,11 @@ export interface TeamStatsSummary {
   readonly winRatePercentage: number;
   /** Serie/andamento cronologico delle gare (es. ['W', 'D', 'L', ...]) */
   readonly streak: readonly ("W" | "D" | "L")[];
+  /** Ultimi cinque esiti in ordine cronologico, con nome avversario se disponibile. */
+  readonly recentForm: readonly {
+    readonly outcome: "W" | "D" | "L";
+    readonly opponentName: string | null;
+  }[];
   /** Posizione della NOSTRA squadra (se disponibile e affidabile) */
   readonly standingPosition?: number | null;
   /** Numero totale squadre nel girone/classifica (se disponibile e affidabile) */

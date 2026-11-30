@@ -103,6 +103,11 @@ describe("Pure Stats Aggregations Module", () => {
       assert.equal(stats.winRatePercentage, 33.33);
       // Andamento cronologico per data: Match 1 (10 Ott), Match 2 (17 Ott), Match 6 (24 Ott) -> W, D, L
       assert.deepEqual(stats.streak, ["W", "D", "L"]);
+      assert.deepEqual(stats.recentForm, [
+        { outcome: "W", opponentName: null },
+        { outcome: "D", opponentName: null },
+        { outcome: "L", opponentName: null },
+      ]);
     });
 
     it("include amichevoli nei totali di squadra quando richiesto esplicitamente", () => {

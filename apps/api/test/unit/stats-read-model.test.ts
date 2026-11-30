@@ -96,6 +96,7 @@ const MATCH_WIN = {
   id: "match-win",
   season_id: "season-1",
   competition_id: "league-1",
+  opponent_name: "Grb Calcio",
   is_official: true,
   status: "completed",
   scheduled_at: "2026-10-10T15:00:00.000Z",
@@ -194,6 +195,7 @@ describe("Stats SQL read model", () => {
 
     assert.equal(source.matches.length, 1);
     assert.equal(source.matches[0]?.status, "completed");
+    assert.equal(source.matches[0]?.opponentName, "Grb Calcio");
     assert.equal(source.matches[0]?.rosterCoverage, "result_only");
     assert.deepEqual(source.matches[0]?.rosterEntries, []);
     assert.equal(source.matches[0]?.events?.[0]?.player?.id, "player-1");
@@ -329,6 +331,7 @@ describe("Stats SQL read model", () => {
 
     assert.equal(result.aggregate.team.matchesPlayed, 1);
     assert.equal(result.aggregate.team.goalsFor, 2);
+    assert.deepEqual(result.aggregate.team.recentForm, [{ outcome: "W", opponentName: "Grb Calcio" }]);
     assert.equal(result.quality.completedMatchesRead, 2);
     assert.equal(result.quality.matchesWithResult, 1);
     assert.equal(result.quality.matchesMissingResult, 1);
