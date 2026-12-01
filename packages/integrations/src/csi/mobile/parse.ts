@@ -37,10 +37,10 @@ function resultFacts(record: RecordValue, path: string, diagnostics: Diagnostic[
     return { officialResult: null, reportedResult: null, resultOfficiality };
   }
   const reportedResult = { homeScore: home, awayScore: away };
-  // Only the explicit marker promotes a score into the Core. Keep a valid
-  // provisional score in the normalized snapshot for the protected Admin view.
+  // Keep the numeric score whenever CSI exposes it. The Core can publish it
+  // provisionally while retaining the officiality marker as provenance.
   if (officialMarker !== 1) {
-    addDiagnostic(diagnostics, "mobile_result_not_official_ignored", path);
+    addDiagnostic(diagnostics, "mobile_result_provisional", path);
     return { officialResult: null, reportedResult, resultOfficiality };
   }
   return { officialResult: reportedResult, reportedResult, resultOfficiality };

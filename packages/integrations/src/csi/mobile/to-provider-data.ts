@@ -24,7 +24,7 @@ export interface MobileFactsToProviderInput {
 
 export interface MobileProviderFact {
   readonly matchRef: string;
-  /** Core status attested by the source; completed requires an official result. */
+  /** Core status attested by the source; a complete reported score marks it completed. */
   readonly status?: "scheduled" | "completed";
   readonly matchdayPhase?: "andata" | "ritorno";
   readonly matchdayNumber?: number;
@@ -317,8 +317,8 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       }
       const resultOfficiality = match.resultOfficiality;
       officialityByMatch[ref] = resultOfficiality;
-      // A complete snapshot carries schedule facts for every match. Only an
-      // explicitly official result is eligible to change the Core score/events.
+      // A complete snapshot carries schedule facts for every match. Numeric
+      // reported scores are applied with officiality preserved in provenance.
       facts.push({
         matchRef: ref,
         ...(entry.status === "unknown" ? {} : { status: entry.status }),
@@ -331,13 +331,13 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
         ...(venueValue === null ? {} : { venue: venueValue }),
         playedOn,
         officiality: resultOfficiality === "confirmed" ? "confirmed" : resultOfficiality === "unconfirmed" ? "unconfirmed" : "unknown",
-        score: match.officialResult === null ? null : {
+        score: match.reportedResult === null ? null : {
           homeRef, awayRef,
-          homeScore: match.officialResult.homeScore,
-          awayScore: match.officialResult.awayScore,
+          homeScore: match.reportedResult.homeScore,
+          awayScore: match.reportedResult.awayScore,
         },
         manifest: {
-          score: match.officialResult === null ? "unsupported" : "complete",
+          score: match.reportedResult === null ? "unsupported" : "complete",
           goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported",
         },
         events: { goal: [], yellow_card: [], red_card: [] },

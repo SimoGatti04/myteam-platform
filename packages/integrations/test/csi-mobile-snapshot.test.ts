@@ -86,7 +86,7 @@ test("flips score orientation for away matches", () => {
 test("a non-official score marker never produces a result", () => {
   const parsed = parseMobileMatchdays({ giornate_list: { "1": { incontri_list: [rawMatch({ _RisultatoUfficialeInserito: 0 })] } } });
   assert.ok(parsed.data);
-  assert.ok(parsed.diagnostics.some((item) => item.code === "mobile_result_not_official_ignored"));
+  assert.ok(parsed.diagnostics.some((item) => item.code === "mobile_result_provisional"));
   const result = mobileMatchdaysToSnapshot({ ...base, matchdays: parsed.data });
   assert.ok(result.snapshot);
   assert.equal(result.snapshot.matches[0]!.result, null);

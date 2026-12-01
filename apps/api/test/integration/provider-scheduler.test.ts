@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Pool } from "pg";
+import { encodeCsiMobileRef } from "@myteam/integrations";
 import { applyMigrations } from "../../src/persistence/migrate.js";
 import { ProviderScheduler } from "../../src/platform/providers/provider-scheduler.js";
 import { assertSafeIntegrationDatabaseUrl } from "../helpers/integration-database-safety.js";
@@ -10,7 +11,7 @@ const enabled = process.env.REQUIRE_POSTGRES_INTEGRATION === "1";
 const url = process.env.TEST_DATABASE_URL;
 if (enabled) assertSafeIntegrationDatabaseUrl(url);
 
-test("A4 scheduler is a hold no-op, dedups hourly runs and skips archived seasons", {
+test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived seasons", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -36,10 +37,26 @@ test("A4 scheduler is a hold no-op, dedups hourly runs and skips archived season
         `INSERT INTO provider_bindings
           (id, competition_id, provider_id, source_ref, our_external_participant_ref,
            bound_at_utc, cutoff_at_utc, actor_subject, request_id)
-         VALUES ($1, $2, 'csi-mobile', '{}'::jsonb, 'us', transaction_timestamp(), transaction_timestamp(), 'admin', $3)`,
+         VALUES ($1, $2, 'stub-provider', '{}'::jsonb, 'us', transaction_timestamp(), transaction_timestamp(), 'admin', $3)`,
         [randomUUID(), target, randomUUID()],
       );
     }
+
+    const csiCompetition = randomUUID();
+    await pool.query("INSERT INTO competitions (id,name,category,is_official,season_id) VALUES ($1,'CSI','league',true,$2)", [csiCompetition, activeSeason]);
+    const csiBinding = randomUUID();
+    const scopedRef = encodeCsiMobileRef({
+      kind: "group", code: "G1",
+      parent: { kind: "competition", code: "L1",
+        parent: { kind: "sport", code: "F5", parent: { kind: "committee", code: "MI" } } },
+    });
+    await pool.query(
+      `INSERT INTO provider_bindings
+        (id, competition_id, provider_id, source_ref, our_external_participant_ref,
+         bound_at_utc, cutoff_at_utc, actor_subject, request_id)
+       VALUES ($1, $2, 'csi-mobile', $3::jsonb, 'us', transaction_timestamp(), transaction_timestamp(), 'admin', $4)`,
+      [csiBinding, csiCompetition, JSON.stringify({ ref: scopedRef }), randomUUID()],
+    );
 
     const hold = new ProviderScheduler(pool, { networkEnabled: false, offlineProviderIds: new Set() },
       () => new Date("2026-11-20T10:15:00.000Z"));
@@ -64,14 +81,21 @@ test("A4 scheduler is a hold no-op, dedups hourly runs and skips archived season
     assert.equal(afterCampaignHold.rows[0]!.count, 0, "a manual campaign never schedules background runs");
 
     const live = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
-      () => new Date("2026-11-20T10:15:00.000Z"));
-    const first = await live.runOnce();
+      () => new Date("2026-11-20T21:59:00.000Z"));
+    const before23 = await live.runOnce();
+    assert.deepEqual(before23, { hold: false, examined: 0, scheduled: 0, skipped: 0 },
+      "Europe/Rome 22:59 must not start the daily sync");
+
+    const at23 = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
+      () => new Date("2026-11-20T22:00:00.000Z"));
+    const first = await at23.runOnce();
     assert.equal(first.hold, false);
-    assert.equal(first.examined, 1, "archived season bindings are never scheduled");
+    assert.equal(first.examined, 2, "archived season bindings are never scheduled");
     assert.equal(first.scheduled, 1);
-    const second = await live.runOnce();
+    assert.equal(first.skipped, 1, "the generic network opt-in never schedules CSI without its exact campaign");
+    const second = await at23.runOnce();
     assert.equal(second.scheduled, 0);
-    assert.equal(second.skipped, 1);
+    assert.equal(second.skipped, 2);
     const runs = await pool.query<{ trigger: string; state: string; binding_id: string }>(
       "SELECT trigger, state, binding_id FROM provider_sync_runs",
     );
@@ -79,9 +103,33 @@ test("A4 scheduler is a hold no-op, dedups hourly runs and skips archived season
     assert.equal(runs.rows[0]!.trigger, "scheduled");
     assert.equal(runs.rows[0]!.state, "pending");
 
-    const nextHour = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
-      () => new Date("2026-11-20T11:15:00.000Z"));
-    assert.equal((await nextHour.runOnce()).scheduled, 0, "an in-flight run still blocks a second one");
+    const csiCampaignPolicy = {
+      enabled: true as const,
+      campaignId: "daily-csi-campaign",
+      scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" },
+      operations: ["snapshot"] as const,
+      expiresAt: "2030-11-22T13:00:00.000Z",
+      automaticSync: true,
+    };
+    const csiDaily = new ProviderScheduler(pool, {
+      networkEnabled: false, offlineProviderIds: new Set(), csiMobileCampaignPolicy: csiCampaignPolicy,
+    }, () => new Date("2026-11-20T22:00:00.000Z"));
+    assert.equal((await csiDaily.runOnce()).scheduled, 1, "only the campaign's exact CSI binding is scheduled");
+    assert.equal((await csiDaily.runOnce()).scheduled, 0, "the same CSI binding runs at most once that local day");
+    const csiRuns = await pool.query<{ binding_id: string; dedup_key: string }>(
+      "SELECT binding_id, dedup_key FROM provider_sync_runs WHERE binding_id=$1",
+      [csiBinding],
+    );
+    assert.deepEqual(csiRuns.rows, [{ binding_id: csiBinding, dedup_key: "scheduled:2026-11-20" }]);
+
+    await pool.query("UPDATE provider_sync_runs SET state='completed', completed_at=clock_timestamp()");
+    const laterSameDay = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
+      () => new Date("2026-11-20T22:15:00.000Z"));
+    assert.equal((await laterSameDay.runOnce()).scheduled, 0, "a completed run still deduplicates the same local day");
+
+    const nextDay = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
+      () => new Date("2026-11-21T22:00:00.000Z"));
+    assert.equal((await nextDay.runOnce()).scheduled, 1, "the next local day gets one scheduled run");
   } finally {
     await pool?.end().catch(() => undefined);
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);

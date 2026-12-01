@@ -1,3 +1,5 @@
+import { CSI_MOBILE_PROVIDER_ID, csiMobileDiscoveryScopeFromRef } from "@myteam/integrations";
+
 /**
  * Server-only, fail-closed policy for one manually operated CSI mobile test
  * campaign. Invalid or expired configuration is treated as HOLD, never as a
@@ -14,7 +16,7 @@ export interface CsiMobileCampaignPolicy {
   };
   readonly operations: readonly ("discover" | "snapshot")[];
   readonly expiresAt: string;
-  readonly automaticSync: false;
+  readonly automaticSync: boolean;
 }
 
 const policyKeys = ["enabled", "campaignId", "scope", "operations", "expiresAt", "automaticSync"];
@@ -37,6 +39,33 @@ export interface CsiMobileGroupScope {
   readonly gruppo: string;
   readonly campionato: string;
   readonly girone: string;
+}
+
+/** A recurring job stays inside the exact CSI group authorized by the campaign. */
+export function csiMobileCampaignAllowsBindingSnapshot(
+  policy: CsiMobileCampaignPolicy | undefined,
+  providerId: string,
+  sourceRef: unknown,
+  now: Date,
+): boolean {
+  if (providerId !== CSI_MOBILE_PROVIDER_ID || !campaignIsActive(policy, now) || !policy.operations.includes("snapshot")) {
+    return false;
+  }
+  const ref = (sourceRef as { ref?: unknown } | null | undefined)?.ref;
+  if (typeof ref !== "string") return false;
+  try {
+    const { envelope, scope } = csiMobileDiscoveryScopeFromRef(ref);
+    if (envelope.kind !== "group" || scope.gruppo === undefined
+      || scope.campionato === undefined || scope.girone === undefined) return false;
+    return csiMobileCampaignAllowsSnapshot(policy, {
+      comitato: scope.comitato,
+      gruppo: scope.gruppo,
+      campionato: scope.campionato,
+      girone: scope.girone,
+    }, now);
+  } catch {
+    return false;
+  }
 }
 
 function campaignIsActive(policy: CsiMobileCampaignPolicy | undefined, now: Date): policy is CsiMobileCampaignPolicy {
@@ -101,7 +130,8 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
   if (!Number.isFinite(expiresAtMs) || new Date(expiresAtMs).toISOString() !== candidate.expiresAt || expiresAtMs <= now.getTime()) {
     return undefined;
   }
-  if (candidate.automaticSync !== false) return undefined;
+  if (typeof candidate.automaticSync !== "boolean") return undefined;
+  if (candidate.automaticSync && !operations.includes("snapshot")) return undefined;
 
   return {
     enabled: true,
@@ -114,6 +144,6 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
     },
     operations: operations as ("discover" | "snapshot")[],
     expiresAt: candidate.expiresAt,
-    automaticSync: false,
+    automaticSync: candidate.automaticSync,
   };
 }

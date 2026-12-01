@@ -257,12 +257,13 @@ async function writeAudit(
   entityId: string,
   operation: string,
   changes: Record<string, unknown>,
+  sourceKind: "external_official" | "external_unofficial" = "external_official",
 ): Promise<void> {
   await client.query(
     `INSERT INTO audit_events
       (id, entity_type, entity_id, operation, source_kind, actor_subject, reason, changes, recorded_at)
-     VALUES ($1, $2, $3, $4, 'external_official', $5, 'provider_apply', $6::jsonb, clock_timestamp())`,
-    [randomUUID(), entityType, entityId, operation, actorSubject, JSON.stringify(changes)],
+     VALUES ($1, $2, $3, $4, $5, $6, 'provider_apply', $7::jsonb, clock_timestamp())`,
+    [randomUUID(), entityType, entityId, operation, sourceKind, actorSubject, JSON.stringify(changes)],
   );
 }
 
@@ -291,7 +292,11 @@ async function writeFieldAuthority(
   input: ApplySnapshotInput,
   matchId: string,
   field: string,
-  options: { preBindingMatch: boolean; hasExistingValue: boolean },
+  options: {
+    preBindingMatch: boolean;
+    hasExistingValue: boolean;
+    sourceKind?: "external_official" | "external_unofficial";
+  },
 ): Promise<"allowed" | "admin_override_protected" | "pre_binding_value_protected"> {
   const current = await client.query<AuthorityRow>(
     `SELECT authority.source_kind, authority.is_admin_override, snapshot.binding_id
@@ -310,15 +315,16 @@ async function writeFieldAuthority(
   if (options.preBindingMatch && options.hasExistingValue && authority?.binding_id !== input.bindingId) {
     return "pre_binding_value_protected";
   }
+  const sourceKind = options.sourceKind ?? "external_official";
   await client.query(
     `INSERT INTO csi_field_authority
       (entity_type, entity_id, field_name, source_kind, source_reference, observed_at, is_admin_override, snapshot_id)
-     VALUES ('match', $1, $2, 'external_official', $3, now(), false, $4)
+     VALUES ('match', $1, $2, $3, $4, now(), false, $5)
      ON CONFLICT (entity_type, entity_id, field_name) DO UPDATE
-       SET source_kind='external_official', source_reference=EXCLUDED.source_reference,
+       SET source_kind=EXCLUDED.source_kind, source_reference=EXCLUDED.source_reference,
            observed_at=EXCLUDED.observed_at, snapshot_id=EXCLUDED.snapshot_id, updated_at=now()
        WHERE csi_field_authority.is_admin_override=false`,
-    [matchId, field, input.snapshotId, input.snapshotId],
+    [matchId, field, sourceKind, input.snapshotId, input.snapshotId],
   );
   return "allowed";
 }
@@ -604,18 +610,18 @@ interface MatchScoreState {
 }
 
 /**
- * Apply an explicitly official provider score. Unconfirmed scores remain
- * candidates in the snapshot; official scores are needed by the standings and
- * public result projection. Admin-owned results always win.
+ * Apply any complete, numeric provider score for immediate public use while
+ * preserving CSI officiality in its source kind. Admin-owned results always win.
  */
-async function applyOfficialProviderScore(
+async function applyProviderScore(
   client: PoolClient,
   input: ApplySnapshotInput,
   context: ApplyState,
   match: MatchScoreState,
   fact: ProviderMatchFacts,
 ): Promise<void> {
-  if (fact.officiality !== "confirmed" || fact.manifest.score !== "complete" || fact.score === null) return;
+  if (fact.manifest.score !== "complete" || fact.score === null) return;
+  const sourceKind = fact.officiality === "confirmed" ? "external_official" : "external_unofficial";
   let target: {
     homeScore: number | null; awayScore: number | null;
     teamScore: number | null; opponentScore: number | null;
@@ -668,13 +674,15 @@ async function applyOfficialProviderScore(
   const stored = await client.query<{
     team_score: number | null; opponent_score: number | null;
     home_score: number | null; away_score: number | null;
+    source_kind: "external_official" | "external_unofficial" | "admin_entry" | "admin_correction";
   }>(
-    "SELECT team_score, opponent_score, home_score, away_score FROM match_results WHERE match_id=$1 FOR UPDATE",
+    "SELECT team_score, opponent_score, home_score, away_score, source_kind FROM match_results WHERE match_id=$1 FOR UPDATE",
     [context.matchId],
   );
   const before = stored.rows[0] ?? null;
   const authority = await writeFieldAuthority(client, input, context.matchId, "result", {
     preBindingMatch: context.preBindingMatch, hasExistingValue: before !== null,
+    sourceKind,
   });
   if (authority !== "allowed") {
     await recordConflict(client, input, context.matchId, "score", authority, {
@@ -687,36 +695,50 @@ async function applyOfficialProviderScore(
     || before.team_score !== target.teamScore
     || before.opponent_score !== target.opponentScore
     || before.home_score !== target.homeScore
-    || before.away_score !== target.awayScore;
-  if (!changed) return;
-  await client.query(
-    `INSERT INTO match_results
-      (match_id, team_score, opponent_score, home_score, away_score, source_kind, recorded_by, source_reference, observed_at)
-     VALUES ($1, $2, $3, $4, $5, 'external_official', $6, $7, now())
-     ON CONFLICT (match_id) DO UPDATE
-       SET team_score=EXCLUDED.team_score, opponent_score=EXCLUDED.opponent_score,
-           home_score=EXCLUDED.home_score, away_score=EXCLUDED.away_score,
-           source_kind='external_official', recorded_by=EXCLUDED.recorded_by,
-           source_reference=EXCLUDED.source_reference, observed_at=EXCLUDED.observed_at,
-           revision=match_results.revision + 1, updated_at=now()`,
-    [context.matchId, target.teamScore, target.opponentScore, target.homeScore, target.awayScore,
-      `provider:${input.providerId}`, input.snapshotId],
-  );
-  await writeAudit(client, input.actorSubject, "match_result", context.matchId, "provider_result_applied", {
-    before: before ? {
-      team: before.team_score, opponent: before.opponent_score,
-      home: before.home_score, away: before.away_score,
-    } : null,
-    after: {
-      team: target.teamScore, opponent: target.opponentScore,
-      home: target.homeScore, away: target.awayScore,
-    },
-    snapshotId: input.snapshotId,
-  });
-  if (target.teamScore !== null) {
-    await syncScorePlaceholderGoals(client, context.matchId, input.actorSubject);
+    || before.away_score !== target.awayScore
+    || before.source_kind !== sourceKind;
+  if (changed) {
+    await client.query(
+      `INSERT INTO match_results
+        (match_id, team_score, opponent_score, home_score, away_score, source_kind, recorded_by, source_reference, observed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+       ON CONFLICT (match_id) DO UPDATE
+         SET team_score=EXCLUDED.team_score, opponent_score=EXCLUDED.opponent_score,
+             home_score=EXCLUDED.home_score, away_score=EXCLUDED.away_score,
+             source_kind=EXCLUDED.source_kind, recorded_by=EXCLUDED.recorded_by,
+             source_reference=EXCLUDED.source_reference, observed_at=EXCLUDED.observed_at,
+             revision=match_results.revision + 1, updated_at=now()`,
+      [context.matchId, target.teamScore, target.opponentScore, target.homeScore, target.awayScore, sourceKind,
+        `provider:${input.providerId}`, input.snapshotId],
+    );
+    await writeAudit(client, input.actorSubject, "match_result", context.matchId, "provider_result_applied", {
+      before: before ? {
+        team: before.team_score, opponent: before.opponent_score,
+        home: before.home_score, away: before.away_score,
+      } : null,
+      after: {
+        team: target.teamScore, opponent: target.opponentScore,
+        home: target.homeScore, away: target.awayScore,
+      },
+      snapshotId: input.snapshotId,
+      officiality: fact.officiality,
+    }, sourceKind);
   }
-  context.applied = true;
+
+  // Keep score-derived goals aligned even when a later daily snapshot repeats
+  // the same score. Admin-corrected events count as detailed goals, so their
+  // period/minute and any player assignment survive placeholder reconciliation.
+  const placeholders = target.teamScore === null
+    ? { inserted: 0, retired: 0 }
+    : await syncScorePlaceholderGoals(client, context.matchId, input.actorSubject);
+  if (placeholders.inserted > 0 || placeholders.retired > 0) {
+    await writeAudit(client, input.actorSubject, "match", context.matchId, "provider_score_goals_synchronized", {
+      snapshotId: input.snapshotId,
+      inserted: placeholders.inserted,
+      retired: placeholders.retired,
+    }, sourceKind);
+  }
+  context.applied = context.applied || changed || placeholders.inserted > 0 || placeholders.retired > 0;
 }
 
 async function applyMatchFact(
@@ -796,9 +818,9 @@ async function applyMatchFact(
       applied: false, conflicts: 0,
     };
     await applyAttestedMatchFields(client, input, fieldContext, fieldState, fact);
-    // Official provider scores feed the standings and public result projection.
-    // Unconfirmed scores stay candidates in the snapshot; Admin corrections win.
-    await applyOfficialProviderScore(client, input, fieldContext, matchRow, fact);
+    // Complete provider scores feed Public/standings; officiality remains in
+    // provenance, and explicit Admin values always win.
+    await applyProviderScore(client, input, fieldContext, matchRow, fact);
     if (fieldContext.applied) {
       await client.query("UPDATE provider_bindings SET last_successful_snapshot_id=$2 WHERE id=$1", [
         input.bindingId, input.snapshotId,

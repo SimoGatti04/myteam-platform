@@ -96,12 +96,38 @@ test("normalizes the complete group with the effective schedule and candidate re
     manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
     events: { goal: [], yellow_card: [], red_card: [] },
   });
+  assert.deepEqual(result.normalizedData.facts?.[1], {
+    matchRef: "match-third-party",
+    status: "completed",
+    scheduledDate: "2026-10-05",
+    scheduledTime: "20:30",
+    playedOn: "2026-10-05",
+    officiality: "unconfirmed",
+    score: { homeRef: "30", awayRef: "40", homeScore: 3, awayScore: 1 },
+    manifest: { score: "complete", goal: "unsupported", yellow_card: "unsupported", red_card: "unsupported" },
+    events: { goal: [], yellow_card: [], red_card: [] },
+  });
   assert.deepEqual(result.normalizedData.officiality.byMatch, {
     "match-own": "confirmed", "match-third-party": "unconfirmed",
   });
   assert.equal(result.normalizedData.provenance.sourceSurface, "mobile-api");
   assert.equal(result.normalizedData.sourceReference, "csi-mobile-api:incontro_list:0001/C001/G01/F");
   assert.equal(result.stats.matches, 2);
+});
+
+test("keeps numeric CSI scores even when the officiality marker is missing", () => {
+  const result = mobileFactsToProviderNormalizedData({
+    ...base,
+    matchdays: parsed([match("m-unknown-officiality", "10", "20", { _RisultatoUfficialeInserito: null })]),
+  });
+
+  assert.equal(result.validAcquisition, true);
+  assert.equal(result.stats.officialResults, 0);
+  assert.equal(result.normalizedData.facts?.[0]?.officiality, "unknown");
+  assert.deepEqual(result.normalizedData.facts?.[0]?.score, {
+    homeRef: "10", awayRef: "20", homeScore: 3, awayScore: 1,
+  });
+  assert.equal(result.normalizedData.facts?.[0]?.manifest.score, "complete");
 });
 
 test("does not mark calendar complete when coverage is unknown or a match references an uncatalogued participant", () => {

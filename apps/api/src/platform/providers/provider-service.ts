@@ -23,12 +23,17 @@ import { isPostgresErrorCode } from "../errors.js";
 import { DomainError } from "../errors.js";
 import type { AdminActor } from "../auth.js";
 import {
-  CSI_MOBILE_NORMALIZATION_VERSION,
   CSI_MOBILE_PROVIDER_ID,
+  CSI_MOBILE_NORMALIZATION_VERSION,
   csiMobileDiscoveryScopeFromRef,
   isUsableCsiCrestUrl,
 } from "@myteam/integrations";
-import { csiMobileCampaignAllowsDiscovery, csiMobileCampaignAllowsSnapshot, type CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
+import {
+  csiMobileCampaignAllowsBindingSnapshot,
+  csiMobileCampaignAllowsDiscovery,
+  csiMobileCampaignAllowsSnapshot,
+  type CsiMobileCampaignPolicy,
+} from "../csi-mobile-campaign.js";
 import { isValidIanaTimeZone } from "./provider-cutoff.js";
 import { applyConflictResolution, applyProviderSnapshot } from "./provider-apply.js";
 
@@ -57,30 +62,6 @@ export interface ProviderAccessPolicy {
  * when a manual run is queued and again when the run is executed, so an expired
  * or replaced campaign cannot keep a queued acquisition alive.
  */
-export function csiMobileCampaignAllowsBindingSnapshot(
-  policy: CsiMobileCampaignPolicy | undefined,
-  providerId: string,
-  sourceRef: unknown,
-  now: Date,
-): boolean {
-  if (providerId !== CSI_MOBILE_PROVIDER_ID || policy === undefined) return false;
-  const ref = (sourceRef as { ref?: unknown } | null | undefined)?.ref;
-  if (typeof ref !== "string") return false;
-  try {
-    const { envelope, scope } = csiMobileDiscoveryScopeFromRef(ref);
-    if (envelope.kind !== "group" || scope.gruppo === undefined
-      || scope.campionato === undefined || scope.girone === undefined) return false;
-    return csiMobileCampaignAllowsSnapshot(policy, {
-      comitato: scope.comitato,
-      gruppo: scope.gruppo,
-      campionato: scope.campionato,
-      girone: scope.girone,
-    }, now);
-  } catch {
-    return false;
-  }
-}
-
 const iso = (value: Date | string | null): string | null =>
   value === null ? null : value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 

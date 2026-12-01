@@ -70,16 +70,20 @@ const pollTimer = setInterval(() => {
     .finally(() => { processingPolls = false; });
 }, 1000);
 pollTimer.unref();
-// A4: the provider job runs only when network acquisitions are enabled; under
-// the current HOLD it never attempts an acquisition (see ProviderScheduler).
-const providerScheduler = config.providerNetworkEnabled && config.csiMobileCampaignPolicy === undefined
+// Generic provider scheduling needs the global opt-in. CSI scheduling instead
+// needs the exact server-side campaign explicitly marked for automatic sync.
+const providerScheduler = (config.providerNetworkEnabled && config.csiMobileCampaignPolicy === undefined)
+  || config.csiMobileCampaignPolicy?.automaticSync === true
   ? new ProviderScheduler(
       pool,
-      { networkEnabled: true, offlineProviderIds: new Set() },
+      {
+        networkEnabled: config.providerNetworkEnabled,
+        offlineProviderIds: new Set(),
+        ...(config.csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy: config.csiMobileCampaignPolicy }),
+        csiMobileCooldownSeconds: config.csiMobileCooldownSeconds,
+      },
       () => new Date(),
       async (runId) => {
-        // The download/apply path only exists when network access is enabled;
-        // under HOLD this scheduler is never constructed.
         if (providerService) await providerService.executeSyncRun("provider-scheduler", runId);
       },
     )
@@ -91,7 +95,7 @@ const providerTimer = setInterval(() => {
   void providerScheduler.runOnce()
     .catch((error: unknown) => app.log.error(error, "Provider scheduler tick failed"))
     .finally(() => { providerTickRunning = false; });
-}, 60_000);
+}, 15_000);
 providerTimer.unref();
 app.addHook("onClose", async () => {
   clearInterval(pollTimer);

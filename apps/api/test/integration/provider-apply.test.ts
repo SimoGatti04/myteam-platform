@@ -59,6 +59,7 @@ function buildAdapter(phase: () => PhaseFacts | null): ProviderAdapter {
                 facts: [
                   {
                     matchRef: "m2",
+                    ...(facts ? { status: "completed" } : {}),
                     playedAtUtc,
                     officiality: facts.officiality,
                     score: facts.score,
@@ -110,6 +111,10 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     });
     assert.equal(season.statusCode, 201, season.payload);
     const seasonId = season.json<{ id: string }>().id;
+    await pool.query(
+      "INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES (1,'MAPI',$1,clock_timestamp())",
+      [seasonId],
+    );
 
     const snapshot = await app.inject({
       method: "POST", url: "/api/v1/admin/integrations/providers/stub-mobile/snapshots", headers,
@@ -251,6 +256,7 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     assert.deepEqual(authority.rows.map((row) => [row.field_name, row.source_kind]), [
       ["playedAtUtc", "external_official"],
       ["result", "external_official"],
+      ["status", "external_official"],
     ]);
 
     // Candidate event matching never changes the public Core event stream.
@@ -314,15 +320,26 @@ test("A4.5 apply: official provider results apply while events stay candidates a
       scorer_subject_id: null, retired_at: null,
     });
 
-    // Unofficial report: zero sport mutations.
+    // A provisional numeric result is published with its officiality retained.
     phase = { officiality: "unconfirmed", score: { team: 9, opponent: 9 }, goals: [], yellowCards: [] };
     const runUnofficial = await service.syncNow({ subject: "a45-admin" }, importedBody.competitionId, { requestId: randomUUID() });
     const unofficial = await service.executeSyncRun("a45-admin", runUnofficial.runId);
     assert.equal(unofficial.state, "completed");
-    const untouched = await pool.query<{ team_score: number; opponent_score: number }>(
-      "SELECT team_score, opponent_score FROM match_results WHERE match_id=$1", [matchId],
+    const acceptedProvisional = await pool.query<{ team_score: number; opponent_score: number; source_kind: string }>(
+      "SELECT team_score, opponent_score, source_kind FROM match_results WHERE match_id=$1", [matchId],
     );
-    assert.deepEqual(untouched.rows[0], { team_score: 4, opponent_score: 2 });
+    assert.deepEqual(acceptedProvisional.rows[0], {
+      team_score: 9, opponent_score: 9, source_kind: "external_unofficial",
+    });
+    const preservedAfterResultSync = await pool.query<{
+      source_kind: string; period: number | null; minute: number | null; retired_at: Date | null;
+    }>(
+      "SELECT source_kind, period, minute, retired_at FROM match_events WHERE id=$1",
+      [opponentGoalId],
+    );
+    assert.deepEqual(preservedAfterResultSync.rows[0], {
+      source_kind: "admin_correction", period: 2, minute: 6, retired_at: null,
+    }, "result synchronization must retain the Admin's period and minute correction");
     const stillActive = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind <> 'score_placeholder'", [matchId],
     );
@@ -330,7 +347,28 @@ test("A4.5 apply: official provider results apply while events stay candidates a
     const stillPlaceholder = await pool.query<{ count: string }>(
       "SELECT count(*)::text FROM match_events WHERE match_id=$1 AND retired_at IS NULL AND source_kind = 'score_placeholder'", [matchId],
     );
-    assert.equal(stillPlaceholder.rows[0]!.count, "2");
+    assert.equal(stillPlaceholder.rows[0]!.count, "14");
+    const goalTotalsBySide = await pool.query<{ credited_side: string; count: string }>(
+      `SELECT credited_side, count(*)::text
+       FROM match_events
+       WHERE match_id=$1 AND kind='goal' AND retired_at IS NULL
+       GROUP BY credited_side`,
+      [matchId],
+    );
+    assert.deepEqual(
+      Object.fromEntries(goalTotalsBySide.rows.map((row) => [row.credited_side, row.count])),
+      { team: "9", opponent: "9" },
+      "a provisional provider score must create unattributed goals for both sides",
+    );
+    const publicScoreboard = await app.inject({
+      method: "GET", url: `/api/v1/public/matches/${matchId}/scoreboard`,
+    });
+    assert.equal(publicScoreboard.statusCode, 200, publicScoreboard.payload);
+    const publicScoreboardBody = publicScoreboard.json<{
+      teamScore: number; opponentScore: number; events: Array<{ kind: string }>;
+    }>();
+    assert.deepEqual([publicScoreboardBody.teamScore, publicScoreboardBody.opponentScore], [9, 9]);
+    assert.equal(publicScoreboardBody.events.filter((event) => event.kind === "goal").length, 18);
   } finally {
     if (app) await app.close();
     if (pool) { await pool.end(); }

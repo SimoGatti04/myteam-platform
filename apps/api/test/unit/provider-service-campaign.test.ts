@@ -4,11 +4,13 @@ import { encodeCsiMobileRef, CSI_MOBILE_PROVIDER_ID, type ProviderAdapter } from
 import type { Pool } from "pg";
 import {
   ProviderService,
-  csiMobileCampaignAllowsBindingSnapshot,
   type ProviderRegistryPort,
 } from "../../src/platform/providers/provider-service.js";
 import { DomainError } from "../../src/platform/errors.js";
-import type { CsiMobileCampaignPolicy } from "../../src/platform/csi-mobile-campaign.js";
+import {
+  csiMobileCampaignAllowsBindingSnapshot,
+  type CsiMobileCampaignPolicy,
+} from "../../src/platform/csi-mobile-campaign.js";
 
 const now = new Date("2026-11-23T12:00:00.000Z");
 const committeeRef = encodeCsiMobileRef({ kind: "committee", code: "024" });
