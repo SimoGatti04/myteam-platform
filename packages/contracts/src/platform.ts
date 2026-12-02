@@ -652,6 +652,7 @@ export const MatchEventCorrectionRequestSchema = Type.Object(
     subjectId: Type.Optional(UuidSchema),
     period: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
     minute: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 120 }), Type.Null()])),
+    second: Type.Optional(Type.Integer({ minimum: 0, maximum: 59 })),
     assistSubjectId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
     reason: Type.Optional(Type.String({ maxLength: 500 })),
   },
@@ -683,12 +684,6 @@ export const PublicMatchScoreboardSchema = Type.Object(
     awayScore: Type.Union([Type.Integer({ minimum: 0, maximum: 99 }), Type.Null()]),
     clock: Type.Union([PublicLiveSportClockSchema, Type.Null()]),
     events: Type.Array(MatchEventSchema),
-    incompleteCategories: Type.Array(Type.Union([
-      Type.Literal("result"), Type.Literal("clock"), Type.Literal("lineup"),
-      Type.Literal("participation"), Type.Literal("goals"), Type.Literal("cards"),
-      Type.Literal("substitutions"), Type.Literal("standings"),
-      Type.Literal("recognitions"), Type.Literal("media"),
-    ])),
   },
   { additionalProperties: false },
 );
@@ -702,7 +697,7 @@ export const VisibilityCategorySchema = Type.Union([
   Type.Literal("substitutions"), Type.Literal("standings"),
   Type.Literal("recognitions"), Type.Literal("media"),
 ]);
-export const VisibilityModeSchema = Type.Union([Type.Literal("hidden"), Type.Literal("missing")]);
+export const VisibilityModeSchema = Type.Literal("hidden");
 export const VisibilityOverrideSchema = Type.Object({
   id: UuidSchema, scopeType: VisibilityScopeTypeSchema, scopeId: Type.String(),
   category: VisibilityCategorySchema, subjectId: Type.Union([Type.String(), Type.Null()]),
@@ -911,7 +906,6 @@ export const PollSchema = Type.Object(
     announcedAt: PollNullableDateTime,
     resultVisibility: Type.Union([Type.Literal("hidden"), Type.Literal("full"), Type.Literal("winners")]),
     recognitionMatchIds: Type.Union([Type.Array(UuidSchema), Type.Null()]),
-    recognitionScopeStatus: Type.Union([Type.Literal("captured"), Type.Literal("incomplete_dates"), Type.Null()]),
     coverImageUrl: PollNullableString,
     createdAt: DateTimeSchema,
     updatedAt: DateTimeSchema,
@@ -1046,9 +1040,6 @@ export type PollVoteResponse = Static<typeof PollVoteResponseSchema>;
 export const MatchParticipationStatusSchema = Type.Union([
   Type.Literal("confirmed"), Type.Literal("excluded"), Type.Literal("unknown"),
 ]);
-export const MatchParticipationPrecisionSchema = Type.Union([
-  Type.Literal("known"), Type.Literal("partial"), Type.Literal("provisional"), Type.Literal("unknown"),
-]);
 export const MatchParticipationAdminFactSchema = Type.Object(
   {
     status: MatchParticipationStatusSchema,
@@ -1073,7 +1064,6 @@ export const MatchParticipationEntrySchema = Type.Object(
     status: MatchParticipationStatusSchema,
     minutesPlayedMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
     liveProjectedMs: Type.Union([Type.Integer({ minimum: 0 }), Type.Null()]),
-    minutesPrecision: MatchParticipationPrecisionSchema,
     onPitch: Type.Boolean(),
     adminFact: Type.Union([MatchParticipationAdminFactSchema, Type.Null()]),
   },
@@ -1103,7 +1093,6 @@ export const MatchParticipationFactClearRequestSchema = Type.Object(
 );
 
 export type MatchParticipationStatus = Static<typeof MatchParticipationStatusSchema>;
-export type MatchParticipationPrecision = Static<typeof MatchParticipationPrecisionSchema>;
 export type MatchParticipationEntryDto = Static<typeof MatchParticipationEntrySchema>;
 export type MatchParticipationDto = Static<typeof MatchParticipationSchema>;
 export type MatchParticipationFactUpsertRequest = Static<typeof MatchParticipationFactUpsertRequestSchema>;

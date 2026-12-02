@@ -102,10 +102,10 @@ export interface MobileScopeRef {
 }
 
 /**
- * Partial, provenance-tagged snapshot of the mobile surface.
+ * Provenance-tagged snapshot of facts observed on the mobile surface.
  *
- * It is intentionally *not* `CoreCsiSnapshotV1`: no rank, score, status or
- * officiality is attested by the observed shapes, so none is produced here.
+ * Source fields that are absent, null, or invalid stay distinct during
+ * normalization. The adapter does not invent a value the source did not give.
  */
 export interface MobileCsiSnapshot {
   sourceSurface: "mobile-api";

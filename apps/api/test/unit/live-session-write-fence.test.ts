@@ -6,7 +6,6 @@ import { DomainError } from "../../src/platform/errors.js";
 import { PlatformService } from "../../src/platform/service.js";
 import { replaceMatchLineup } from "../../src/platform/lineups.js";
 import {
-  assertCsiApplyTargetsLiveAllowed,
   assertLiveSportWriteAllowed,
   readLockedActiveLive,
 } from "../../src/persistence/live-session-fence.js";
@@ -151,25 +150,6 @@ test("more than one active LIVE row is a hard invariant failure", async () => {
     isLiveRead(sql) ? { rows: [liveRow(MATCH), liveRow(OTHER_MATCH)], rowCount: 2 } : { rows: [], rowCount: 0 },
   );
   await assert.rejects(readLockedActiveLive(client as unknown as PoolClient), /Multiple active LIVE sessions/);
-});
-
-test("a provider merge targeting the LIVE match is refused entirely; other targets pass", async () => {
-  const blocked = new ScriptedClient((sql) => {
-    if (isLiveRead(sql)) return { rows: [liveRow(MATCH)], rowCount: 1 };
-    if (sql.includes("FROM csi_external_ids")) return { rows: [{ local_id: MATCH }, { local_id: OTHER_MATCH }], rowCount: 2 };
-    return { rows: [], rowCount: 0 };
-  });
-  await assert.rejects(
-    assertCsiApplyTargetsLiveAllowed(blocked as unknown as PoolClient, { seasonId: "s", competitionId: "c", externalMatchIds: ["e1", "e2"] }),
-    (error: unknown) => error instanceof DomainError && error.code === "live_session_owner_required",
-  );
-
-  const unrelated = new ScriptedClient((sql) => {
-    if (isLiveRead(sql)) return { rows: [liveRow(OTHER_MATCH)], rowCount: 1 };
-    if (sql.includes("FROM csi_external_ids")) return { rows: [{ local_id: MATCH }], rowCount: 1 };
-    return { rows: [], rowCount: 0 };
-  });
-  await assertCsiApplyTargetsLiveAllowed(unrelated as unknown as PoolClient, { seasonId: "s", competitionId: "c", externalMatchIds: ["e1"] });
 });
 
 test("legacy sport writes roll back before any mutation when the match owns the LIVE", async (t) => {

@@ -137,9 +137,11 @@ test("E05 wrong nested types or malformed entries fail closed", () => {
   assert.ok(badItems.diagnostics.some((item) => item.code === "mobile_table_info_invalid"));
 });
 
-test("E05 duplicate opaque match codes fail the parent record rather than looking like an empty list", () => {
+test("E05 duplicate opaque match codes retain the first row and skip the duplicate", () => {
   const result = parseMobileTeamDetail({ squadra: { incontri_list: [match(), match()], tabella_info: [] } });
-  assert.equal(result.data, null);
+  assert.ok(result.data);
+  assert.equal(result.data.matches.state, "present");
+  if (result.data.matches.state === "present") assert.equal(result.data.matches.value.length, 1);
   assert.ok(result.diagnostics.some((item) => item.code === "mobile_duplicate_match_code"));
 });
 

@@ -160,31 +160,20 @@ test("A3 recognition eligibility suggests only D5 participation evidence and nev
     assert.equal(matchScope.statusCode, 200, matchScope.body);
     const matchBody = matchScope.json<{
       players: Array<{ id: string; displayName: string }>;
-      coverage: string;
-      warning: string | null;
-      consideredMatchIds: string[];
-      matchesWithParticipation: string[];
-      missingParticipationMatchIds: string[];
     }>();
     assert.deepEqual(matchBody.players.map((player) => player.id), [playerIds[0], playerIds[2]]);
     assert.deepEqual(matchBody.players.map((player) => player.displayName), ["Player A", "Player C"]);
-    assert.equal(matchBody.coverage, "complete");
-    assert.equal(matchBody.warning, null);
-    assert.deepEqual(matchBody.consideredMatchIds, [liveMatchId]);
-    assert.deepEqual(matchBody.matchesWithParticipation, [liveMatchId]);
-    assert.deepEqual(matchBody.missingParticipationMatchIds, []);
+    assert.deepEqual(Object.keys(matchBody), ["players"]);
 
     const periodScope = await eligibility("periodStart=2026-10-01&periodEnd=2026-10-31");
     assert.equal(periodScope.statusCode, 200, periodScope.body);
     const periodBody = periodScope.json<typeof matchBody>();
     assert.deepEqual(periodBody.players, []);
-    assert.equal(periodBody.coverage, "partial");
-    assert.equal(periodBody.warning, "participation_data_incomplete");
-    assert.deepEqual(periodBody.consideredMatchIds, [silentMatchId]);
+    assert.deepEqual(Object.keys(periodBody), ["players"]);
 
     const emptyPeriod = await eligibility("periodStart=2026-01-01&periodEnd=2026-01-31");
     assert.equal(emptyPeriod.statusCode, 200, emptyPeriod.body);
-    assert.equal(emptyPeriod.json<typeof matchBody>().coverage, "not_available");
+    assert.deepEqual(emptyPeriod.json<typeof matchBody>(), { players: [] });
 
     for (const invalid of [
       `matchId=${liveMatchId}&periodStart=2026-10-01&periodEnd=2026-10-31`,

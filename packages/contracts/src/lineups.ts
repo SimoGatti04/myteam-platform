@@ -143,19 +143,9 @@ export const MatchLineupPatchRequestSchema = Type.Object(
   { additionalProperties: false, minProperties: 2 },
 );
 
-/**
- * Admin-only eligibility projection. `eligiblePlayers` comes exclusively from
- * persisted lineups. `missingLineupMatchIds` makes incomplete source coverage
- * visible to admins so they can complete it before selecting candidates; it
- * must never be exposed through public DTOs.
- */
 export const LineupEligibilitySchema = Type.Object(
   {
     eligiblePlayers: Type.Array(LineupPlayerSchema),
-    consideredMatchIds: Type.Array(UuidSchema),
-    matchesWithLineup: Type.Array(UuidSchema),
-    missingLineupMatchIds: Type.Array(UuidSchema),
-    complete: Type.Boolean(),
   },
   { additionalProperties: false },
 );

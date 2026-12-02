@@ -50,7 +50,6 @@ test("a snapshot-only CSI campaign does not advertise the incomplete discovery-t
     campaignId: "snapshot-only-test",
     scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
     operations: ["snapshot"] as const,
-    expiresAt: "2030-11-22T13:00:00.000Z",
     automaticSync: false as const,
   };
   const registry = createBootProviderRegistry({
@@ -106,8 +105,6 @@ test("provider manifest and cached bootstrap stay offline without a campaign", a
       if (authorization !== "Bearer offline-csi-admin") throw new DomainError(401, "authentication_required");
       return { subject: "admin:offline-csi" };
     },
-    csiIngestionEnabled: true,
-    csiMobileNetworkEnabled: true,
     providerNetworkEnabled: false,
     providerRegistry: registry,
   });
@@ -125,18 +122,21 @@ test("provider manifest and cached bootstrap stay offline without a campaign", a
       ["/api/v1/admin/integrations/providers/csi-mobile/snapshots", {
         scopeRef: "opaque-scope", requestId: "88888888-8888-4888-8888-888888888888",
       }],
-      ["/api/v1/admin/integrations/csi/mobile/discovery/filters", { committeeCode: "024" }],
     ] as const) {
       const response = await application.inject({ method: "POST", url, headers, payload });
       assert.equal(response.statusCode, 503, `${url}: ${response.payload}`);
       assert.equal(response.json<{ error: string }>().error, "provider_access_hold");
     }
-    const cached = await application.inject({
+    const retiredRoute = await application.inject({
+      method: "POST", url: "/api/v1/admin/integrations/csi/mobile/discovery/filters", headers,
+      payload: { committeeCode: "024" },
+    });
+    assert.equal(retiredRoute.statusCode, 404, retiredRoute.payload);
+    const retiredPanelRoute = await application.inject({
       method: "GET", url: "/api/v1/admin/integrations/csi/mobile/discovery/committees", headers,
     });
-    assert.equal(cached.statusCode, 200, cached.payload);
-    assert.ok(cached.json<{ committees: unknown[] }>().committees.length > 0);
-    assert.equal(fetches, 0, "generic and legacy routes stay off-socket despite the legacy network flag");
+    assert.equal(retiredPanelRoute.statusCode, 404, retiredPanelRoute.payload);
+    assert.equal(fetches, 0, "provider routes do not open a socket without the scoped campaign policy");
   } finally {
     await application.close();
   }

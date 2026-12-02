@@ -199,17 +199,17 @@ export function parseMobileParticipantRows(input: unknown): MobileParseResult<Mo
   rows.forEach((row, index) => {
     const path = `$.classifica_list[${index}]`;
     if (!isRecord(row)) {
-      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path, "error");
+      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path);
       return;
     }
     const teamCode = code(row.CODICE);
     const name = text(row.NOME);
     if (teamCode === null || name === null) {
-      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path, "error");
+      addDiagnostic(diagnostics, "mobile_standing_row_invalid", path);
       return;
     }
     if (byCode.has(teamCode)) {
-      addDiagnostic(diagnostics, "mobile_standing_duplicate_code", path, "error");
+      addDiagnostic(diagnostics, "mobile_standing_duplicate_code", path);
       return;
     }
     const logoUrl = text(row.LOGO);
@@ -220,7 +220,6 @@ export function parseMobileParticipantRows(input: unknown): MobileParseResult<Mo
       ...(logoUrl === null ? {} : { logoUrl }),
     });
   });
-  if (diagnostics.some((item) => item.severity === "error")) return { data: null, diagnostics };
   const teams = [...byCode.values()];
   if (teams.length === 0) {
     addDiagnostic(diagnostics, "mobile_participants_empty", "$.classifica_list", "error");

@@ -184,34 +184,16 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     const publicResponse = await app.inject({ method: "GET", url: publicUrl });
     assert.equal(publicResponse.statusCode, 200, publicResponse.body);
     assert.equal(publicResponse.headers["cache-control"], "no-store", "public standings must not be cached across D6 changes");
-    const visibleStanding = publicResponse.json<{ standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> } }>().standing;
+    const visibleStanding = publicResponse.json<{ standing: { rows: Array<{ rank: number | null }> } }>().standing;
     assert.equal(visibleStanding.rows.length, 3);
-    assert.equal(visibleStanding.rankingAvailable, true);
     const hideThirdPartyResult = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "match", scopeId: thirdPartyMatchId, category: "result", mode: "hidden", reason: "Hide third-party result",
     } });
     assert.equal(hideThirdPartyResult.statusCode, 200, hideThirdPartyResult.body);
     const withoutThirdPartyResult = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ participantId: string; rank: number | null; played: number; wins: number; losses: number; goalsFor: number; goalsAgainst: number; points: number }> }
+      standing: { rows: Array<{ participantId: string; rank: number | null; played: number; wins: number; losses: number; goalsFor: number; goalsAgainst: number; points: number }> }
     }>().standing;
-    assert.equal(withoutThirdPartyResult.rankingAvailable, false);
-    assert.ok(withoutThirdPartyResult.rows.every(({ rank }) => rank === null));
-    const withoutThirdPartyRows = new Map(withoutThirdPartyResult.rows.map((row) => [row.participantId, row]));
-    assert.deepEqual(
-      [withoutThirdPartyRows.get(teamA)?.played, withoutThirdPartyRows.get(teamA)?.goalsFor, withoutThirdPartyRows.get(teamA)?.goalsAgainst, withoutThirdPartyRows.get(teamA)?.points],
-      [2, 3, 1, 6],
-      "visible facts from other matches remain in the partial public aggregate",
-    );
-    assert.deepEqual(
-      [withoutThirdPartyRows.get(teamB)?.played, withoutThirdPartyRows.get(teamB)?.wins, withoutThirdPartyRows.get(teamB)?.losses, withoutThirdPartyRows.get(teamB)?.goalsFor, withoutThirdPartyRows.get(teamB)?.goalsAgainst, withoutThirdPartyRows.get(teamB)?.points],
-      [1, 0, 1, 0, 1, 0],
-      "hidden B-C result must not contribute points or goals to B",
-    );
-    assert.deepEqual(
-      [withoutThirdPartyRows.get(teamC)?.played, withoutThirdPartyRows.get(teamC)?.wins, withoutThirdPartyRows.get(teamC)?.losses, withoutThirdPartyRows.get(teamC)?.goalsFor, withoutThirdPartyRows.get(teamC)?.goalsAgainst, withoutThirdPartyRows.get(teamC)?.points],
-      [1, 0, 1, 1, 2, 0],
-      "hidden B-C result must not contribute points or goals to C",
-    );
+    assert.deepEqual(withoutThirdPartyResult.rows, []);
     const clearThirdPartyResult = await app.inject({ method: "DELETE", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "match", scopeId: thirdPartyMatchId, category: "result",
     } });
@@ -224,20 +206,18 @@ test("derived standings include third-party and active LIVE scores, exclude canc
         ...scope, category: "result", fieldName: "home_score", mode: "hidden", reason: "Privacy test",
       } });
       assert.equal(scopedHide.statusCode, 200, scopedHide.body);
-      const scopedProjection: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> } = (await app.inject({ method: "GET", url: publicUrl })).json<{
-        standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> }
+      const scopedProjection: { rows: unknown[] } = (await app.inject({ method: "GET", url: publicUrl })).json<{
+        standing: { rows: unknown[] }
       }>().standing;
-      assert.equal(scopedProjection.rankingAvailable, false, `${scope.scopeType} result override must affect the ranking`);
-      assert.ok(scopedProjection.rows.every(({ rank }) => rank === null));
+      assert.deepEqual(scopedProjection.rows, []);
 
       const scopedClear: { statusCode: number; body: string } = await app.inject({ method: "DELETE", url: "/api/v1/admin/visibility", headers, payload: {
         ...scope, category: "result", fieldName: "home_score",
       } });
       assert.equal(scopedClear.statusCode, 200, scopedClear.body);
-      const restoredProjection: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> } = (await app.inject({ method: "GET", url: publicUrl })).json<{
-        standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> }
+      const restoredProjection: { rows: Array<{ rank: number | null }> } = (await app.inject({ method: "GET", url: publicUrl })).json<{
+        standing: { rows: Array<{ rank: number | null }> }
       }>().standing;
-      assert.equal(restoredProjection.rankingAvailable, true, `${scope.scopeType} clear must restore ranks`);
       assert.ok(restoredProjection.rows.every(({ rank }) => rank !== null));
     }
     const hideScorerOnly = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
@@ -245,9 +225,8 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     } });
     assert.equal(hideScorerOnly.statusCode, 200, hideScorerOnly.body);
     const scorerHidden = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> }
+      standing: { rows: Array<{ rank: number | null }> }
     }>().standing;
-    assert.equal(scorerHidden.rankingAvailable, true);
     assert.ok(scorerHidden.rows.every(({ rank }) => rank !== null));
     const hiddenScore = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "match", scopeId: firstMatchId, category: "result", fieldName: "home_score", mode: "hidden", reason: "Privacy test",
@@ -255,79 +234,55 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     assert.equal(hiddenScore.statusCode, 200, hiddenScore.body);
     const hiddenRankResponse = await app.inject({ method: "GET", url: publicUrl });
     assert.equal(hiddenRankResponse.statusCode, 200, hiddenRankResponse.body);
-    const hiddenRank = hiddenRankResponse.json<{ standing: { basis: string; rankingAvailable: boolean; isIncomplete: boolean; rows: Array<{ participantId: string; rank: number | null; played: number }> } }>().standing;
-    assert.equal(hiddenRank.basis, "public_visible_subset");
-    assert.equal(hiddenRank.rankingAvailable, false);
-    assert.equal(hiddenRank.isIncomplete, true);
-    assert.deepEqual(hiddenRank.rows.map((row) => row.rank), [null, null, null]);
+    const hiddenRank = hiddenRankResponse.json<{ standing: { rows: Array<{ participantId: string; rank: number | null; played: number }> } }>().standing;
+    assert.deepEqual(hiddenRank.rows, []);
     const scoreboardWithHiddenResult = await app.inject({ method: "GET", url: `/api/v1/public/matches/${firstMatchId}/scoreboard` });
     assert.equal(scoreboardWithHiddenResult.statusCode, 200, scoreboardWithHiddenResult.body);
     assert.ok(
       scoreboardWithHiddenResult.json<{ events: Array<{ id: string }> }>().events.some(({ id }) => id === independentGoalId),
       "hiding a ranking input must leave the independent public goal visible",
     );
-    const partialPlayed = new Map(hiddenRank.rows.map((row) => [row.participantId, row.played]));
-    assert.deepEqual([partialPlayed.get(teamA), partialPlayed.get(teamB), partialPlayed.get(teamC)], [1, 1, 2]);
-    const markResultMissing = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
-      scopeType: "match", scopeId: thirdPartyMatchId, category: "result", mode: "missing", reason: "Not verified",
-    } });
-    assert.equal(markResultMissing.statusCode, 200, markResultMissing.body);
-    const missingResultProjection = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; isIncomplete: boolean; rows: Array<{ participantId: string; played: number }> }
-    }>().standing;
-    assert.equal(missingResultProjection.rankingAvailable, false);
-    assert.equal(missingResultProjection.isIncomplete, true);
-    const missingPlayed = new Map(missingResultProjection.rows.map(({ participantId, played }) => [participantId, played]));
-    // `missing` is metadata, not a filter: the third-party result remains in the public aggregate.
-    assert.deepEqual([missingPlayed.get(teamA), missingPlayed.get(teamB), missingPlayed.get(teamC)], [1, 1, 2]);
     const clearNarrowOverride = await app.inject({ method: "DELETE", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "match", scopeId: firstMatchId, category: "result", fieldName: "home_score",
     } });
     assert.equal(clearNarrowOverride.statusCode, 200, clearNarrowOverride.body);
     const ranksAfterClear = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> }
+      standing: { rows: Array<{ rank: number | null }> }
     }>().standing;
-    assert.equal(ranksAfterClear.rankingAvailable, true, "clearing the narrow result override restores public ranks");
     assert.ok(ranksAfterClear.rows.every(({ rank }) => rank !== null));
     const hideCompetitionResults = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "competition", scopeId: competitionId, category: "result", mode: "hidden", reason: "Privacy test",
     } });
     assert.equal(hideCompetitionResults.statusCode, 200, hideCompetitionResults.body);
     const broaderRuleStillApplies = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ rank: number | null }> }
+      standing: { rows: Array<{ rank: number | null }> }
     }>().standing;
-    assert.equal(broaderRuleStillApplies.rankingAvailable, false);
-    assert.ok(broaderRuleStillApplies.rows.every(({ rank }) => rank === null));
+    assert.deepEqual(broaderRuleStillApplies.rows, []);
     const hidePoints = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "competition", scopeId: competitionId, category: "standings", subjectId: teamB,
       fieldName: "points", mode: "hidden", reason: "Privacy test",
     } });
     assert.equal(hidePoints.statusCode, 200, hidePoints.body);
     const hiddenPoints = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ participantId: string; points: number | null; rank: number | null }> }
+      standing: { rows: Array<{ participantId: string; points: number | null; rank: number | null }> }
     }>().standing;
-    assert.equal(hiddenPoints.rankingAvailable, false);
-    assert.ok(hiddenPoints.rows.every((row) => row.rank === null));
-    assert.equal(hiddenPoints.rows.find((row) => row.participantId === teamB)?.points, null);
+    assert.deepEqual(hiddenPoints.rows, []);
     const hideParticipant = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "competition", scopeId: competitionId, category: "standings", subjectId: teamC,
       mode: "hidden", reason: "Privacy test",
     } });
     assert.equal(hideParticipant.statusCode, 200, hideParticipant.body);
     const withoutHiddenParticipant = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ participantId: string; rank: number | null }> }
+      standing: { rows: Array<{ participantId: string; rank: number | null }> }
     }>().standing;
-    assert.equal(withoutHiddenParticipant.rankingAvailable, false);
-    assert.deepEqual(new Set(withoutHiddenParticipant.rows.map(({ participantId }) => participantId)), new Set([teamA, teamB]));
-    assert.ok(withoutHiddenParticipant.rows.every(({ rank }) => rank === null));
+    assert.deepEqual(withoutHiddenParticipant.rows, []);
     const hideAllStandings = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
       scopeType: "competition", scopeId: competitionId, category: "standings", mode: "hidden", reason: "Privacy test",
     } });
     assert.equal(hideAllStandings.statusCode, 200, hideAllStandings.body);
     const noStandings = (await app.inject({ method: "GET", url: publicUrl })).json<{
-      standing: { rankingAvailable: boolean; rows: unknown[] }
+      standing: { rows: unknown[] }
     }>().standing;
-    assert.equal(noStandings.rankingAvailable, false);
     assert.deepEqual(noStandings.rows, []);
     const oldAlias = await app.inject({ method: "GET", url: `/public/v1/seasons/${seasonId}/competitions/${competitionId}/standings/current` });
     assert.equal(oldAlias.statusCode, 200, oldAlias.body);
@@ -367,8 +322,7 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     assert.deepEqual(afterRestart.json<{ standing: { rows: unknown[] } }>().standing.rows, standing.rows);
     const publicAfterRestart = await app.inject({ method: "GET", url: publicUrl });
     assert.equal(publicAfterRestart.statusCode, 200, publicAfterRestart.body);
-    const restartedProjection = publicAfterRestart.json<{ standing: { rankingAvailable: boolean; rows: unknown[] } }>().standing;
-    assert.equal(restartedProjection.rankingAvailable, false);
+    const restartedProjection = publicAfterRestart.json<{ standing: { rows: unknown[] } }>().standing;
     assert.deepEqual(restartedProjection.rows, []);
   } finally {
     await app?.close();
@@ -378,7 +332,7 @@ test("derived standings include third-party and active LIVE scores, exclude canc
   }
 });
 
-test("public standings hide head-to-head ranks when a deciding mini-table result is hidden", {
+test("public standings suppress the table when a deciding mini-table result is hidden", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -458,11 +412,9 @@ test("public standings hide head-to-head ranks when a deciding mini-table result
     const publicResponse = await app.inject({ method: "GET", url: `/api/v1/public${path}` });
     assert.equal(publicResponse.statusCode, 200, publicResponse.body);
     const publicStanding = publicResponse.json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ participantId: string; rank: number | null }> }
+      standing: { rows: Array<{ participantId: string; rank: number | null }> }
     }>().standing;
-    assert.equal(publicStanding.rankingAvailable, false);
-    assert.ok(publicStanding.rows.every((row) => row.rank === null));
-    assert.deepEqual(publicStanding.rows.map((row) => row.participantId), [alpha, charlie, delta, zulu]);
+    assert.deepEqual(publicStanding.rows, []);
   } finally {
     await app?.close();
     await pool?.end();
@@ -471,7 +423,7 @@ test("public standings hide head-to-head ranks when a deciding mini-table result
   }
 });
 
-test("public standings hide every rank when `points` is hidden for a single participant, but a scorer-only hide leaves ranks intact", {
+test("public standings hide the table when `points` are hidden, while a scorer-only hide leaves ranks intact", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -544,9 +496,8 @@ test("public standings hide every rank when `points` is hidden for a single part
     const afterScorer = await app.inject({ method: "GET", url: `/api/v1/public${path}` });
     assert.equal(afterScorer.statusCode, 200, afterScorer.body);
     const scorerStanding = afterScorer.json<{
-      standing: { rankingAvailable: boolean; rows: Array<{ participantId: string; rank: number | null }> }
+      standing: { rows: Array<{ participantId: string; rank: number | null }> }
     }>().standing;
-    assert.equal(scorerStanding.rankingAvailable, true);
     for (const row of scorerStanding.rows) assert.equal(row.rank, adminRanks.get(row.participantId));
 
     // Hiding `points` for one participant must remove every public rank.
@@ -558,15 +509,9 @@ test("public standings hide every rank when `points` is hidden for a single part
     const afterPoints = await app.inject({ method: "GET", url: `/api/v1/public${path}` });
     assert.equal(afterPoints.statusCode, 200, afterPoints.body);
     const pointsStanding = afterPoints.json<{
-      standing: { rankingAvailable: boolean; isIncomplete: boolean; incompleteCategories: string[]; rows: Array<{ participantId: string; rank: number | null; points: number | null }> }
+      standing: { rows: Array<{ participantId: string; rank: number | null; points: number | null }> }
     }>().standing;
-    assert.equal(pointsStanding.rankingAvailable, false);
-    assert.equal(pointsStanding.isIncomplete, true);
-    assert.equal(pointsStanding.incompleteCategories.includes("standings"), true);
-    assert.ok(pointsStanding.rows.every((row) => row.rank === null));
-    assert.equal(pointsStanding.rows.find((row) => row.participantId === zulu)?.points, null);
-    assert.notEqual(pointsStanding.rows.find((row) => row.participantId === alpha)?.points, null);
-    assert.deepEqual(pointsStanding.rows.map((row) => row.participantId), [alpha, charlie, delta, zulu]);
+    assert.deepEqual(pointsStanding.rows, []);
 
     // Admin keeps the full sports standing.
     const adminAfter = await app.inject({ method: "GET", url: `/api/v1/admin${path}`, headers });

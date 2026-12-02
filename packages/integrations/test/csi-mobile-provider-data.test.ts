@@ -54,7 +54,6 @@ const base = {
   scope: { comitato: "0001", campionato: "C001", gruppo: "G01", girone: "F" },
   suggestedCompetitionName: "Serie test",
   participants: participantsResult.data.teams,
-  coverage: { participants: "complete" as const, calendar: "complete" as const },
   observedAt: "2026-11-22T10:00:00.000Z",
 };
 
@@ -130,19 +129,14 @@ test("keeps numeric CSI scores even when the officiality marker is missing", () 
   assert.equal(result.normalizedData.facts?.[0]?.manifest.score, "complete");
 });
 
-test("does not mark calendar complete when coverage is unknown or a match references an uncatalogued participant", () => {
-  const incompleteCoverage = mobileFactsToProviderNormalizedData({
-    ...base,
-    coverage: { participants: "complete", calendar: "unknown" },
-    matchdays: parsed([match("m-1", "10", "20")]),
-  });
-  assert.equal(incompleteCoverage.validAcquisition, false);
-
+test("keeps valid source rows importable when another match references an uncatalogued participant", () => {
   const foreignParticipant = mobileFactsToProviderNormalizedData({
     ...base,
-    matchdays: parsed([match("m-2", "10", "999")]),
+    matchdays: parsed([match("m-1", "10", "20"), match("m-2", "10", "999")]),
   });
-  assert.equal(foreignParticipant.validAcquisition, false);
+  assert.equal(foreignParticipant.validAcquisition, true);
+  assert.equal(foreignParticipant.normalizedData.matches.length, 1);
+  assert.equal(foreignParticipant.normalizedData.matches[0]?.ref, "m-1");
   assert.ok(foreignParticipant.diagnostics.some((item) => item.code === "mobile_match_identity_or_participant_invalid"));
 });
 
@@ -207,12 +201,12 @@ test("the round calendar date remains a date-only fallback when no effective dat
   assert.equal("scheduledTime" in (result.normalizedData.facts?.[0] ?? {}), false);
 });
 
-test("an unparseable effective date fails closed instead of falling back to the round calendar", () => {
+test("an unparseable effective date stays absent without blocking the score", () => {
   const result = mobileFactsToProviderNormalizedData({
     ...base,
     matchdays: parsed([match("m-official", "10", "20", { DATA_EFFETTIVA: "31/02/2026" })]),
   });
-  assert.equal(result.validAcquisition, false);
+  assert.equal(result.validAcquisition, true);
   assert.equal(result.stats.officialResults, 1);
   assert.deepEqual(result.normalizedData.matches[0], {
     ref: "m-official", homeRef: "10", awayRef: "20", status: "completed",
@@ -221,11 +215,10 @@ test("an unparseable effective date fails closed instead of falling back to the 
   assert.equal(result.normalizedData.facts?.[0]?.playedOn, null);
   assert.equal("scheduledDate" in (result.normalizedData.facts?.[0] ?? {}), false);
   assert.equal("scheduledTime" in (result.normalizedData.facts?.[0] ?? {}), false);
-  assert.equal(result.diagnostics.filter((item) => item.code === "mobile_effective_date_unparsed").length, 1);
-  assert.equal(result.diagnostics.find((item) => item.code === "mobile_effective_date_unparsed")?.severity, "error");
+  assert.ok(!result.diagnostics.some((item) => item.code === "mobile_effective_date_unparsed"));
 });
 
-test("invalid calendar dates stay absent when no usable effective date can replace them", () => {
+test("invalid calendar dates stay absent without blocking the score", () => {
   const result = mobileFactsToProviderNormalizedData({
     ...base,
     matchdays: parsed([match("m-invalid-date", "10", "20", {
@@ -233,12 +226,12 @@ test("invalid calendar dates stay absent when no usable effective date can repla
       DATA_EFFETTIVA: null,
     })]),
   });
-  assert.equal(result.validAcquisition, false);
+  assert.equal(result.validAcquisition, true);
   assert.deepEqual(result.normalizedData.matches[0], {
     ref: "m-invalid-date", homeRef: "10", awayRef: "20", status: "completed",
     providerResult: { homeScore: 3, awayScore: 1, officiality: "confirmed" },
   });
-  assert.ok(result.diagnostics.some((item) => item.code === "mobile_calendar_date_unparsed"));
+  assert.ok(!result.diagnostics.some((item) => item.code === "mobile_calendar_date_unparsed"));
 });
 
 test("records first and return legs only when the key and INCONTRO_AR agree", () => {

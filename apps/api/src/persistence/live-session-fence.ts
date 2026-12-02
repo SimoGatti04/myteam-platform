@@ -63,26 +63,3 @@ export async function assertLiveSportWriteAllowed(
   }
   throw new DomainError(409, "live_session_owner_required");
 }
-
-/**
- * Provider merge guard: the import may update many matches, so it must be
- * refused entirely (no partial commit) when any selected match is the active
- * LIVE match. External ids are resolved through the CSI alias table only for
- * matches that already exist; new matches cannot own the current LIVE session.
- */
-export async function assertCsiApplyTargetsLiveAllowed(
-  client: PoolClient,
-  scope: { seasonId: string; competitionId: string; externalMatchIds: string[] },
-): Promise<void> {
-  const active = await readLockedActiveLive(client);
-  if (!active) return;
-  if (scope.externalMatchIds.length === 0) return;
-  const aliases = await client.query<{ local_id: string }>(
-    `SELECT local_id FROM csi_external_ids
-      WHERE entity_type = 'match' AND season_id = $1 AND competition_id = $2 AND external_id = ANY($3::text[])`,
-    [scope.seasonId, scope.competitionId, scope.externalMatchIds],
-  );
-  if (aliases.rows.some((row) => row.local_id === active.matchId)) {
-    throw new DomainError(409, "live_session_owner_required");
-  }
-}

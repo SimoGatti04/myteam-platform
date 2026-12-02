@@ -131,26 +131,24 @@ function parseMatchArray(record: RecordValue, key: string, path: string, diagnos
   }
 
   const parsed: MobileMatchFacts[] = [];
-  const counts = new Map<string, number>();
-  let malformedRow = false;
+  const seenCodes = new Set<string>();
   for (let index = 0; index < value.length; index += 1) {
     const rowPath = `${path}[${index}]`;
     const row = value[index];
     if (!isRecord(row)) {
-      addDiagnostic(diagnostics, "mobile_row_invalid", rowPath, "error");
-      malformedRow = true;
+      addDiagnostic(diagnostics, "mobile_row_invalid", rowPath);
       continue;
     }
     const match = parseMatchRecord(row, rowPath, diagnostics);
-    parsed.push(match);
     if (match.matchCode.state === "present") {
-      counts.set(match.matchCode.value, (counts.get(match.matchCode.value) ?? 0) + 1);
+      if (seenCodes.has(match.matchCode.value)) {
+        addDiagnostic(diagnostics, "mobile_duplicate_match_code", rowPath);
+        continue;
+      }
+      seenCodes.add(match.matchCode.value);
     }
+    parsed.push(match);
   }
-
-  const duplicateIds = new Set([...counts].filter(([, count]) => count > 1).map(([id]) => id));
-  if (duplicateIds.size > 0) addDiagnostic(diagnostics, "mobile_duplicate_match_code", path, "error");
-  if (malformedRow || duplicateIds.size > 0) return { state: "invalid" };
   return { state: "present", value: parsed };
 }
 
@@ -318,9 +316,8 @@ function parseMatchdayEntry(
  * Parse the observed E02 `giornate_list` object.
  *
  * The outer collection is an object with dynamic keys, not an array; keys are
- * preserved verbatim and never interpreted as matchday numbers. A malformed
- * entry, a malformed match or a duplicated match code fails the whole parse
- * instead of yielding a plausible-looking partial calendar.
+ * preserved verbatim and never interpreted as matchday numbers. Rows that
+ * cannot be used are skipped so one source issue does not block other matches.
  */
 export function parseMobileMatchdays(input: unknown): MobileParseResult<MobileMatchdayFacts[]> {
   const diagnostics: Diagnostic[] = [];
@@ -340,36 +337,30 @@ export function parseMobileMatchdays(input: unknown): MobileParseResult<MobileMa
   }
 
   const parsed: MobileMatchdayFacts[] = [];
-  const matchCodes = new Map<string, number>();
-  let failed = false;
+  const seenMatchCodes = new Set<string>();
   for (const key of keys) {
     if (key.trim().length === 0) {
-      addDiagnostic(diagnostics, "mobile_matchday_key_invalid", "giornate_list", "error");
-      failed = true;
+      addDiagnostic(diagnostics, "mobile_matchday_key_invalid", "giornate_list");
       continue;
     }
     const entry = parseMatchdayEntry(key, container[key], `giornate_list[${key}]`, diagnostics);
     if (entry === null) {
-      failed = true;
-      continue;
-    }
-    if (entry.matches.state === "invalid") {
-      failed = true;
       continue;
     }
     if (entry.matches.state === "present") {
+      const uniqueMatches: MobileMatchFacts[] = [];
       for (const match of entry.matches.value) {
-        if (match.matchCode.state === "present") {
-          matchCodes.set(match.matchCode.value, (matchCodes.get(match.matchCode.value) ?? 0) + 1);
+        if (match.matchCode.state === "present" && seenMatchCodes.has(match.matchCode.value)) {
+          addDiagnostic(diagnostics, "mobile_duplicate_match_code", `giornate_list[${key}]`);
+          continue;
         }
+        if (match.matchCode.state === "present") seenMatchCodes.add(match.matchCode.value);
+        uniqueMatches.push(match);
       }
+      parsed.push({ ...entry, matches: { state: "present", value: uniqueMatches } });
+    } else {
+      parsed.push(entry);
     }
-    parsed.push(entry);
   }
-  const duplicates = [...matchCodes].filter(([, count]) => count > 1);
-  if (duplicates.length > 0) {
-    addDiagnostic(diagnostics, "mobile_duplicate_match_code", "giornate_list", "error");
-    failed = true;
-  }
-  return failed ? { data: null, diagnostics } : { data: parsed, diagnostics };
+  return { data: parsed, diagnostics };
 }

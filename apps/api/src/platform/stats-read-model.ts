@@ -96,60 +96,15 @@ export class PublicTeamVisibilityError extends Error {
   }
 }
 
-export type ResultCoverage = "complete" | "partial" | "none";
-
-export interface StatsReadModelDiagnostics {
-  readonly matchesRead: number;
-  readonly matchesWithResult: number;
-  readonly matchesMissingResult: number;
-  readonly matchesWithTeamEvents: number;
-  readonly matchesWithFullRoster: number;
-  readonly resultCoverage: ResultCoverage;
-  /** Lineup revisions with durable participation intervals, or no usable roster evidence. */
-  readonly rosterCoverage: "not_modeled" | "lineups_and_intervals";
-  readonly awardsCoverage: "announced_polls" | "manual_recognitions" | "polls_and_manual_recognitions" | "not_available";
-  readonly historicalAwardsCoverage: "not_modeled";
-  readonly warnings: readonly StatsReadModelWarning[];
-  readonly incompleteCategories: readonly ("result" | "goals" | "cards" | "lineup" | "participation" | "recognitions")[];
-}
-
-export type StatsReadModelWarning =
-  | "lineups_not_modeled"
-  | "appearances_event_derived_only"
-  | "completed_matches_missing_result"
-  | "poll_awards_tables_not_available"
-  | "manual_recognitions_not_available"
-  | "historical_awards_not_modeled";
-
 export interface StatsSourceSnapshot {
-  /**
-   * Internal projection for tests and the aggregation boundary.
-   * Do not return this object directly from a public API.
-   */
+  /** Internal projection; never return it directly from a public API. */
   readonly matches: readonly StatMatch[];
   readonly awards: readonly StatAward[];
   readonly filter: StatsFilter;
-  readonly diagnostics: StatsReadModelDiagnostics;
-}
-
-export interface PublicStatsQuality {
-  readonly completedMatchesRead: number;
-  readonly matchesWithResult: number;
-  readonly matchesMissingResult: number;
-  readonly resultCoverage: ResultCoverage;
-  /** `lineup_and_intervals` when durable lineup/participation evidence exists. */
-  readonly appearances: "event_derived_only" | "lineup_and_intervals";
-  readonly appearancesAreComplete: boolean;
-  readonly rosterCoverage: "not_modeled" | "lineups_and_intervals";
-  readonly awardsSource: "announced_polls" | "manual_recognitions" | "polls_and_manual_recognitions" | "not_available";
-  readonly historicalAwardsCoverage: "not_modeled";
-  readonly warnings: readonly StatsReadModelWarning[];
 }
 
 export interface PublicStatsResult {
   readonly aggregate: AggregatedStatsResult;
-  readonly quality: PublicStatsQuality;
-  readonly incompleteCategories: StatsReadModelDiagnostics["incompleteCategories"];
 }
 
 interface TeamProfileVisibilityRow extends QueryResultRow {
@@ -199,7 +154,7 @@ interface MatchVisibilityRow extends QueryResultRow {
   category: "result" | "goals" | "cards" | "lineup" | "participation" | "recognitions";
   subject_id: string | null;
   field_name: string | null;
-  mode: "hidden" | "missing";
+  mode: "hidden";
   scope_type: "team" | "season" | "competition" | "match";
   scope_id: string;
 }
@@ -272,11 +227,6 @@ function isEventKind(value: string): value is StatMatchEvent["kind"] {
 
 function isTeamSide(value: string): value is StatMatchEvent["side"] {
   return value === "team" || value === "opponent";
-}
-
-function resultCoverage(matchesRead: number, matchesWithResult: number): ResultCoverage {
-  if (matchesRead === 0 || matchesWithResult === 0) return "none";
-  return matchesWithResult === matchesRead ? "complete" : "partial";
 }
 
 function publicationPredicate(scope: ProjectionScope): string {
@@ -515,9 +465,9 @@ async function loadPollAwards(
  * hard-coded published-match predicate; the separate admin diagnostic loader
  * is the only path that can read unpublished completed matches.
  *
- * Lineups/confirmed participation are not present in migrations 0001/0002, so
- * every match is marked `result_only`. A goal/card can still prove that a
- * player entered the pitch; a roster membership alone never can.
+ * Current lineups and participation facts are read separately. A recorded
+ * start, substitution, explicit participation fact, or identified event can
+ * establish an appearance; a season roster membership alone cannot.
  */
 async function loadStatsSourceWithQueryable(
   queryable: StatsQueryable,
@@ -596,11 +546,6 @@ async function loadStatsSourceWithQueryable(
     if (current) current.push(rule);
     else visibilityByMatch.set(rule.match_id, [rule]);
   }
-  const statsCategories = new Set<StatsReadModelDiagnostics["incompleteCategories"][number]>(["result", "goals", "cards", "lineup", "participation", "recognitions"]);
-  const incompleteCategories = [...new Set(visibilityRows
-    .map((rule) => rule.category)
-    .filter((category) => statsCategories.has(category)))].sort() as StatsReadModelDiagnostics["incompleteCategories"];
-
   const eventRows = (
     await queryable.query<TeamEventRow>(
       `SELECT e.id,
@@ -714,14 +659,6 @@ async function loadStatsSourceWithQueryable(
       [statsMatchIds],
     )
   ).rows;
-  const clockRows = statsMatchIds.length === 0 ? [] : (
-    await queryable.query<{ match_id: string }>(
-      "SELECT match_id FROM match_sport_clock WHERE match_id = ANY($1::uuid[])",
-      [statsMatchIds],
-    )
-  ).rows;
-  const startedMatches = new Set(clockRows.map((row) => row.match_id));
-
   const intervalsBySubject = new Map<string, { closedMs: number; hasAny: boolean }>();
   for (const row of intervalRows) {
     const key = `${row.match_id}:${row.lineup_subject_id}`;
@@ -737,7 +674,6 @@ async function loadStatsSourceWithQueryable(
 
   const rosterByMatch = new Map<string, StatRosterEntry[]>();
   const listedPlayersByMatch = new Map<string, Array<{ id: string; displayName?: string }>>();
-  const partialRosterMatches = new Set<string>();
   for (const row of rosterRows) {
     const rules = visibilityByMatch.get(row.match_id) ?? [];
     const hidden = (category: "lineup" | "participation", fieldName: string | null = null) =>
@@ -776,7 +712,6 @@ async function loadStatsSourceWithQueryable(
     const list = rosterByMatch.get(row.match_id);
     if (list) list.push(entry);
     else rosterByMatch.set(row.match_id, [entry]);
-    if (!startedMatches.has(row.match_id)) partialRosterMatches.add(row.match_id);
   }
 
   const matches: StatMatch[] = matchRows.map((row) => ({
@@ -796,9 +731,6 @@ async function loadStatsSourceWithQueryable(
     events: eventsByMatch.get(row.id) ?? [],
     rosterEntries: rosterByMatch.get(row.id) ?? [],
     listedPlayers: listedPlayersByMatch.get(row.id) ?? [],
-    rosterCoverage: rosterByMatch.has(row.id)
-      ? (partialRosterMatches.has(row.id) ? "partial_roster" : "full")
-      : "result_only",
   }));
 
   const [pollAwardsAvailable, manualRecognitionsAvailable] = await Promise.all([
@@ -820,51 +752,7 @@ async function loadStatsSourceWithQueryable(
     return options.competitionId === rule.scope_id;
   }));
 
-  const matchesWithResult = matches.filter(
-    (match) => match.teamScore !== null && match.teamScore !== undefined
-      && match.opponentScore !== null && match.opponentScore !== undefined,
-  ).length;
-  const matchesMissingResult = matches.length - matchesWithResult;
-  const matchesWithTeamEvents = matchRows.filter((row) => eventsByMatch.has(row.id)).length;
-  const coverage = resultCoverage(matchRows.length, matchesWithResult);
-
-  const matchesWithRoster = rosterByMatch.size;
-  const rosterModeled = matchesWithRoster > 0;
-  const warnings: StatsReadModelWarning[] = ["historical_awards_not_modeled"];
-  if (!rosterModeled) warnings.push("lineups_not_modeled");
-  if ((!rosterModeled && matchesWithTeamEvents > 0) || (rosterModeled && matchesWithRoster < matches.length)) {
-    warnings.push("appearances_event_derived_only");
-  }
-  if (matchesMissingResult > 0) warnings.push("completed_matches_missing_result");
-  if (!pollAwardsAvailable) warnings.push("poll_awards_tables_not_available");
-  if (!manualRecognitionsAvailable) warnings.push("manual_recognitions_not_available");
-
-  const awardsCoverage = pollAwardsAvailable && manualRecognitionsAvailable
-    ? "polls_and_manual_recognitions"
-    : pollAwardsAvailable
-      ? "announced_polls"
-      : manualRecognitionsAvailable
-        ? "manual_recognitions"
-        : "not_available";
-
-  return {
-    matches,
-    awards,
-    filter: buildFilter(options),
-    diagnostics: {
-      matchesRead: matchRows.length,
-      matchesWithResult,
-      matchesMissingResult,
-      matchesWithTeamEvents,
-      matchesWithFullRoster: matches.length - partialRosterMatches.size,
-      resultCoverage: coverage,
-      rosterCoverage: rosterModeled ? "lineups_and_intervals" : "not_modeled",
-      awardsCoverage,
-      historicalAwardsCoverage: "not_modeled",
-      warnings,
-      incompleteCategories,
-    },
-  };
+  return { matches, awards, filter: buildFilter(options) };
 }
 
 /**
@@ -899,10 +787,7 @@ export async function loadAdminStatsSource(
 /**
  * Public aggregation boundary. No raw events, minutes or assists are returned.
  * The same team visibility and match publication rules as `loadStatsSource`
- * apply. When result/lineup coverage is incomplete,
- * `coverage.hasCompleteRosterCoverage` remains false; callers must label
- * confirmed appearances accordingly instead of presenting them as definitive
- * season totals.
+ * apply; the public DTO contains no coverage or completeness indicators.
  */
 export async function loadPublicStats(
   pool: StatsPool,
@@ -912,22 +797,5 @@ export async function loadPublicStats(
   const aggregate = aggregateAllStats(source.matches, source.awards, {
     filter: source.filter,
   });
-  return {
-    aggregate,
-    quality: {
-      completedMatchesRead: source.diagnostics.matchesRead,
-      matchesWithResult: source.diagnostics.matchesWithResult,
-      matchesMissingResult: source.diagnostics.matchesMissingResult,
-      resultCoverage: source.diagnostics.resultCoverage,
-      appearances: source.diagnostics.rosterCoverage === "lineups_and_intervals"
-        ? "lineup_and_intervals" : "event_derived_only",
-      appearancesAreComplete: source.diagnostics.rosterCoverage === "lineups_and_intervals"
-        && source.diagnostics.matchesWithFullRoster === source.diagnostics.matchesRead,
-      rosterCoverage: source.diagnostics.rosterCoverage,
-      awardsSource: source.diagnostics.awardsCoverage,
-      historicalAwardsCoverage: source.diagnostics.historicalAwardsCoverage,
-      warnings: source.diagnostics.warnings,
-    },
-    incompleteCategories: source.diagnostics.incompleteCategories,
-  };
+  return { aggregate };
 }

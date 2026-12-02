@@ -179,6 +179,7 @@ export const ProviderBindingSchema = Type.Object(
     cutoffAtUtc: DateTimeSchema,
     unboundAtUtc: NullableDateTime,
     timeZone: Type.Union([Type.String(), Type.Null()]),
+    dailySyncTimes: Type.Array(Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }), { maxItems: 1440 }),
     revision: Type.Integer({ minimum: 0 }),
   },
   { additionalProperties: false },
@@ -210,6 +211,14 @@ export const ProviderSyncNowRequestSchema = Type.Object(
   { additionalProperties: false },
 );
 
+export const ProviderBindingSchedulePutRequestSchema = Type.Object(
+  {
+    dailySyncTimes: Type.Array(Type.String({ pattern: "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" }), { maxItems: 1440 }),
+    expectedRevision: Type.Integer({ minimum: 0 }),
+  },
+  { additionalProperties: false },
+);
+
 export const ProviderSyncRunSchema = Type.Object(
   {
     runId: UuidSchema,
@@ -226,37 +235,7 @@ export const ProviderSyncRunSchema = Type.Object(
     startedAt: NullableDateTime,
     completedAt: NullableDateTime,
     appliedCount: Type.Integer({ minimum: 0 }),
-    conflictCount: Type.Integer({ minimum: 0 }),
     createdAt: DateTimeSchema,
-  },
-  { additionalProperties: false },
-);
-
-export const ProviderConflictSchema = Type.Object(
-  {
-    id: UuidSchema,
-    bindingId: UuidSchema,
-    snapshotId: UuidSchema,
-    matchId: Type.Union([UuidSchema, Type.Null()]),
-    category: Type.String(),
-    reasonCode: Type.String(),
-    candidateGroup: Type.Unknown(),
-    state: Type.Union([Type.Literal("pending"), Type.Literal("resolved"), Type.Literal("stale")]),
-    revision: Type.Integer({ minimum: 0 }),
-    resolution: Type.Union([Type.Unknown(), Type.Null()]),
-    actorSubject: Type.Union([Type.String(), Type.Null()]),
-    resolvedAt: NullableDateTime,
-    createdAt: DateTimeSchema,
-  },
-  { additionalProperties: false },
-);
-
-export const ProviderConflictResolveRequestSchema = Type.Object(
-  {
-    expectedRevision: Type.Integer({ minimum: 0 }),
-    resolution: Type.Unknown(),
-    reason: Type.String({ minLength: 1, maxLength: 500 }),
-    requestId: UuidSchema,
   },
   { additionalProperties: false },
 );
@@ -294,8 +273,7 @@ export type CompetitionImportResponse = Static<typeof CompetitionImportResponseS
 export type ProviderBindingDto = Static<typeof ProviderBindingSchema>;
 export type ProviderBindingPutRequest = Static<typeof ProviderBindingPutRequestSchema>;
 export type ProviderBindingDetachRequest = Static<typeof ProviderBindingDetachRequestSchema>;
+export type ProviderBindingSchedulePutRequest = Static<typeof ProviderBindingSchedulePutRequestSchema>;
 export type ProviderSyncNowRequest = Static<typeof ProviderSyncNowRequestSchema>;
 export type ProviderSyncRunDto = Static<typeof ProviderSyncRunSchema>;
-export type ProviderConflictDto = Static<typeof ProviderConflictSchema>;
-export type ProviderConflictResolveRequest = Static<typeof ProviderConflictResolveRequestSchema>;
 export type ProviderMatchDetailsDto = Static<typeof ProviderMatchDetailsSchema>;

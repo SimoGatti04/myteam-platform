@@ -6,9 +6,8 @@ import type {
   MatchStatusResponse,
   ProviderBindingDetachRequest,
   ProviderBindingDto,
+  ProviderBindingSchedulePutRequest,
   ProviderBindingPutRequest,
-  ProviderConflictDto,
-  ProviderConflictResolveRequest,
   ProviderDiscoveryPageDto,
   ProviderInfoDto,
   ProviderSnapshotSummaryDto,
@@ -34,8 +33,8 @@ import {
   csiMobileCampaignAllowsSnapshot,
   type CsiMobileCampaignPolicy,
 } from "../csi-mobile-campaign.js";
-import { isValidIanaTimeZone } from "./provider-cutoff.js";
-import { applyConflictResolution, applyProviderSnapshot } from "./provider-apply.js";
+import { isValidIanaTimeZone } from "./provider-time-zone.js";
+import { applyProviderSnapshot } from "./provider-apply.js";
 
 type ProviderRequest = { parentRef?: string; cursor?: string; requestId: string };
 
@@ -59,7 +58,7 @@ export interface ProviderAccessPolicy {
 /**
  * A persisted CSI-mobile binding may use the network only while its exact group
  * is still authorized by the active, server-side campaign. This is checked both
- * when a manual run is queued and again when the run is executed, so an expired
+ * when a manual run is queued and again when the run is executed, so a disabled
  * or replaced campaign cannot keep a queued acquisition alive.
  */
 const iso = (value: Date | string | null): string | null =>
@@ -235,7 +234,8 @@ function snapshotSummary(input: {
 interface BindingRow extends QueryResultRow {
   id: string; competition_id: string; provider_id: string; source_ref: unknown;
   our_external_participant_ref: string; bound_at_utc: Date; cutoff_at_utc: Date;
-  unbound_at_utc: Date | null; time_zone: string | null; revision: string | number;
+  unbound_at_utc: Date | null; time_zone: string | null; daily_sync_times: string[];
+  revision: string | number;
 }
 
 function bindingDto(row: BindingRow): ProviderBindingDto {
@@ -249,6 +249,7 @@ function bindingDto(row: BindingRow): ProviderBindingDto {
     cutoffAtUtc: iso(row.cutoff_at_utc)!,
     unboundAtUtc: iso(row.unbound_at_utc),
     timeZone: row.time_zone,
+    dailySyncTimes: row.daily_sync_times,
     revision: Number(row.revision),
   };
 }
@@ -257,7 +258,7 @@ interface SyncRunRow extends QueryResultRow {
   id: string; binding_id: string; trigger: "scheduled" | "admin";
   state: ProviderSyncRunDto["state"]; diagnostics_code: string | null;
   started_at: Date | null; completed_at: Date | null;
-  applied_count: string | number; conflict_count: string | number; created_at: Date;
+  applied_count: string | number; created_at: Date;
 }
 
 function syncRunDto(row: SyncRunRow): ProviderSyncRunDto {
@@ -270,32 +271,6 @@ function syncRunDto(row: SyncRunRow): ProviderSyncRunDto {
     startedAt: iso(row.started_at),
     completedAt: iso(row.completed_at),
     appliedCount: Number(row.applied_count),
-    conflictCount: Number(row.conflict_count),
-    createdAt: iso(row.created_at)!,
-  };
-}
-
-interface ConflictRow extends QueryResultRow {
-  id: string; binding_id: string; snapshot_id: string; match_id: string | null;
-  category: string; reason_code: string; candidate_group: unknown; state: ProviderConflictDto["state"];
-  revision: string | number; resolution: unknown; actor_subject: string | null;
-  resolved_at: Date | null; created_at: Date;
-}
-
-function conflictDto(row: ConflictRow): ProviderConflictDto {
-  return {
-    id: row.id,
-    bindingId: row.binding_id,
-    snapshotId: row.snapshot_id,
-    matchId: row.match_id,
-    category: row.category,
-    reasonCode: row.reason_code,
-    candidateGroup: row.candidate_group,
-    state: row.state,
-    revision: Number(row.revision),
-    resolution: row.resolution,
-    actorSubject: row.actor_subject,
-    resolvedAt: iso(row.resolved_at),
     createdAt: iso(row.created_at)!,
   };
 }
@@ -323,6 +298,16 @@ interface ImportPayload {
 
 const CATEGORIES = new Set(["league", "cup", "tournament", "friendly", "other"]);
 const MATCH_STATUSES = new Set(["scheduled", "to_be_scheduled", "postponed", "cancelled", "completed", "unknown"]);
+
+function normalizeDailySyncTimes(value: unknown): string[] {
+  if (!Array.isArray(value) || value.length > 1440
+    || value.some((time) => typeof time !== "string" || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(time))) {
+    throw new DomainError(422, "provider_schedule_invalid");
+  }
+  const times = value as string[];
+  if (new Set(times).size !== times.length) throw new DomainError(422, "provider_schedule_invalid");
+  return [...times].sort();
+}
 
 function parseImportPayload(data: unknown, providerId?: string): ImportPayload {
   const payload = data as Partial<ImportPayload> | null;
@@ -495,8 +480,7 @@ export class ProviderService {
       const capabilities = adapter.capabilities({ now: this.clock() });
       const campaign = this.policy.csiMobileCampaignPolicy;
       const campaignAllowsWorkflow = adapter.id === CSI_MOBILE_PROVIDER_ID && campaign !== undefined
-        && campaign.operations.includes("discover")
-        && Date.parse(campaign.expiresAt) > this.clock().getTime();
+        && campaign.enabled && campaign.operations.includes("discover");
       // A snapshot-only campaign is a narrow acquisition exception, not a
       // complete discovery-to-snapshot workflow. Advertising the provider as
       // enabled would leave the Admin on a discovery screen that fails closed.
@@ -559,7 +543,7 @@ export class ProviderService {
       externalRef: string;
       actorSubject: string;
     },
-  ): Promise<{ appliedMatches: number; conflicts: number }> {
+  ): Promise<{ appliedMatches: number; skipped: number }> {
     if (!adapter.refreshMatch) throw new DomainError(409, "provider_match_refresh_unsupported");
     let snapshot;
     try {
@@ -609,8 +593,8 @@ export class ProviderService {
       scopeRef: string;
       actorSubject: string;
     },
-  ): Promise<{ appliedMatches: number; conflicts: number }> {
-    if (!adapter.refreshMatch) return { appliedMatches: 0, conflicts: 0 };
+  ): Promise<{ appliedMatches: number; skipped: number }> {
+    if (!adapter.refreshMatch) return { appliedMatches: 0, skipped: 0 };
     const missing = await this.pool.query<{ id: string; external_ref: string }>(
       `SELECT DISTINCT m.id, link.external_ref
        FROM provider_external_links link
@@ -627,7 +611,7 @@ export class ProviderService {
       [input.bindingId, input.competitionId],
     );
     let appliedMatches = 0;
-    let conflicts = 0;
+    let skipped = 0;
     for (const match of missing.rows) {
       await this.waitForCsiMobileCooldown(input.providerId);
       const outcome = await this.acquireAndApplyMatchDetail(adapter, {
@@ -635,9 +619,9 @@ export class ProviderService {
         externalRef: match.external_ref,
       });
       appliedMatches += outcome.appliedMatches;
-      conflicts += outcome.conflicts;
+      skipped += outcome.skipped;
     }
-    return { appliedMatches, conflicts };
+    return { appliedMatches, skipped };
   }
 
   async refreshMatchDetails(matchId: string, actor: AdminActor): Promise<ProviderMatchDetailsDto> {
@@ -689,7 +673,7 @@ export class ProviderService {
         let authorized = false;
         try {
           const { scope } = csiMobileDiscoveryScopeFromRef(request.parentRef);
-          authorized = campaign.operations.includes("discover") && csiMobileCampaignAllowsDiscovery(campaign, scope, now);
+          authorized = campaign.operations.includes("discover") && csiMobileCampaignAllowsDiscovery(campaign, scope);
         } catch {
           authorized = false;
         }
@@ -734,7 +718,7 @@ export class ProviderService {
             gruppo: scope.gruppo,
             campionato: scope.campionato,
             girone: scope.girone,
-          }, now);
+          });
       } catch {
         campaignAllowsSnapshot = false;
       }
@@ -762,10 +746,6 @@ export class ProviderService {
       );
       const row = cached.rows[0];
       if (row) {
-        const expiresAt = new Date(Math.min(
-          row.expires_at instanceof Date ? row.expires_at.getTime() : Date.parse(row.expires_at),
-          Date.parse(campaign.expiresAt),
-        ));
         return snapshotSummary({
           snapshotId: row.id,
           providerId,
@@ -773,7 +753,7 @@ export class ProviderService {
           officiality: aggregateOfficiality("unknown", row.normalized_data).summary,
           status: "available",
           acquiredAt: row.acquired_at,
-          expiresAt,
+          expiresAt: row.expires_at,
           diagnostics: [
             ...storedAcquisitionDiagnostics(row.normalized_data),
             { code: "snapshot_cached", severity: "info" },
@@ -789,7 +769,7 @@ export class ProviderService {
     const normalizedData = cacheable && cacheCampaign
       ? csiCampaignProvenance(snapshot.normalizedData, cacheCampaign.campaignId, snapshot.diagnostics)
       : snapshot.normalizedData;
-    const expiresAt = cacheable && cacheCampaign ? cacheCampaign.expiresAt : null;
+    const expiresAt = null;
     const digest = stableDigest(normalizedData);
     const officiality = aggregateOfficiality(snapshot.officiality, normalizedData);
     const id = randomUUID();
@@ -822,14 +802,14 @@ export class ProviderService {
     if (!competition.rowCount) throw new DomainError(404, "competition_not_found");
     const active = await this.pool.query<BindingRow>(
       `SELECT id, competition_id, provider_id, source_ref, our_external_participant_ref,
-              bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, revision
+              bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision
        FROM provider_bindings WHERE competition_id=$1 AND unbound_at_utc IS NULL`,
       [competitionId],
     );
     const history = includeHistory
       ? (await this.pool.query<BindingRow>(
           `SELECT id, competition_id, provider_id, source_ref, our_external_participant_ref,
-                  bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, revision
+                  bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision
            FROM provider_bindings WHERE competition_id=$1 AND unbound_at_utc IS NOT NULL
            ORDER BY bound_at_utc DESC`,
           [competitionId],
@@ -851,7 +831,7 @@ export class ProviderService {
 
       const replay = await client.query<BindingRow>(
         `SELECT id, competition_id, provider_id, source_ref, our_external_participant_ref,
-                bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, revision
+                bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision
          FROM provider_bindings WHERE request_id=$1`,
         [request.requestId],
       );
@@ -876,7 +856,7 @@ export class ProviderService {
            bound_at_utc, cutoff_at_utc, time_zone, actor_subject, request_id)
          VALUES ($1, $2, $3, $4::jsonb, $5, transaction_timestamp(), transaction_timestamp(), $6, $7, $8)
          RETURNING id, competition_id, provider_id, source_ref, our_external_participant_ref,
-                   bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, revision`,
+                   bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision`,
         [
           bindingId, competitionId, request.providerId, JSON.stringify(request.sourceRef),
           request.ourExternalParticipantRef, request.timeZone ?? null, actor.subject, request.requestId,
@@ -901,6 +881,54 @@ export class ProviderService {
       });
       await client.query("COMMIT");
       return bindingDto(inserted.rows[0]!);
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async putBindingSchedule(
+    actor: AdminActor,
+    competitionId: string,
+    request: ProviderBindingSchedulePutRequest,
+  ): Promise<ProviderBindingDto> {
+    const dailySyncTimes = normalizeDailySyncTimes(request.dailySyncTimes);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const active = await client.query<BindingRow>(
+        `SELECT id, competition_id, provider_id, source_ref, our_external_participant_ref,
+                bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision
+         FROM provider_bindings
+         WHERE competition_id=$1 AND unbound_at_utc IS NULL
+         FOR UPDATE`,
+        [competitionId],
+      );
+      const row = active.rows[0];
+      if (!row) throw new DomainError(404, "provider_binding_not_found");
+      if (Number(row.revision) !== request.expectedRevision) {
+        throw new DomainError(409, "provider_binding_revision_conflict");
+      }
+      if (JSON.stringify(row.daily_sync_times) === JSON.stringify(dailySyncTimes)) {
+        await client.query("COMMIT");
+        return bindingDto(row);
+      }
+      const updated = await client.query<BindingRow>(
+        `UPDATE provider_bindings
+         SET daily_sync_times=$2::text[]
+         WHERE id=$1
+         RETURNING id, competition_id, provider_id, source_ref, our_external_participant_ref,
+                   bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision`,
+        [row.id, dailySyncTimes],
+      );
+      await appendAudit(client, actor, "provider_binding", row.id, "provider_binding_schedule_updated", {
+        competitionId,
+        dailySyncTimes,
+      });
+      await client.query("COMMIT");
+      return bindingDto(updated.rows[0]!);
     } catch (error) {
       await client.query("ROLLBACK").catch(() => undefined);
       throw error;
@@ -1197,14 +1225,14 @@ export class ProviderService {
 
       const replay = await client.query<SyncRunRow>(
         `SELECT id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                applied_count, conflict_count, created_at
+                applied_count, created_at
          FROM provider_sync_runs WHERE binding_id=$1 AND request_id=$2`,
         [row.id, request.requestId],
       );
       const campaignManualSync = !this.policy.networkEnabled
         && !this.policy.offlineProviderIds.has(row.provider_id)
         && csiMobileCampaignAllowsBindingSnapshot(
-          this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref, this.clock(),
+          this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref,
         );
       if (replay.rows[0]) {
         await client.query("COMMIT");
@@ -1225,7 +1253,7 @@ export class ProviderService {
             (id, binding_id, trigger, state, diagnostics_code, started_at, completed_at, request_id, dedup_key)
            VALUES ($1, $2, 'admin', $3, $4, clock_timestamp(), $5, $6, $7)
            RETURNING id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                     applied_count, conflict_count, created_at`,
+                     applied_count, created_at`,
           [
             runId, row.id, state, allowNetwork ? null : "provider_access_hold",
             allowNetwork ? null : new Date(), request.requestId, `admin:${request.requestId}`,
@@ -1238,7 +1266,7 @@ export class ProviderService {
         await client.query("ROLLBACK TO SAVEPOINT provider_sync_insert");
         const active = await client.query<SyncRunRow>(
           `SELECT id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                  applied_count, conflict_count, created_at
+                  applied_count, created_at
            FROM provider_sync_runs WHERE binding_id=$1 AND state IN ('pending','running')`,
           [row.id],
         );
@@ -1298,14 +1326,14 @@ export class ProviderService {
        SET state='running', started_at=clock_timestamp()
        WHERE id=$1 AND state='pending'
        RETURNING id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                 applied_count, conflict_count, created_at`,
+                 applied_count, created_at`,
       [runId],
     );
     if (!claimed.rows[0]) return syncRunDto(await this.getSyncRunRow(runId));
 
     const binding = await this.pool.query<BindingRow>(
       `SELECT id, competition_id, provider_id, source_ref, our_external_participant_ref,
-              bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, revision
+              bound_at_utc, cutoff_at_utc, unbound_at_utc, time_zone, daily_sync_times, revision
        FROM provider_bindings WHERE id=$1`,
       [current.binding_id],
     );
@@ -1313,9 +1341,12 @@ export class ProviderService {
     if (!row) {
       return this.failRun(runId, "provider_binding_missing");
     }
+    if (current.trigger === "scheduled" && (row.unbound_at_utc !== null || row.daily_sync_times.length === 0)) {
+      return this.failRun(runId, "provider_schedule_disabled");
+    }
     if (!this.policy.networkEnabled && !this.policy.offlineProviderIds.has(row.provider_id)
       && !csiMobileCampaignAllowsBindingSnapshot(
-        this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref, this.clock(),
+        this.policy.csiMobileCampaignPolicy, row.provider_id, row.source_ref,
       )) {
       return this.failRun(runId, "provider_access_hold");
     }
@@ -1357,11 +1388,11 @@ export class ProviderService {
       const updated = await this.pool.query<SyncRunRow>(
         `UPDATE provider_sync_runs
          SET state='completed', snapshot_id=$2, completed_at=clock_timestamp(),
-             applied_count=$3, conflict_count=$4
+             applied_count=$3
          WHERE id=$1
          RETURNING id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                   applied_count, conflict_count, created_at`,
-        [runId, snapshotId, applied.appliedMatches + venueDetails.appliedMatches, applied.conflicts + venueDetails.conflicts],
+                   applied_count, created_at`,
+        [runId, snapshotId, applied.appliedMatches + venueDetails.appliedMatches],
       );
       return syncRunDto(updated.rows[0]!);
     } catch (error) {
@@ -1373,7 +1404,7 @@ export class ProviderService {
   private async getSyncRunRow(runId: string): Promise<SyncRunRow> {
     const run = await this.pool.query<SyncRunRow>(
       `SELECT id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-              applied_count, conflict_count, created_at
+              applied_count, created_at
        FROM provider_sync_runs WHERE id=$1`,
       [runId],
     );
@@ -1387,7 +1418,7 @@ export class ProviderService {
        SET state='failed', diagnostics_code=$2, completed_at=clock_timestamp()
        WHERE id=$1
        RETURNING id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-                 applied_count, conflict_count, created_at`,
+                 applied_count, created_at`,
       [runId, diagnosticsCode],
     );
     return syncRunDto(failed.rows[0]!);
@@ -1396,7 +1427,7 @@ export class ProviderService {
   async getSyncRun(runId: string): Promise<ProviderSyncRunDto> {
     const run = await this.pool.query<SyncRunRow>(
       `SELECT id, binding_id, trigger, state, diagnostics_code, started_at, completed_at,
-              applied_count, conflict_count, created_at
+              applied_count, created_at
        FROM provider_sync_runs WHERE id=$1`,
       [runId],
     );
@@ -1404,114 +1435,6 @@ export class ProviderService {
     return syncRunDto(run.rows[0]);
   }
 
-  async listConflicts(competitionId: string): Promise<ProviderConflictDto[]> {
-    const competition = await this.pool.query("SELECT 1 FROM competitions WHERE id=$1", [competitionId]);
-    if (!competition.rowCount) throw new DomainError(404, "competition_not_found");
-    const rows = await this.pool.query<ConflictRow>(
-      `SELECT c.id, c.binding_id, c.snapshot_id, c.match_id, c.category, c.reason_code,
-              c.candidate_group, c.state, c.revision, c.resolution, c.actor_subject,
-              c.resolved_at, c.created_at
-       FROM provider_conflicts c
-       JOIN provider_bindings b ON b.id = c.binding_id
-       WHERE b.competition_id = $1
-       ORDER BY c.created_at DESC`,
-      [competitionId],
-    );
-    return rows.rows.map(conflictDto);
-  }
-
-  async resolveConflict(actor: AdminActor, conflictId: string, request: ProviderConflictResolveRequest): Promise<ProviderConflictDto> {
-    const client = await this.pool.connect();
-    try {
-      await client.query("BEGIN");
-      const conflict = await client.query<ConflictRow>(
-        `SELECT id, binding_id, snapshot_id, match_id, category, reason_code, candidate_group,
-                state, revision, resolution, actor_subject, resolved_at, created_at
-         FROM provider_conflicts WHERE id=$1 FOR UPDATE`,
-        [conflictId],
-      );
-      const row = conflict.rows[0];
-      if (!row) throw new DomainError(404, "provider_conflict_not_found");
-      if (row.state !== "pending") throw new DomainError(409, "provider_conflict_not_pending");
-      if (Number(row.revision) !== request.expectedRevision) {
-        throw new DomainError(409, "provider_conflict_revision_conflict");
-      }
-      if (row.match_id && ["goal", "yellow_card", "red_card"].includes(row.category)) {
-        const resolution = request.resolution as {
-          assignments?: Array<{ providerRef?: unknown; localEventId?: unknown }>;
-          retireLocalEventIds?: unknown[];
-        } | null;
-        const group = row.candidate_group as { providerRefs?: unknown; localEventIds?: unknown } | null;
-        const providerRefs = Array.isArray(group?.providerRefs) ? group!.providerRefs.filter((value): value is string => typeof value === "string") : [];
-        const localEventIds = Array.isArray(group?.localEventIds) ? group!.localEventIds.filter((value): value is string => typeof value === "string") : [];
-        const assignments = Array.isArray(resolution?.assignments)
-          ? resolution!.assignments.map((entry) => {
-              if (!entry || typeof entry.providerRef !== "string" || typeof entry.localEventId !== "string") {
-                throw new DomainError(422, "provider_conflict_resolution_invalid");
-              }
-              return { providerRef: entry.providerRef, localEventId: entry.localEventId };
-            })
-          : [];
-        const retireLocalEventIds = Array.isArray(resolution?.retireLocalEventIds)
-          ? resolution!.retireLocalEventIds.filter((value): value is string => typeof value === "string")
-          : [];
-        if (assignments.length > 0 || retireLocalEventIds.length > 0) {
-          // Resolution never bypasses an active LIVE owner.
-          const live = await client.query(
-            "SELECT 1 FROM live_sessions WHERE match_id=$1 AND state='active' LIMIT 1",
-            [row.match_id],
-          );
-          if (live.rowCount) throw new DomainError(409, "provider_live_fence");
-          const binding = await client.query<{ provider_id: string }>(
-            "SELECT provider_id FROM provider_bindings WHERE id=$1",
-            [row.binding_id],
-          );
-          if (binding.rows[0]?.provider_id === CSI_MOBILE_PROVIDER_ID) {
-            throw new DomainError(409, "provider_csi_events_require_admin_action");
-          }
-          try {
-            await applyConflictResolution(client, {
-              bindingId: row.binding_id,
-              snapshotId: row.snapshot_id,
-              providerId: binding.rows[0]!.provider_id,
-              actorSubject: actor.subject,
-              matchId: row.match_id,
-              matchRef: typeof (group as { matchRef?: unknown } | null)?.matchRef === "string"
-                ? (group as { matchRef: string }).matchRef
-                : "",
-              kind: row.category as "goal" | "yellow_card" | "red_card",
-              providerRefs,
-              localEventIds,
-              assignments,
-              retireLocalEventIds,
-            });
-          } catch (error) {
-            if (error instanceof DomainError) throw error;
-            throw new DomainError(422, "provider_conflict_resolution_invalid");
-          }
-        }
-      }
-      const resolved = await client.query<ConflictRow>(
-        `UPDATE provider_conflicts
-         SET state='resolved', resolution=$2::jsonb, actor_subject=$3, resolved_at=clock_timestamp(),
-             revision = revision + 1
-         WHERE id=$1
-         RETURNING id, binding_id, snapshot_id, match_id, category, reason_code, candidate_group,
-                   state, revision, resolution, actor_subject, resolved_at, created_at`,
-        [conflictId, JSON.stringify(request.resolution), actor.subject],
-      );
-      await appendAudit(client, actor, "provider_conflict", conflictId, "provider_conflict_resolved", {
-        reason: request.reason, resolution: request.resolution,
-      }, request.reason);
-      await client.query("COMMIT");
-      return conflictDto(resolved.rows[0]!);
-    } catch (error) {
-      await client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      client.release();
-    }
-  }
 }
 
 function aggregateOfficiality(

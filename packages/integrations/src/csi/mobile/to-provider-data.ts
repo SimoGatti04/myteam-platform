@@ -1,13 +1,11 @@
-/** Convert a complete, already-parsed CSI mobile group into Core import data. */
+/** Convert usable CSI mobile rows into Core import data. */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
-import { isUsableCsiCrestUrl } from "../core-mapping.js";
+import { isUsableCsiCrestUrl } from "../crest.js";
 import { mobileSourceReference, type MobileSourceScope } from "./identity.js";
 import type { MobileMatchdayFacts } from "./types.js";
 import type { MobileParticipant } from "./discovery.js";
 
 export const CSI_MOBILE_NORMALIZATION_VERSION = "csi-mobile/v5";
-
-export type MobileCoverage = "complete" | "incomplete" | "unknown";
 
 export interface MobileFactsToProviderInput {
   readonly scope: MobileSourceScope;
@@ -15,10 +13,6 @@ export interface MobileFactsToProviderInput {
   readonly suggestedCompetitionName?: string;
   readonly participants: readonly MobileParticipant[];
   readonly matchdays: readonly MobileMatchdayFacts[];
-  readonly coverage: {
-    readonly participants: MobileCoverage;
-    readonly calendar: MobileCoverage;
-  };
   readonly observedAt: string;
 }
 
@@ -85,9 +79,7 @@ export interface MobileProviderNormalizedData {
     parserVersion: typeof CSI_MOBILE_NORMALIZATION_VERSION;
   };
   readonly manifest: {
-    participants: MobileCoverage;
-    calendar: MobileCoverage;
-    score: "complete" | "incomplete" | "unsupported";
+    score: "complete" | "unsupported";
     goal: "unsupported";
     yellow_card: "unsupported";
     red_card: "unsupported";
@@ -175,7 +167,6 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
   for (const [index, participant] of input.participants.entries()) {
     if (!participant.code.trim() || !participant.name.trim() || participantByRef.has(participant.code)) {
       add(diagnostics, "mobile_participant_invalid_or_duplicate", `participants[${index}]`, "error");
-      valid = false;
       continue;
     }
     participantByRef.set(participant.code, participant);
@@ -193,15 +184,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
     });
   }
   if (participants.length < 2) {
-    add(diagnostics, "mobile_participants_incomplete", "participants", "error");
-    valid = false;
-  }
-  if (input.coverage.participants !== "complete") {
-    add(diagnostics, "mobile_participant_coverage_incomplete", "participants", "error");
-    valid = false;
-  }
-  if (input.coverage.calendar !== "complete") {
-    add(diagnostics, "mobile_calendar_coverage_incomplete", "matchdays", "error");
+    add(diagnostics, "mobile_participants_required", "participants", "error");
     valid = false;
   }
 
@@ -213,7 +196,6 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
   for (const [dayIndex, matchday] of input.matchdays.entries()) {
     if (matchday.matches.state !== "present") {
       add(diagnostics, "mobile_matchday_matches_unavailable", `matchdays[${dayIndex}].matches`, "error");
-      valid = false;
       continue;
     }
     const matchdayIdentity = attestedMatchday(matchday);
@@ -230,7 +212,6 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       if (!ref?.trim() || seenMatchRefs.has(ref) || !homeRef || !awayRef || homeRef === awayRef
         || !participantByRef.has(homeRef) || !participantByRef.has(awayRef)) {
         add(diagnostics, "mobile_match_identity_or_participant_invalid", path, "error");
-        valid = false;
         continue;
       }
       seenMatchRefs.add(ref);
@@ -262,21 +243,14 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
       if (effectivePresent) {
         // An effective date that is present but unreadable is authoritative input
         // that contradicts the source. Do not silently replace it with the round
-        // calendar date, and do not attach its time to a different day.
+        // calendar date, and do not attach its time to a different day. Omit only
+        // the unusable date; a valid score and match identity remain importable.
         if (effectiveDate === null) {
-          add(diagnostics, "mobile_effective_date_unparsed", `${path}.effectiveDateRaw`, "error");
-          valid = false;
         } else {
           scheduledDate = effectiveDate;
         }
       } else {
         scheduledDate = calendarDate;
-        if (calendarDateRaw && calendarDate === null) {
-          // The round calendar is complete by contract: an unparseable fallback
-          // must fail closed instead of importing a partial calendar silently.
-          add(diagnostics, "mobile_calendar_date_unparsed", path, "error");
-          valid = false;
-        }
       }
       if (scheduledDate !== null) entry.scheduledDate = scheduledDate;
       if (match.reportedResult !== null) {
@@ -358,9 +332,7 @@ export function mobileFactsToProviderNormalizedData(input: MobileFactsToProvider
         parserVersion: CSI_MOBILE_NORMALIZATION_VERSION,
       },
       manifest: {
-        participants: input.coverage.participants,
-        calendar: input.coverage.calendar,
-        score: facts.length > 0 ? "incomplete" : "unsupported",
+        score: facts.some((fact) => fact.score !== null) ? "complete" : "unsupported",
         goal: "unsupported",
         yellow_card: "unsupported",
         red_card: "unsupported",

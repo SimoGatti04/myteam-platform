@@ -6,8 +6,8 @@ import type { PublicStatsResult } from "./stats-read-model.js";
  *
  * It deliberately does not reuse or change `packages/contracts`: Core retains
  * ownership of shared contracts. It returns only approved aggregate UX fields;
- * backend coverage diagnostics remain internal to the read model and are never
- * part of the public DTO. Raw match/event rows, assists and minutes are excluded.
+ * there are no coverage, completeness, or warning fields in the public DTO.
+ * Raw match/event rows, assists and minutes are excluded.
  */
 
 export interface PublicStatsQuery {
@@ -54,9 +54,8 @@ const publicPlayerStatsSchema = {
 export const publicStatsResponseSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["incompleteCategories", "scope", "team", "players", "leaderboards"],
+  required: ["scope", "team", "players", "leaderboards"],
   properties: {
-    incompleteCategories: { type: "array", uniqueItems: true, items: { type: "string", enum: ["result", "goals", "cards", "lineup", "participation", "recognitions"] } },
     scope: {
       type: "object",
       additionalProperties: false,
@@ -144,7 +143,6 @@ export interface PublicPlayerStats {
 }
 
 export interface PublicStatsResponse {
-  readonly incompleteCategories: readonly ("result" | "goals" | "cards" | "lineup" | "participation" | "recognitions")[];
   readonly scope: {
     readonly status: "completed";
     readonly officialOnly: boolean;
@@ -206,7 +204,6 @@ export function adaptPublicStats(
 ): PublicStatsResponse {
   const aggregate = result.aggregate;
   return {
-    incompleteCategories: result.incompleteCategories,
     scope: {
       status: "completed",
       officialOnly: !scope.includeFriendlies,

@@ -10,11 +10,11 @@ const ClockCommandBase = {
 };
 
 export const LiveSportClockCommandSchema = Type.Union([
-  Type.Object({ ...ClockCommandBase, kind: Type.Literal("start"), periodIndex: Type.Integer({ minimum: 1 }) }, { additionalProperties: false }),
-  Type.Object({ ...ClockCommandBase, kind: Type.Literal("pause") }, { additionalProperties: false }),
-  Type.Object({ ...ClockCommandBase, kind: Type.Literal("resume") }, { additionalProperties: false }),
-  Type.Object({ ...ClockCommandBase, kind: Type.Literal("next_period") }, { additionalProperties: false }),
-  Type.Object({ ...ClockCommandBase, kind: Type.Literal("adjust"), periodIndex: Type.Integer({ minimum: 1 }), elapsedPeriodMs: Type.Integer({ minimum: 0 }), elapsedTotalMs: Type.Integer({ minimum: 0 }), reason: Type.String({ minLength: 1, maxLength: 500 }) }, { additionalProperties: false }),
+  Type.Object({ ...ClockCommandBase, kind: Type.Literal("start"), periodIndex: Type.Integer({ minimum: 1 }) }),
+  Type.Object({ ...ClockCommandBase, kind: Type.Literal("pause") }),
+  Type.Object({ ...ClockCommandBase, kind: Type.Literal("resume") }),
+  Type.Object({ ...ClockCommandBase, kind: Type.Literal("next_period") }),
+  Type.Object({ ...ClockCommandBase, kind: Type.Literal("adjust"), periodIndex: Type.Integer({ minimum: 1 }), elapsedPeriodMs: Type.Integer({ minimum: 0 }), elapsedTotalMs: Type.Integer({ minimum: 0 }), reason: Type.String({ minLength: 1, maxLength: 500 }) }),
 ]);
 
 export const LiveSportClockAckSchema = Type.Object({

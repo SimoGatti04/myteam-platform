@@ -53,8 +53,9 @@ test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived s
     await pool.query(
       `INSERT INTO provider_bindings
         (id, competition_id, provider_id, source_ref, our_external_participant_ref,
-         bound_at_utc, cutoff_at_utc, actor_subject, request_id)
-       VALUES ($1, $2, 'csi-mobile', $3::jsonb, 'us', transaction_timestamp(), transaction_timestamp(), 'admin', $4)`,
+         bound_at_utc, cutoff_at_utc, daily_sync_times, actor_subject, request_id)
+       VALUES ($1, $2, 'csi-mobile', $3::jsonb, 'us', transaction_timestamp(), transaction_timestamp(),
+               ARRAY['23:00','23:30'], 'admin', $4)`,
       [csiBinding, csiCompetition, JSON.stringify({ ref: scopedRef }), randomUUID()],
     );
 
@@ -72,7 +73,6 @@ test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived s
         campaignId: "manual-csi-campaign",
         scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" },
         operations: ["discover", "snapshot"],
-        expiresAt: "2030-11-22T13:00:00.000Z",
         automaticSync: false,
       },
     }, () => new Date("2026-11-20T10:15:00.000Z"));
@@ -83,7 +83,7 @@ test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived s
     const live = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
       () => new Date("2026-11-20T21:59:00.000Z"));
     const before23 = await live.runOnce();
-    assert.deepEqual(before23, { hold: false, examined: 0, scheduled: 0, skipped: 0 },
+    assert.equal(before23.scheduled, 0,
       "Europe/Rome 22:59 must not start the daily sync");
 
     const at23 = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
@@ -108,7 +108,6 @@ test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived s
       campaignId: "daily-csi-campaign",
       scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" },
       operations: ["snapshot"] as const,
-      expiresAt: "2030-11-22T13:00:00.000Z",
       automaticSync: true,
     };
     const csiDaily = new ProviderScheduler(pool, {
@@ -120,9 +119,34 @@ test("A4 scheduler runs once per Europe/Rome day from 23:00 and skips archived s
       "SELECT binding_id, dedup_key FROM provider_sync_runs WHERE binding_id=$1",
       [csiBinding],
     );
-    assert.deepEqual(csiRuns.rows, [{ binding_id: csiBinding, dedup_key: "scheduled:2026-11-20" }]);
+    assert.deepEqual(csiRuns.rows, [{ binding_id: csiBinding, dedup_key: "scheduled:2026-11-20:23:00" }]);
+
+    const secondSlot = new ProviderScheduler(pool, {
+      networkEnabled: false, offlineProviderIds: new Set(), csiMobileCampaignPolicy: csiCampaignPolicy,
+    }, () => new Date("2026-11-20T22:30:00.000Z"));
+    assert.equal((await secondSlot.runOnce()).scheduled, 0,
+      "a pending run prevents overlapping execution for the same binding");
+    await pool.query("UPDATE provider_sync_runs SET state='completed', completed_at=clock_timestamp() WHERE binding_id=$1", [csiBinding]);
+    assert.equal((await secondSlot.runOnce()).scheduled, 1,
+      "the second slot queues once the earlier run is complete");
+    const slotRuns = await pool.query<{ dedup_key: string }>(
+      "SELECT dedup_key FROM provider_sync_runs WHERE binding_id=$1 ORDER BY dedup_key",
+      [csiBinding],
+    );
+    assert.deepEqual(slotRuns.rows, [
+      { dedup_key: "scheduled:2026-11-20:23:00" },
+      { dedup_key: "scheduled:2026-11-20:23:30" },
+    ]);
 
     await pool.query("UPDATE provider_sync_runs SET state='completed', completed_at=clock_timestamp()");
+    await pool.query("UPDATE provider_bindings SET daily_sync_times=ARRAY[]::text[] WHERE id=$1", [csiBinding]);
+    const followingCsiDay = new ProviderScheduler(pool, {
+      networkEnabled: false, offlineProviderIds: new Set(), csiMobileCampaignPolicy: csiCampaignPolicy,
+    }, () => new Date("2031-11-20T22:00:00.000Z"));
+    assert.equal((await followingCsiDay.runOnce()).scheduled, 0, "an empty schedule disables the binding");
+    await pool.query("UPDATE provider_bindings SET daily_sync_times=ARRAY['23:00'] WHERE id=$1", [csiBinding]);
+    assert.equal((await followingCsiDay.runOnce()).scheduled, 1, "an enabled schedule keeps working without campaign renewal");
+
     const laterSameDay = new ProviderScheduler(pool, { networkEnabled: true, offlineProviderIds: new Set() },
       () => new Date("2026-11-20T22:15:00.000Z"));
     assert.equal((await laterSameDay.runOnce()).scheduled, 0, "a completed run still deduplicates the same local day");

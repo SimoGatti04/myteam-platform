@@ -5,7 +5,6 @@ import {
   aggregateAllStats,
   aggregatePlayerStats,
   aggregateTeamStats,
-  computeCoverageReport,
   computeLeaderboards,
   didPlayerEnterPitch,
   isAwardEligible,
@@ -28,7 +27,7 @@ import {
   MATCH_3_FRIENDLY_WIN,
   MATCH_4_SCHEDULED,
   MATCH_5_CANCELLED,
-  MATCH_6_PARTIAL_COVERAGE,
+  MATCH_6_NO_LINEUP,
   PLAYER_BIANCHI,
   PLAYER_EX,
   PLAYER_NERI,
@@ -45,7 +44,7 @@ const ALL_MATCHES = [
   MATCH_3_FRIENDLY_WIN,
   MATCH_4_SCHEDULED,
   MATCH_5_CANCELLED,
-  MATCH_6_PARTIAL_COVERAGE,
+  MATCH_6_NO_LINEUP,
 ];
 
 describe("Pure Stats Aggregations Module", () => {
@@ -184,8 +183,8 @@ describe("Pure Stats Aggregations Module", () => {
     });
 
     it("se un giocatore segna o riceve un cartellino in gara senza distinta, la presenza è accertata", () => {
-      // In Match 6 (partial/result_only), PLAYER_EX ha preso un cartellino giallo
-      const players = aggregatePlayerStats([MATCH_6_PARTIAL_COVERAGE]);
+      // In Match 6 (recorded without a full lineup), PLAYER_EX ha preso un cartellino giallo
+      const players = aggregatePlayerStats([MATCH_6_NO_LINEUP]);
       const ex = players.find((p) => p.playerId === PLAYER_EX.id);
       assert.equal(ex?.appearances, 1);
       assert.equal(ex?.yellowCards, 1);
@@ -252,7 +251,6 @@ describe("Pure Stats Aggregations Module", () => {
         seasonId: "season-1",
         isOfficial: true,
         status: "completed",
-        rosterCoverage: "full",
         listedPlayers: [{ id: "listed-player", displayName: "Listed Player" }],
       };
 
@@ -300,20 +298,11 @@ describe("Pure Stats Aggregations Module", () => {
     });
   });
 
-  describe("Copertura parziale e partite storiche", () => {
-    it("rileva correttamente quando la copertura delle distinte è parziale o incompleta", () => {
-      const coverage = computeCoverageReport(ALL_MATCHES);
-      assert.equal(coverage.totalCompletedMatches, 3); // 3 ufficiali completate
-      assert.equal(coverage.matchesWithFullRoster, 2); // Match 1 e Match 2
-      assert.equal(coverage.matchesWithoutRoster, 1); // Match 6 (result_only)
-      assert.equal(coverage.hasCompleteRosterCoverage, false);
-    });
-
-    it("marca le presenze con recordedAppearancesCount per evitare totali fuorvianti", () => {
+  describe("Presenze da fatti registrati", () => {
+    it("conta presenze note da distinta o eventi", () => {
       const players = aggregatePlayerStats(ALL_MATCHES);
       const ex = players.find((p) => p.playerId === PLAYER_EX.id);
       assert.equal(ex?.appearances, 1);
-      assert.equal(ex?.recordedAppearancesCount, 1);
     });
   });
 

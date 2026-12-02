@@ -3,7 +3,6 @@ import { test } from "node:test";
 import type { LineupEligibilityDto } from "@myteam/contracts";
 import { DomainError } from "../../src/platform/errors.js";
 import {
-  assertLineupCoverageComplete,
   normalizeLineupPlayerIds,
   validateLineupPeriod,
   validateManualCandidateSelection,
@@ -19,10 +18,6 @@ function eligibility(overrides: Partial<LineupEligibilityDto> = {}): LineupEligi
       { id: playerA, displayName: "Alice" },
       { id: playerB, displayName: "Bruno" },
     ],
-    consideredMatchIds: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
-    matchesWithLineup: ["aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"],
-    missingLineupMatchIds: [],
-    complete: true,
     ...overrides,
   };
 }
@@ -53,16 +48,8 @@ test("manual candidate selection never adds or reorders candidates", () => {
   );
 });
 
-test("opening guard fails closed while lineup coverage is incomplete", () => {
-  assert.doesNotThrow(() => assertLineupCoverageComplete(eligibility()));
-  assert.equal(
-    domainCode(() => assertLineupCoverageComplete(eligibility({ complete: false }))),
-    "poll_eligibility_incomplete",
-  );
-});
-
 test("manual candidate selection fails closed without persisted lineup players", () => {
-  const empty = eligibility({ eligiblePlayers: [], matchesWithLineup: [], missingLineupMatchIds: [] });
+  const empty = eligibility({ eligiblePlayers: [] });
   assert.equal(domainCode(() => validateManualCandidateSelection(empty, [playerA])), "poll_eligibility_unavailable");
 });
 

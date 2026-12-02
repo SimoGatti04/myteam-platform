@@ -262,7 +262,7 @@ async function seedAnnouncedAwards(pool: Pool): Promise<void> {
 }
 
 test(
-  "PostgreSQL read model maps real results/events and fails closed on missing lineups",
+  "PostgreSQL read model maps results and events alongside the current lineup",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
@@ -271,22 +271,11 @@ test(
 
       const source = await loadStatsSource(db.scopedPool);
       assert.equal(source.matches.length, 2);
-      assert.equal(source.matches.every((match) => match.rosterCoverage === "result_only"), true);
-      assert.equal(source.diagnostics.matchesRead, 2);
-      assert.equal(source.diagnostics.matchesWithResult, 1);
-      assert.equal(source.diagnostics.matchesMissingResult, 1);
-      assert.equal(source.diagnostics.resultCoverage, "partial");
-      assert.equal(source.diagnostics.awardsCoverage, "polls_and_manual_recognitions");
 
       const publicResult = await loadPublicStats(db.scopedPool);
       assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
       assert.equal(publicResult.aggregate.team.goalsFor, 2);
       assert.equal(publicResult.aggregate.team.goalsAgainst, 1);
-      assert.equal(publicResult.aggregate.coverage.totalCompletedMatches, 2);
-      assert.equal(publicResult.aggregate.coverage.hasCompleteRosterCoverage, false);
-      assert.equal(publicResult.quality.resultCoverage, "partial");
-      assert.equal(publicResult.quality.appearances, "event_derived_only");
-      assert.equal(publicResult.quality.appearancesAreComplete, false);
 
       const scorer = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_SCORER);
       const card = publicResult.aggregate.players.find((p) => p.playerId === PLAYER_CARD);
@@ -314,7 +303,6 @@ test(
         { publishedOnly: false } as never,
       );
       assert.equal(hostilePublic.matches.some((m) => m.id === UNPUBLISHED_MATCH_ID), false);
-      assert.equal(hostilePublic.matches.every((m) => m.rosterCoverage === "result_only"), true);
 
       const hostilePublicAggregate = await loadPublicStats(
         db.scopedPool,
@@ -395,7 +383,6 @@ test(
       const source = await loadStatsSource(db.scopedPool);
       assert.equal(source.matches.some((match) => match.id === unknownMatchId), false);
       assert.equal(source.matches.length, 2);
-      assert.equal(source.diagnostics.matchesWithResult, 1);
 
       const publicResult = await loadPublicStats(db.scopedPool);
       assert.equal(publicResult.aggregate.team.matchesPlayed, 1);
@@ -418,18 +405,13 @@ test(
       await seedParticipationIntervals(db.scopedPool);
 
       const publicResult = await loadPublicStats(db.scopedPool);
-      assert.equal(publicResult.quality.appearances, "lineup_and_intervals");
-      assert.equal(publicResult.quality.appearancesAreComplete, false);
       const scorer = publicResult.aggregate.players.find((player) => player.playerId === PLAYER_SCORER);
       const card = publicResult.aggregate.players.find((player) => player.playerId === PLAYER_CARD);
       assert.equal(scorer?.minutesPlayedMs, 60000);
-      assert.equal(scorer?.minutesAreComplete, true);
       assert.equal(card?.minutesPlayedMs, 90000);
-      assert.equal(card?.minutesAreComplete, true);
 
       const publicDto = adaptPublicStats(publicResult, { includeFriendlies: false });
       assert.equal(publicDto.players.some((player) => "minutesPlayedMs" in player), false);
-      assert.equal(publicDto.players.some((player) => "minutesAreComplete" in player), false);
       assert.doesNotMatch(JSON.stringify(publicDto), /minutes?/i);
     } finally {
       await db.cleanup();
@@ -438,7 +420,7 @@ test(
 );
 
 test(
-  "public statistics filter D6 hidden goals and scores and report incompleteness",
+  "public statistics filter hidden goals and scores without exposing visibility metadata",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
@@ -462,7 +444,7 @@ test(
       assert.equal(adminMatch.opponentScore, 1);
       assert.equal(adminMatch.events?.length, 2);
       assert.equal(adminSource.awards.some((award) => award.playerId === PLAYER_SCORER), true);
-      assert.deepEqual(stats.incompleteCategories, ["goals", "recognitions", "result"]);
+      assert.equal("incompleteCategories" in stats, false);
       assert.equal(stats.aggregate.team.matchesPlayed, 0);
       assert.equal(stats.aggregate.team.goalsFor, 0);
       assert.equal(stats.aggregate.players.some((player) => player.playerId === PLAYER_SCORER && player.goals > 0), false);
@@ -474,7 +456,7 @@ test(
       try {
         const response = await app.inject({ method: "GET", url: "/api/v1/public/stats" });
         assert.equal(response.statusCode, 200);
-        assert.deepEqual(response.json().incompleteCategories, ["goals", "recognitions", "result"]);
+        assert.equal("incompleteCategories" in response.json(), false);
         assert.doesNotMatch(response.body, /77777777-7777-4777-8777-777777777771/);
       } finally {
         await app.close();
@@ -638,7 +620,7 @@ test(
 );
 
 test(
-  "legacy announced poll winners remain available with manual-recognition coverage",
+  "legacy announced poll winners remain available alongside manual recognitions",
   { skip: !testDatabaseUrl ? "Set TEST_DATABASE_URL to a local *_test database" : false },
   async () => {
     const db = await createScopedDatabase();
@@ -647,7 +629,6 @@ test(
       await seedAnnouncedAwards(db.scopedPool);
 
       const source = await loadStatsSource(db.scopedPool);
-      assert.equal(source.diagnostics.awardsCoverage, "polls_and_manual_recognitions");
       assert.equal(source.awards.length, 3);
       assert.equal(source.awards.every((award) => award.isOfficialMatch === true), true);
       assert.equal(source.awards.filter((award) => award.kind === "potm").length, 2);
@@ -714,7 +695,6 @@ test(
       assert.equal(scorer?.goals ?? 0, 0);
       // The team score is an independent fact and must not cascade.
       assert.equal(hidden.aggregate.team.goalsFor, 2);
-      assert.equal(hidden.incompleteCategories.includes("goals"), true);
 
       // Admin diagnostics keep the full sports record.
       const admin = await loadAdminStatsSource(db.scopedPool);
@@ -757,8 +737,6 @@ test(
       // ...but independent facts stay visible: the scorer's goal is not erased.
       assert.equal(scorer?.goals, 1);
       assert.equal(hidden.aggregate.team.goalsFor, 2);
-      assert.equal(hidden.incompleteCategories.includes("participation"), true);
-      assert.equal(hidden.incompleteCategories.includes("lineup"), true);
 
       // Admin diagnostics keep the full sports record for both subjects.
       const admin = await loadAdminStatsSource(db.scopedPool);

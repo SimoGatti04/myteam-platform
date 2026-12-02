@@ -1,9 +1,10 @@
 import { CSI_MOBILE_PROVIDER_ID, csiMobileDiscoveryScopeFromRef } from "@myteam/integrations";
 
 /**
- * Server-only, fail-closed policy for one manually operated CSI mobile test
- * campaign. Invalid or expired configuration is treated as HOLD, never as a
- * broader/default-enabled policy.
+ * Server-only, fail-closed policy for one precisely scoped CSI mobile campaign.
+ * Invalid configuration is treated as HOLD, never as a
+ * broader/default-enabled policy. Automatic sync is enabled only when the
+ * campaign explicitly allows snapshots and sets `automaticSync`.
  */
 export interface CsiMobileCampaignPolicy {
   readonly enabled: true;
@@ -15,11 +16,10 @@ export interface CsiMobileCampaignPolicy {
     readonly groupCode: string;
   };
   readonly operations: readonly ("discover" | "snapshot")[];
-  readonly expiresAt: string;
   readonly automaticSync: boolean;
 }
 
-const policyKeys = ["enabled", "campaignId", "scope", "operations", "expiresAt", "automaticSync"];
+const policyKeys = ["enabled", "campaignId", "scope", "operations", "automaticSync"];
 const scopeKeys = ["committeeCode", "sportCode", "competitionCode", "groupCode"];
 const operationNames = new Set(["discover", "snapshot"]);
 
@@ -46,9 +46,8 @@ export function csiMobileCampaignAllowsBindingSnapshot(
   policy: CsiMobileCampaignPolicy | undefined,
   providerId: string,
   sourceRef: unknown,
-  now: Date,
 ): boolean {
-  if (providerId !== CSI_MOBILE_PROVIDER_ID || !campaignIsActive(policy, now) || !policy.operations.includes("snapshot")) {
+  if (providerId !== CSI_MOBILE_PROVIDER_ID || !campaignIsActive(policy) || !policy.operations.includes("snapshot")) {
     return false;
   }
   const ref = (sourceRef as { ref?: unknown } | null | undefined)?.ref;
@@ -62,23 +61,22 @@ export function csiMobileCampaignAllowsBindingSnapshot(
       gruppo: scope.gruppo,
       campionato: scope.campionato,
       girone: scope.girone,
-    }, now);
+    });
   } catch {
     return false;
   }
 }
 
-function campaignIsActive(policy: CsiMobileCampaignPolicy | undefined, now: Date): policy is CsiMobileCampaignPolicy {
-  return policy?.enabled === true && Date.parse(policy.expiresAt) > now.getTime();
+function campaignIsActive(policy: CsiMobileCampaignPolicy | undefined): policy is CsiMobileCampaignPolicy {
+  return policy?.enabled === true;
 }
 
 /** Restrict discovery to the selected campaign's exact ancestry. */
 export function csiMobileCampaignAllowsDiscovery(
   policy: CsiMobileCampaignPolicy | undefined,
   scope: CsiMobileDiscoveryScope,
-  now = new Date(),
 ): boolean {
-  if (!campaignIsActive(policy, now) || !policy.operations.includes("discover")) return false;
+  if (!campaignIsActive(policy) || !policy.operations.includes("discover")) return false;
   // A selected level is valid only when every parent in the discovery cascade is present.
   if ((scope.campionato !== undefined && scope.gruppo === undefined) ||
     (scope.girone !== undefined && (scope.gruppo === undefined || scope.campionato === undefined))) return false;
@@ -92,9 +90,8 @@ export function csiMobileCampaignAllowsDiscovery(
 export function csiMobileCampaignAllowsSnapshot(
   policy: CsiMobileCampaignPolicy | undefined,
   scope: CsiMobileGroupScope,
-  now = new Date(),
 ): boolean {
-  return campaignIsActive(policy, now) && policy.operations.includes("snapshot") &&
+  return campaignIsActive(policy) && policy.operations.includes("snapshot") &&
     scope.comitato === policy.scope.committeeCode &&
     scope.gruppo === policy.scope.sportCode &&
     scope.campionato === policy.scope.competitionCode &&
@@ -106,8 +103,8 @@ function boundedCode(value: unknown): value is string {
     !/[\u0000-\u0020\u007f]/.test(value);
 }
 
-/** Invalid configuration and expired campaigns remain indistinguishable HOLD. */
-export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new Date()): CsiMobileCampaignPolicy | undefined {
+/** Invalid or disabled configuration remains HOLD. */
+export function parseCsiMobileCampaignPolicy(raw: string | undefined): CsiMobileCampaignPolicy | undefined {
   if (raw === undefined || raw.trim() === "") return undefined;
   let candidate: unknown;
   try {
@@ -115,7 +112,7 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
   } catch {
     return undefined;
   }
-  if (!isRecord(candidate) || Object.keys(candidate).length !== policyKeys.length ||
+  if (!isRecord(candidate) || Object.keys(candidate).some((key) => key !== "expiresAt" && !policyKeys.includes(key)) ||
     policyKeys.some((key) => !(key in candidate))) return undefined;
   if (candidate.enabled !== true || !boundedCode(candidate.campaignId) || !isRecord(candidate.scope)) return undefined;
   const scope = candidate.scope;
@@ -125,10 +122,11 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
   const operations = candidate.operations;
   if (operations.some((operation) => typeof operation !== "string" || !operationNames.has(operation)) ||
     new Set(operations).size !== operations.length) return undefined;
-  if (typeof candidate.expiresAt !== "string") return undefined;
-  const expiresAtMs = Date.parse(candidate.expiresAt);
-  if (!Number.isFinite(expiresAtMs) || new Date(expiresAtMs).toISOString() !== candidate.expiresAt || expiresAtMs <= now.getTime()) {
-    return undefined;
+  // Accept the retired field so existing deployments can keep their configuration.
+  if ("expiresAt" in candidate) {
+    if (typeof candidate.expiresAt !== "string") return undefined;
+    const legacyExpiry = new Date(candidate.expiresAt);
+    if (!Number.isFinite(legacyExpiry.getTime()) || legacyExpiry.toISOString() !== candidate.expiresAt) return undefined;
   }
   if (typeof candidate.automaticSync !== "boolean") return undefined;
   if (candidate.automaticSync && !operations.includes("snapshot")) return undefined;
@@ -143,7 +141,6 @@ export function parseCsiMobileCampaignPolicy(raw: string | undefined, now = new 
       groupCode: scope.groupCode as string,
     },
     operations: operations as ("discover" | "snapshot")[],
-    expiresAt: candidate.expiresAt,
     automaticSync: candidate.automaticSync,
   };
 }

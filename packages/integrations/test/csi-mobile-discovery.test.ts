@@ -144,21 +144,24 @@ test("participants parse 11 classification rows incl. 0551 with no fabricated ra
   for (const team of result.data.teams) assert.equal("rank" in team, false);
 });
 
-test("a partial participant list fails closed instead of dropping malformed rows", () => {
+test("a partial participant list keeps valid rows and skips malformed rows", () => {
   const partial = parseMobileParticipantRows({
     login_error: 0,
     classifica_list: [{ CODICE: "0551", NOME: "MAPI GROUP" }, { CODICE: "0701" }, { NOME: "Senza codice" }],
   });
-  assert.equal(partial.data, null);
+  assert.ok(partial.data);
+  assert.deepEqual(partial.data.teams.map((team) => team.code), ["0551"]);
+  assert.equal(partial.data.observedCount, 1);
   assert.equal(partial.diagnostics.filter((item) => item.code === "mobile_standing_row_invalid").length, 2);
-  assert.ok(partial.diagnostics.filter((item) => item.code === "mobile_standing_row_invalid").every((item) => item.severity === "error"));
+  assert.ok(partial.diagnostics.filter((item) => item.code === "mobile_standing_row_invalid").every((item) => item.severity === "warning"));
 
   const duplicated = parseMobileParticipantRows({
     login_error: 0,
     classifica_list: [{ CODICE: "0551", NOME: "MAPI GROUP" }, { CODICE: "0551", NOME: "MAPI GROUP bis" }],
   });
-  assert.equal(duplicated.data, null);
-  assert.ok(duplicated.diagnostics.some((item) => item.code === "mobile_standing_duplicate_code" && item.severity === "error"));
+  assert.ok(duplicated.data);
+  assert.deepEqual(duplicated.data.teams.map((team) => team.code), ["0551"]);
+  assert.ok(duplicated.diagnostics.some((item) => item.code === "mobile_standing_duplicate_code" && item.severity === "warning"));
 
   const empty = parseMobileParticipantRows({ login_error: 0, classifica_list: [] });
   assert.equal(empty.data, null);

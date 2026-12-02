@@ -1092,7 +1092,7 @@ const MATCH_EVENT_COLUMNS = `e.id, e.match_id, e.kind, e.team_side, e.credited_s
   e.in_subject_id, in_subj.player_id AS in_subject_player_id,
   COALESCE(in_player.display_name, NULLIF(btrim(concat_ws(' ', in_subj.extra_first_name, in_subj.extra_last_name)), ''), 'Giocatore') AS in_subject_name,
   e.client_event_id, e.source_kind, e.created_at`;
-const MATCH_EVENT_JOINS = `FROM (SELECT * FROM match_events WHERE retired_at IS NULL) e
+const MATCH_EVENT_RELATED_JOINS = `
   LEFT JOIN players p ON p.id = e.player_id
   LEFT JOIN players a ON a.id = e.assist_player_id
   LEFT JOIN match_lineup_subjects subj ON subj.id = e.subject_id AND subj.match_id = e.match_id
@@ -1105,6 +1105,8 @@ const MATCH_EVENT_JOINS = `FROM (SELECT * FROM match_events WHERE retired_at IS 
   LEFT JOIN players out_player ON out_player.id = out_subj.player_id
   LEFT JOIN match_lineup_subjects in_subj ON in_subj.id = e.in_subject_id AND in_subj.match_id = e.match_id
   LEFT JOIN players in_player ON in_player.id = in_subj.player_id`;
+const MATCH_EVENT_JOINS = `FROM (SELECT * FROM match_events WHERE retired_at IS NULL) e${MATCH_EVENT_RELATED_JOINS}`;
+const MATCH_EVENT_COMMAND_JOINS = `FROM match_events e${MATCH_EVENT_RELATED_JOINS}`;
 
 interface ResolvedLineupSubject {
   subjectId: string;
@@ -1400,7 +1402,6 @@ interface PollRow extends QueryResultRow {
   announced_at: Date | string | null;
   result_visibility: "hidden" | "full" | "winners";
   recognition_match_ids: string[] | null;
-  recognition_scope_status: "captured" | "incomplete_dates" | null;
   cover_image_url: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -1409,7 +1410,7 @@ interface PollRow extends QueryResultRow {
 interface PollCandidateRow extends QueryResultRow, CandidateRowLike {}
 
 const POLL_COLUMNS = `id, kind, title, description, status, vote_mode, match_id, period_start, period_end,
-  opens_at, scheduled_opens_at, closes_at, candidates_frozen_at, closed_at, announced_at, result_visibility, recognition_match_ids, recognition_scope_status, cover_image_url, created_at, updated_at`;
+  opens_at, scheduled_opens_at, closes_at, candidates_frozen_at, closed_at, announced_at, result_visibility, recognition_match_ids, cover_image_url, created_at, updated_at`;
 
 const POLL_CANDIDATE_COLUMNS = `c.id, c.player_id, COALESCE(c.option_label, p.display_name) AS display_name, c.sort_order,
   COALESCE(v.vote_count, 0)::int AS vote_count`;
@@ -2684,10 +2685,6 @@ export class PlatformService {
       // Operational rows are tied to the binding with NOT NULL FKs, so they
       // necessarily leave together with the binding.
       await client.query(
-        `DELETE FROM provider_conflicts WHERE binding_id IN (${bindingIds})`,
-        [competitionId],
-      );
-      await client.query(
         `DELETE FROM provider_sync_runs WHERE binding_id IN (${bindingIds})`,
         [competitionId],
       );
@@ -2700,8 +2697,6 @@ export class PlatformService {
         [competitionId],
       );
 
-      await client.query("DELETE FROM csi_external_ids WHERE competition_id = $1", [competitionId]);
-      await client.query("DELETE FROM csi_source_bindings WHERE competition_id = $1", [competitionId]);
       await client.query(
         `DELETE FROM csi_field_authority
          WHERE (entity_type = 'competition_standing' AND entity_id = $1)
@@ -2894,7 +2889,8 @@ export class PlatformService {
     return inTransaction(this.pool, async (client) => {
       await assertLiveSportWriteAllowed(client, id, liveProof);
       const current = (await client.query<MatchRow>(
-        `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at
+        `SELECT id, season_id, opponent_id, competition_id, is_official, scheduled_at,
+                scheduled_date::text AS scheduled_date, scheduled_time, status, published_at
          FROM matches WHERE id = $1 FOR UPDATE`,
         [id],
       )).rows[0];
@@ -2909,15 +2905,20 @@ export class PlatformService {
       const nextStatus = input.status ?? current.status;
       if (nextStatus === "completed") throw new DomainError(400, "completed_match_schedule_is_immutable");
       validateMatchSchedule(nextScheduledAt, nextStatus);
-      if (nextScheduledAt === toDateTime(current.scheduled_at) && nextStatus === current.status) {
+      const clearCalendar = nextStatus === "to_be_scheduled" && current.scheduled_date !== null;
+      if (nextScheduledAt === toDateTime(current.scheduled_at) && nextStatus === current.status && !clearCalendar) {
         return readMatchDto(client, id);
       }
 
       const result = await client.query<MatchRow>(
-        `UPDATE matches SET scheduled_at = $2, status = $3, updated_at = now()
+        `UPDATE matches SET scheduled_at = $2, status = $3, updated_at = now(),
+           scheduled_date = CASE WHEN $4 THEN NULL ELSE scheduled_date END,
+           scheduled_time = CASE WHEN $4 THEN NULL ELSE scheduled_time END,
+           schedule_revision = schedule_revision + CASE WHEN $4 THEN 1 ELSE 0 END
          WHERE id = $1
-         RETURNING id, season_id, opponent_id, competition_id, is_official, scheduled_at, status, published_at`,
-        [id, nextScheduledAt, nextStatus],
+         RETURNING id, season_id, opponent_id, competition_id, is_official, scheduled_at,
+                   scheduled_date::text AS scheduled_date, scheduled_time, status, published_at`,
+        [id, nextScheduledAt, nextStatus, clearCalendar],
       );
       const row = result.rows[0];
       if (!row) throw new Error("Match schedule update returned no row");
@@ -2934,13 +2935,13 @@ export class PlatformService {
         id,
         "reschedule",
         changesBetween(
-          { scheduledAt: toDateTime(current.scheduled_at), status: current.status },
-          { scheduledAt: toDateTime(row.scheduled_at), status: row.status },
+          { scheduledAt: toDateTime(current.scheduled_at), scheduledDate: current.scheduled_date, scheduledTime: current.scheduled_time, status: current.status },
+          { scheduledAt: toDateTime(row.scheduled_at), scheduledDate: row.scheduled_date, scheduledTime: row.scheduled_time, status: row.status },
         ),
         reason,
       );
       await markAdminFieldAuthority(client, id, [
-        ...(Object.hasOwn(input, "scheduledAt") ? ["scheduledDate", "scheduledTime", "schedule"] : []),
+        ...(Object.hasOwn(input, "scheduledAt") || clearCalendar ? ["scheduledDate", "scheduledTime", "schedule"] : []),
         ...(nextStatus === current.status ? [] : ["status", "schedule"]),
       ], actor, reason);
       return readMatchDto(client, id);
@@ -3594,13 +3595,42 @@ export class PlatformService {
          FROM live_match_clock_state WHERE match_id = $1`,
         [match.id],
       )).rows[0];
-      const eventRows = (await client.query<MatchEventRow>(
-        `SELECT ${MATCH_EVENT_COLUMNS}
+      const eventRows = (await client.query<MatchEventRow & {
+        participation_period: number | null; participation_total_ms: string | null;
+      }>(
+        `SELECT ${MATCH_EVENT_COLUMNS}, timing.period_index AS participation_period,
+                boundary.exited_at_total_ms AS participation_total_ms
          ${MATCH_EVENT_JOINS}
+         LEFT JOIN LATERAL (
+           SELECT i.exited_at_total_ms, i.end_clock_revision
+           FROM audit_events a JOIN match_participation_intervals i ON i.match_id=e.match_id
+             AND i.id::text = CASE WHEN e.kind='substitution'
+               THEN a.changes #>> '{closedIntervalId,after}' ELSE a.entity_id::text END
+           WHERE (e.kind='substitution' AND a.entity_type='match_substitution' AND a.entity_id=e.id::text AND a.operation='create')
+             OR (e.kind='red_card' AND e.team_side='team' AND a.operation='red_card_exit'
+               AND a.changes #>> '{eventId,after}'=e.id::text)
+           LIMIT 1
+         ) boundary ON e.kind IN ('substitution','red_card') AND e.source_kind='live_command'
+         LEFT JOIN live_match_sport_clock_commands timing ON timing.match_id=e.match_id
+           AND timing.expected_revision=boundary.end_clock_revision-1
          WHERE e.match_id = $1 AND e.source_kind <> 'score_placeholder'
          ORDER BY e.period, e.minute, e.created_at, e.id`,
         [match.id],
       )).rows;
+      const periodStarts = new Map<number, number>();
+      if (sportClock && eventRows.some((event) => event.participation_total_ms !== null)) {
+        const previous = await client.query<{ period_index: number; elapsed_final_ms: string }>(
+          `SELECT period_index, elapsed_final_ms FROM match_periods
+           WHERE match_id=$1 AND period_index<$2 AND elapsed_final_ms IS NOT NULL ORDER BY period_index`,
+          [match.id, sportClock.period_index],
+        );
+        let start = 0;
+        for (const period of previous.rows) {
+          periodStarts.set(period.period_index, start);
+          start += Number(period.elapsed_final_ms);
+        }
+        periodStarts.set(sportClock.period_index, Number(sportClock.elapsed_total_ms) - Number(sportClock.elapsed_period_ms));
+      }
 
       return {
         session: {
@@ -3617,17 +3647,22 @@ export class PlatformService {
         score: scoreRow ? liveMatchScore(scoreRow, match.status) : null,
         events: eventRows.map((event) => {
           const dto = matchEventDto(event);
+          const periodIndex = dto.periodIndex ?? event.participation_period;
+          const start = periodIndex !== null ? periodStarts.get(periodIndex) : undefined;
+          const position = start === undefined || event.participation_total_ms === null
+            ? undefined : Number(event.participation_total_ms) - start;
           return {
             receiptId: dto.id,
-            commandId: event.client_event_id,
+            commandId: event.source_kind === "live_command" || dto.kind === "goal" ? event.client_event_id : null,
             matchId: dto.matchId,
             kind: dto.kind,
             side: dto.side,
             creditedSide: dto.creditedSide,
             subtype: dto.subtype,
             period: dto.period,
-            periodIndex: dto.periodIndex,
+            periodIndex,
             minute: dto.minute,
+            ...(position !== undefined && position >= 0 ? { elapsedPeriodMs: position } : {}),
             player: dto.player,
             assist: dto.assist,
             subject: dto.subject,
@@ -3783,13 +3818,14 @@ export class PlatformService {
         // Idempotency is checked before subject resolution: a committed event
         // must replay even if the current lineup revision has since changed.
         if (clientEventId !== null) {
-          const existing = (await client.query<MatchEventRow>(
-            `SELECT ${MATCH_EVENT_COLUMNS}
-             ${MATCH_EVENT_JOINS}
+          const existing = (await client.query<MatchEventRow & { retired_at: Date | null }>(
+            `SELECT ${MATCH_EVENT_COLUMNS}, e.retired_at
+             ${MATCH_EVENT_COMMAND_JOINS}
              WHERE e.match_id = $1 AND e.client_event_id = $2`,
             [matchId, clientEventId],
           )).rows[0];
           if (existing) {
+            if (existing.retired_at) throw new DomainError(409, "live_event_undone");
             if (!sameMatchEventPayload(existing, validated)) {
               throw new DomainError(409, "idempotency_key_conflict");
             }
@@ -3803,6 +3839,51 @@ export class PlatformService {
         }
 
         const identities = await resolveMatchEventIdentities(client, matchId, validated);
+        let redCardExit: {
+          intervalId: string;
+          subjectId: string;
+          elapsedTotalMs: number;
+          clockRevision: number;
+        } | null = null;
+        if (sourceKind === "live_command" && validated.kind === "red_card" && validated.teamSide === "team") {
+          if (!identities.subjectId) throw new DomainError(409, "match_red_card_subject_required");
+          const clock = (await client.query<{
+            elapsed_total_ms: string | number;
+            running: boolean;
+            running_since_utc: Date | string | null;
+            revision: string | number;
+          }>(
+            `SELECT elapsed_total_ms, running, running_since_utc, revision
+             FROM match_sport_clock WHERE match_id = $1 FOR UPDATE`,
+            [matchId],
+          )).rows[0];
+          if (!clock) throw new DomainError(409, "match_red_card_clock_required");
+          const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+          const elapsedTotalMs = Number(clock.elapsed_total_ms)
+            + (clock.running && clock.running_since_utc
+              ? Math.max(0, now.getTime() - new Date(clock.running_since_utc).getTime())
+              : 0);
+          const clockRevision = Number(clock.revision);
+          if (!Number.isSafeInteger(elapsedTotalMs) || elapsedTotalMs < 0 || !Number.isSafeInteger(clockRevision)) {
+            throw new DomainError(409, "match_red_card_clock_unavailable");
+          }
+          const interval = (await client.query<{ id: string; entered_at_total_ms: string | number }>(
+            `SELECT id, entered_at_total_ms FROM match_participation_intervals
+             WHERE match_id = $1 AND lineup_subject_id = $2 AND exited_at_total_ms IS NULL
+             FOR UPDATE`,
+            [matchId, identities.subjectId],
+          )).rows[0];
+          if (!interval) throw new DomainError(409, "red_card_subject_not_on_pitch");
+          if (elapsedTotalMs < Number(interval.entered_at_total_ms)) {
+            throw new DomainError(409, "red_card_clock_before_participation");
+          }
+          redCardExit = {
+            intervalId: interval.id,
+            subjectId: identities.subjectId,
+            elapsedTotalMs,
+            clockRevision,
+          };
+        }
         const eventId = randomUUID();
         const inserted = await client.query<{ id: string }>(
           `INSERT INTO match_events
@@ -3834,6 +3915,23 @@ export class PlatformService {
           ],
         );
         if (inserted.rowCount === 0) throw new Error("Match event insert returned no row");
+
+        if (redCardExit) {
+          const closed = await client.query(
+            `UPDATE match_participation_intervals
+             SET exited_at_total_ms = $3, end_clock_revision = $4, updated_at = clock_timestamp()
+             WHERE id = $1 AND match_id = $2 AND exited_at_total_ms IS NULL`,
+            [redCardExit.intervalId, matchId, redCardExit.elapsedTotalMs, redCardExit.clockRevision],
+          );
+          if (closed.rowCount !== 1) throw new DomainError(409, "red_card_subject_not_on_pitch");
+          await appendAudit(client, actor, "match_participation_interval", redCardExit.intervalId, "red_card_exit", {
+            matchId: { before: null, after: matchId },
+            subjectId: { before: null, after: redCardExit.subjectId },
+            exitedAtTotalMs: { before: null, after: redCardExit.elapsedTotalMs },
+            endClockRevision: { before: null, after: redCardExit.clockRevision },
+            eventId: { before: null, after: eventId },
+          }, clientEventId === null ? null : `${sourceKind}:${clientEventId}`, sourceKind);
+        }
 
         const score = validated.kind === "goal"
           ? (await applyGoalScoreDelta(
@@ -3878,13 +3976,14 @@ export class PlatformService {
       if (clientEventId === null || !isPostgresErrorCode(error, "23505")) throw error;
       const client = await this.pool.connect();
       try {
-        const existing = (await client.query<MatchEventRow>(
-          `SELECT ${MATCH_EVENT_COLUMNS}
-           ${MATCH_EVENT_JOINS}
+        const existing = (await client.query<MatchEventRow & { retired_at: Date | null }>(
+          `SELECT ${MATCH_EVENT_COLUMNS}, e.retired_at
+           ${MATCH_EVENT_COMMAND_JOINS}
            WHERE e.match_id = $1 AND e.client_event_id = $2`,
           [matchId, clientEventId],
         )).rows[0];
         if (!existing) throw error;
+        if (existing.retired_at) throw new DomainError(409, "live_event_undone");
         if (!sameMatchEventPayload(existing, validated)) {
           throw new DomainError(409, "idempotency_key_conflict");
         }
@@ -3900,14 +3999,198 @@ export class PlatformService {
     }
   }
 
+  private async liveParticipationBoundary(
+    client: PoolClient, matchId: string,
+    event: { id: string; kind: string; in_subject_id: string | null }, commandId: string,
+  ) {
+    const substitution = event.kind === "substitution";
+    const closed = (await client.query<{
+      id: string; entered_at_total_ms: string; exited_at_total_ms: string; lineup_subject_id: string;
+    }>(
+      `SELECT i.id, i.entered_at_total_ms, i.exited_at_total_ms, i.lineup_subject_id
+       FROM match_participation_intervals i
+       JOIN audit_events a ON i.id::text = CASE WHEN $3
+         THEN a.changes #>> '{closedIntervalId,after}' ELSE a.entity_id::text END
+       WHERE i.match_id=$1 AND i.exited_at_total_ms IS NOT NULL AND
+         (($3 AND a.entity_type='match_substitution' AND a.entity_id=$2 AND a.operation='create')
+         OR (NOT $3 AND a.operation='red_card_exit' AND a.changes #>> '{eventId,after}'=($2::uuid)::text))
+       FOR UPDATE OF i`,
+      [matchId, event.id, substitution],
+    )).rows[0];
+    const incoming = substitution ? (await client.query<{
+      id: string; entered_at_total_ms: string; exited_at_total_ms: string | null; lineup_subject_id: string;
+    }>(
+      `SELECT id, entered_at_total_ms, exited_at_total_ms, lineup_subject_id
+       FROM match_participation_intervals
+       WHERE match_id=$1 AND source_command_id=$2 AND lineup_subject_id=$3 FOR UPDATE`,
+      [matchId, commandId, event.in_subject_id],
+    )).rows[0] : null;
+    return { closed, incoming };
+  }
+
+  private async moveLiveParticipationBoundary(
+    client: PoolClient, matchId: string,
+    event: { id: string; kind: string; in_subject_id: string | null; client_event_id: string },
+    period: number, minute: number, second: number,
+  ) {
+    const { closed, incoming } = await this.liveParticipationBoundary(client, matchId, event, event.client_event_id);
+    if (!closed || (event.kind === "substitution" && !incoming)) {
+      throw new DomainError(409, "live_undo_interval_unavailable");
+    }
+    const position = (minute * 60 + second) * 1000;
+    const window = (await client.query<{ start_ms: string; duration_ms: string }>(
+      `SELECT CASE WHEN c.period_index=$2 THEN c.elapsed_total_ms - c.elapsed_period_ms
+              ELSE COALESCE((SELECT sum(elapsed_final_ms) FROM match_periods
+                WHERE match_id=$1 AND period_index<$2),0) END AS start_ms,
+              CASE WHEN c.period_index=$2 THEN c.elapsed_period_ms +
+                CASE WHEN c.running THEN GREATEST(0, floor(extract(epoch FROM
+                  (clock_timestamp()-c.running_since_utc))*1000)) ELSE 0 END
+              ELSE p.elapsed_final_ms END AS duration_ms
+       FROM match_sport_clock c
+       JOIN match_periods p ON p.match_id=c.match_id AND p.period_index=$2
+       WHERE c.match_id=$1 AND c.period_index >= $2`, [matchId, period],
+    )).rows[0];
+    if (!window || window.duration_ms === null || position > Number(window.duration_ms)) {
+      throw new DomainError(409, "live_event_time_outside_period");
+    }
+    const next = Number(window.start_ms) + position;
+    const before = Number(closed.exited_at_total_ms);
+    const outgoingEntered = Number(closed.entered_at_total_ms);
+    const incomingExited = incoming?.exited_at_total_ms == null ? null : Number(incoming.exited_at_total_ms);
+    if (next < outgoingEntered || (incomingExited !== null && next > incomingExited)) {
+      throw new DomainError(409, "live_event_time_crosses_participation");
+    }
+    const overlap = await client.query(
+      `SELECT 1 FROM match_participation_intervals
+       WHERE match_id=$1 AND NOT (id=ANY($2::uuid[]))
+         AND ((lineup_subject_id=$3 AND entered_at_total_ms<$4
+                 AND (exited_at_total_ms IS NULL OR exited_at_total_ms>$5))
+           OR (lineup_subject_id=$6 AND ($7::bigint IS NULL OR entered_at_total_ms<$7)
+                 AND (exited_at_total_ms IS NULL OR exited_at_total_ms>$4)))
+       LIMIT 1`,
+      [matchId, incoming ? [closed.id, incoming.id] : [closed.id], closed.lineup_subject_id, next,
+        outgoingEntered, incoming?.lineup_subject_id ?? null, incomingExited],
+    );
+    if (overlap.rowCount) throw new DomainError(409, "live_event_time_crosses_participation");
+    if (before !== next) {
+      await client.query(
+        "UPDATE match_participation_intervals SET exited_at_total_ms=$2, updated_at=clock_timestamp() WHERE id=$1",
+        [closed.id, next],
+      );
+      if (incoming) {
+        await client.query(
+          "UPDATE match_participation_intervals SET entered_at_total_ms=$2, updated_at=clock_timestamp() WHERE id=$1",
+          [incoming.id, next],
+        );
+      }
+    }
+    return { before, after: next };
+  }
+
+  async undoLiveMatchEvent(matchId: string, commandId: string, actor: AdminActor, proof: LiveSessionOwnership): Promise<void> {
+    await inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, matchId, proof);
+      const event = (await client.query<{
+        id: string; kind: string; team_side: string; credited_side: string; retired_at: Date | null;
+        subject_id: string | null; out_subject_id: string | null; in_subject_id: string | null;
+      }>(
+        `SELECT id, kind, team_side, credited_side, retired_at, subject_id, out_subject_id, in_subject_id
+         FROM match_events e WHERE match_id=$1 AND client_event_id=$2
+           AND (source_kind='live_command' OR (kind='goal' AND source_kind='admin_correction' AND EXISTS (
+             SELECT 1 FROM match_score_deltas d WHERE d.event_id=e.id AND d.source_kind='live_command'
+           ))) FOR UPDATE`,
+        [matchId, commandId],
+      )).rows[0];
+      if (!event) throw new DomainError(404, "match_event_not_found");
+      if (event.retired_at) return;
+
+      if (event.kind === "substitution" || (event.kind === "red_card" && event.team_side === "team")) {
+        const substitution = event.kind === "substitution";
+        const { closed, incoming } = await this.liveParticipationBoundary(client, matchId, event, commandId);
+        if (!closed) throw new DomainError(409, "live_undo_interval_unavailable");
+        if (substitution && (!incoming || incoming.exited_at_total_ms !== null)) {
+          throw new DomainError(409, "live_undo_has_later_participation");
+        }
+        const later = await client.query(
+          `SELECT 1 FROM match_participation_intervals WHERE match_id=$1 AND lineup_subject_id=$2
+           AND id<>$3 AND (exited_at_total_ms IS NULL OR entered_at_total_ms >= $4) LIMIT 1`,
+          [matchId, event.out_subject_id ?? event.subject_id, closed.id, closed.exited_at_total_ms],
+        );
+        if (later.rowCount) throw new DomainError(409, "live_undo_has_later_participation");
+        if (incoming) await client.query("DELETE FROM match_participation_intervals WHERE id=$1", [incoming.id]);
+        await client.query(
+          `UPDATE match_participation_intervals SET exited_at_total_ms=NULL, end_clock_revision=NULL,
+           updated_at=clock_timestamp() WHERE id=$1`, [closed.id],
+        );
+      } else if (event.kind === "goal") {
+        const delta = (await client.query<{ result_revision_after: number }>(
+          "SELECT result_revision_after FROM match_score_deltas WHERE match_id=$1 AND event_id=$2",
+          [matchId, event.id],
+        )).rows[0];
+        const score = (await client.query<MatchResultRow & { our_home: boolean | null }>(
+          `SELECT r.*, c.our_participant_id=m.home_participant_id AS our_home
+           FROM match_results r JOIN matches m ON m.id=r.match_id
+           LEFT JOIN competitions c ON c.id=m.competition_id WHERE r.match_id=$1 FOR UPDATE OF r`,
+          [matchId],
+        )).rows[0];
+        if (!delta || !score || score.revision < delta.result_revision_after ||
+            score.team_score === null || score.opponent_score === null) {
+          throw new DomainError(409, "live_undo_has_later_score");
+        }
+        if (score.revision > delta.result_revision_after) {
+          // A manual or provider baseline invalidates an older event's delta.
+          // Later goals and their inverses can commute with this inverse.
+          const later = (await client.query<{ revisions: number }>(
+            `SELECT count(DISTINCT result_revision_after)::int AS revisions
+             FROM match_score_deltas
+             WHERE match_id=$1 AND result_revision_after>$2 AND result_revision_after<=$3
+               AND source_kind='live_command' AND (reason LIKE 'goal_event:%' OR left(reason,10)='undo_goal:')`,
+            [matchId, delta.result_revision_after, score.revision],
+          )).rows[0];
+          if (later?.revisions !== score.revision - delta.result_revision_after) {
+            throw new DomainError(409, "live_undo_has_later_score");
+          }
+        }
+        const team = score.team_score - Number(event.credited_side === "team");
+        const opponent = score.opponent_score - Number(event.credited_side === "opponent");
+        if (team < 0 || opponent < 0) throw new DomainError(409, "live_undo_has_later_score");
+        const home = score.our_home === null ? score.home_score : score.our_home ? team : opponent;
+        const away = score.our_home === null ? score.away_score : score.our_home ? opponent : team;
+        await client.query(
+          `UPDATE match_results SET team_score=$2, opponent_score=$3, home_score=$4, away_score=$5,
+           revision=revision+1, updated_at=clock_timestamp(), recorded_by=$6 WHERE match_id=$1`,
+          [matchId, team, opponent, home, away, actor.subject],
+        );
+        await client.query(
+          `INSERT INTO match_score_deltas
+           (id,match_id,credited_side,team_delta,opponent_delta,result_revision_before,result_revision_after,
+            team_score_after,opponent_score_after,home_score_after,away_score_after,source_kind,actor_subject,reason)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'live_command',$12,$13)`,
+          [randomUUID(), matchId, event.credited_side, team-score.team_score, opponent-score.opponent_score,
+            score.revision, score.revision+1, team, opponent, home, away, actor.subject, `undo_goal:${event.id}`],
+        );
+      }
+      await client.query(
+        `UPDATE match_events SET retired_at=clock_timestamp(), retired_by=$2, retired_reason='live_undo'
+         WHERE id=$1`, [event.id, actor.subject],
+      );
+      if (event.kind === "goal") await syncScorePlaceholderGoals(client, matchId, actor.subject);
+      await appendAudit(client, actor, "match_event", event.id, "undo", {
+        retired: { before: false, after: true },
+      }, commandId, "live_command");
+    });
+  }
+
   async correctMatchEvent(
     matchId: string,
     eventId: string,
     input: MatchEventCorrectionRequest,
     actor: AdminActor,
+    proof: LiveSessionOwnership | null = null,
   ): Promise<MatchEventDto> {
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
+      await assertLiveSportWriteAllowed(client, matchId, proof);
       const match = (await client.query<{ id: string; season_id: string; competition_id: string | null }>(
         "SELECT id, season_id, competition_id FROM matches WHERE id = $1 FOR UPDATE",
         [matchId],
@@ -3915,18 +4198,50 @@ export class PlatformService {
       if (!match) throw new DomainError(404, "match_not_found");
 
       const event = (await client.query<{
-        id: string; kind: string; team_side: string; source_kind: string; player_id: string | null;
+        id: string; client_event_id: string | null; in_subject_id: string | null; kind: string; team_side: string; source_kind: string; player_id: string | null;
         subject_id: string | null; scorer_subject_id: string | null; period: number | null; minute: number | null;
         assist_subject_id: string | null; assist_player_id: string | null; retired_at: Date | null;
       }>(
-        `SELECT id, kind, team_side, source_kind, player_id, subject_id, scorer_subject_id, period, minute,
+        `SELECT id, client_event_id, in_subject_id, kind, team_side, source_kind, player_id, subject_id, scorer_subject_id, period, minute,
                 assist_subject_id, assist_player_id, retired_at
          FROM match_events WHERE id = $1 AND match_id = $2 FOR UPDATE`,
         [eventId, matchId],
       )).rows[0];
       if (!event) throw new DomainError(404, "match_event_not_found");
       if (event.retired_at !== null) throw new DomainError(409, "match_event_retired");
-      if (event.kind !== "goal" || !["team", "opponent"].includes(event.team_side)) {
+      if (event.kind !== "goal") {
+        const participation = event.kind === "substitution" || (event.kind === "red_card" && event.team_side === "team");
+        if (!proof || event.source_kind !== "live_command" || input.subjectId !== undefined ||
+            input.assistSubjectId !== undefined ||
+            !["substitution", "yellow_card", "red_card"].includes(event.kind)) {
+          throw new DomainError(409, "match_event_not_assignable");
+        }
+        const period = input.period === undefined ? event.period : input.period;
+        const minute = input.minute === undefined ? event.minute : input.minute;
+        if (!reason || (participation && (!event.client_event_id || period === null || minute === null)) ||
+            (!participation && input.second !== undefined)) {
+          throw new DomainError(400, "live_event_time_required");
+        }
+        let timing: { before: number; after: number } | undefined;
+        if (participation && period !== null && minute !== null && event.client_event_id) {
+          timing = await this.moveLiveParticipationBoundary(client, matchId,
+            { ...event, client_event_id: event.client_event_id }, period, minute, input.second ?? 0);
+        }
+        await client.query(
+          "UPDATE match_events SET period=$2, minute=$3, recorded_by=$4, updated_at=clock_timestamp() WHERE id=$1",
+          [event.id, period, minute, actor.subject],
+        );
+        await appendAudit(client, actor, "match_event", event.id, "correct_details", {
+          ...changesBetween({ period: event.period, minute: event.minute }, { period, minute }),
+          ...(timing ? { elapsedTotalMs: timing } : {}),
+        }, reason);
+        const row = (await client.query<MatchEventRow>(
+          `SELECT ${MATCH_EVENT_COLUMNS} ${MATCH_EVENT_JOINS} WHERE e.id=$1`, [event.id],
+        )).rows[0];
+        if (!row) throw new Error("Match event hydration returned no row");
+        return matchEventDto(row);
+      }
+      if (!["team", "opponent"].includes(event.team_side) || input.second !== undefined) {
         throw new DomainError(409, "match_event_not_assignable");
       }
       const hasCorrection = input.subjectId !== undefined || input.period !== undefined
@@ -4013,6 +4328,7 @@ export class PlatformService {
         return matchEventDto(unchanged);
       }
 
+      const sourceKind = event.source_kind === "live_command" ? "live_command" : "admin_correction";
       const changes = changesBetween(
         {
           playerId: event.player_id,
@@ -4032,7 +4348,7 @@ export class PlatformService {
           assistSubjectId,
           period,
           minute,
-          sourceKind: "admin_correction",
+          sourceKind,
         },
       );
 
@@ -4041,7 +4357,7 @@ export class PlatformService {
          SET player_id = $2, subject_id = $3, scorer_subject_id = $4,
              assist_player_id = $5, assist_subject_id = $6,
              period = $7, minute = $8,
-             source_kind = 'admin_correction', recorded_by = $9, updated_at = now()
+             source_kind = $10, recorded_by = $9, updated_at = now()
          WHERE id = $1`,
         [
           eventId,
@@ -4053,6 +4369,7 @@ export class PlatformService {
           period,
           minute,
           actor.subject,
+          sourceKind,
         ],
       );
       await appendAudit(
@@ -4276,11 +4593,6 @@ export class PlatformService {
         }];
       });
       const scoreFieldHidden = (field: string) => isVisibilityHidden(visibilityRules, "result") || isVisibilityHidden(visibilityRules, "result", null, field);
-      const publicD6Categories = new Set(["result", "clock", "goals", "cards", "substitutions"]);
-      const incompleteCategories = [...new Set(visibilityRules
-        .filter((rule) => rule.mode === "missing" || rule.mode === "hidden")
-        .map((rule) => rule.category)
-        .filter((category) => publicD6Categories.has(category)))].sort() as PublicMatchScoreboardDto["incompleteCategories"];
       return {
         matchId: row.match_id,
         status: row.is_live ? "live" : "completed",
@@ -4290,7 +4602,6 @@ export class PlatformService {
         awayScore: scoreFieldHidden("away_score") ? null : row.away_score,
         clock,
         events: visibleEvents,
-        incompleteCategories,
       };
     });
   }
@@ -4453,7 +4764,7 @@ export class PlatformService {
 
   async listEligiblePollCandidates(
     pollId: string,
-  ): Promise<{ pollId: string; candidates: { playerId: string; displayName: string }[]; warning: "participation_data_incomplete" | null }> {
+  ): Promise<{ pollId: string; candidates: { playerId: string; displayName: string }[] }> {
     return inTransaction(this.pool, async (client) => {
       const poll = (
         await client.query<PollRow>(`SELECT ${POLL_COLUMNS} FROM polls WHERE id = $1`, [pollId])
@@ -4461,7 +4772,6 @@ export class PlatformService {
       if (!poll) throw new DomainError(404, "poll_not_found");
 
       let candidates: { playerId: string; displayName: string }[];
-      let warning: "participation_data_incomplete" | null = null;
       if (poll.kind === "generic") {
         const players = await client.query<{ id: string; display_name: string }>(
           `SELECT id, display_name FROM players ORDER BY lower(display_name), display_name, id`,
@@ -4470,7 +4780,6 @@ export class PlatformService {
       } else {
         const suggestions = await eligiblePollCandidateIds(client, poll);
         const eligibleIds = suggestions.playerIds;
-        warning = suggestions.warning;
         if (eligibleIds.size === 0) candidates = [];
         else {
           const players = await client.query<{ id: string; display_name: string }>(
@@ -4482,7 +4791,7 @@ export class PlatformService {
           candidates = players.rows.map((player) => ({ playerId: player.id, displayName: player.display_name }));
         }
       }
-      return { pollId, candidates, warning };
+      return { pollId, candidates };
     });
   }
 
@@ -4777,11 +5086,11 @@ export class PlatformService {
   private async capturePollRecognitionScope(client: PoolClient, poll: PollRow): Promise<void> {
     if (poll.kind === "generic" || poll.announced_at !== null) return;
     const scope = poll.kind === "potm"
-      ? { matchIds: poll.match_id ? [poll.match_id] : [], status: "captured" as const }
+      ? { matchIds: poll.match_id ? [poll.match_id] : [] }
       : await capturePeriodMatches(client, poll.period_start!, poll.period_end!);
     await client.query(
-      "UPDATE polls SET recognition_match_ids = $2, recognition_scope_status = $3 WHERE id = $1",
-      [poll.id, scope.matchIds, scope.status],
+      "UPDATE polls SET recognition_match_ids = $2 WHERE id = $1",
+      [poll.id, scope.matchIds],
     );
   }
 

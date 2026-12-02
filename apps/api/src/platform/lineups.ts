@@ -117,15 +117,6 @@ export function validateLineupPeriod(periodStart: string, periodEnd: string): vo
 }
 
 /**
- * Explicit guard for opening a POTM/POM poll: incomplete lineup coverage must
- * be completed first, so a partial union cannot silently become the official
- * candidate set. Callers decide when to apply it; it never selects candidates.
- */
-export function assertLineupCoverageComplete(eligibility: LineupEligibilityDto): void {
-  if (!eligibility.complete) throw new DomainError(409, "poll_eligibility_incomplete");
-}
-
-/**
  * Manual selection guard. It never adds, ranks or picks candidates: it only
  * verifies that the admin's explicit ids are a non-empty subset of the
  * persisted-lineup eligibility set.
@@ -705,14 +696,7 @@ export async function getPotmLineupEligibility(
        ORDER BY p.display_name, p.id`,
       [matchId],
     );
-    const hasLineup = players.rows.length > 0;
-    return {
-      eligiblePlayers: players.rows.map(toPlayerDto),
-      consideredMatchIds: [matchId],
-      matchesWithLineup: hasLineup ? [matchId] : [],
-      missingLineupMatchIds: hasLineup ? [] : [matchId],
-      complete: hasLineup,
-    };
+    return { eligiblePlayers: players.rows.map(toPlayerDto) };
   });
 }
 
@@ -735,24 +719,6 @@ export async function getPlayerOfMonthLineupEligibility(
   validateLineupPeriod(periodStart, periodEnd);
 
   return withReadSnapshot(pool, async (client) => {
-    const matches = await client.query<{ id: string; has_lineup: boolean }>(
-      `WITH relevant_matches AS (
-         SELECT m.id,
-                EXISTS (
-                  SELECT 1 FROM match_lineups ml WHERE ml.match_id = m.id
-                ) AS has_lineup
-         FROM matches m
-         LEFT JOIN competitions c ON c.id = m.competition_id
-         WHERE m.is_official = true
-           AND (m.competition_id IS NULL OR c.is_official = true)
-           AND m.status IN ('scheduled', 'completed')
-           AND m.scheduled_at IS NOT NULL
-           AND (m.scheduled_at AT TIME ZONE 'UTC')::date BETWEEN $1::date AND $2::date
-       )
-       SELECT id, has_lineup FROM relevant_matches ORDER BY id`,
-      [periodStart, periodEnd],
-    );
-
     const players = await client.query<LineupPlayerRow>(
       `WITH relevant_matches AS (
          SELECT m.id
@@ -781,15 +747,6 @@ export async function getPlayerOfMonthLineupEligibility(
       [periodStart, periodEnd],
     );
 
-    const consideredMatchIds = matches.rows.map((row) => row.id);
-    const matchesWithLineup = matches.rows.filter((row) => row.has_lineup).map((row) => row.id);
-    const missingLineupMatchIds = matches.rows.filter((row) => !row.has_lineup).map((row) => row.id);
-    return {
-      eligiblePlayers: players.rows.map(toPlayerDto),
-      consideredMatchIds,
-      matchesWithLineup,
-      missingLineupMatchIds,
-      complete: consideredMatchIds.length > 0 && missingLineupMatchIds.length === 0,
-    };
+    return { eligiblePlayers: players.rows.map(toPlayerDto) };
   });
 }

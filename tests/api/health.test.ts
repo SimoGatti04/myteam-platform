@@ -21,12 +21,10 @@ test("configuration defaults to loopback and the documented port", () => {
   assert.deepEqual(loadConfig({}), {
     host: "127.0.0.1",
     port: 3000,
-    csiIngestionEnabled: false,
-    csiHtmlNetworkEnabled: false,
-    csiMobileNetworkEnabled: false,
-    csiMobileCooldownSeconds: 45,
+    csiMobileCooldownSeconds: 1,
     liveAcquireEnabled: false,
     providerNetworkEnabled: false,
+    liveTransferInvitesEnabled: false,
   });
 });
 

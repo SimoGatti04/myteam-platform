@@ -204,7 +204,6 @@ interface PollRowLike {
   announced_at: Date | string | null;
   result_visibility?: "hidden" | "full" | "winners";
   recognition_match_ids?: string[] | null;
-  recognition_scope_status?: "captured" | "incomplete_dates" | null;
   cover_image_url: string | null;
   created_at: Date | string;
   updated_at: Date | string;
@@ -234,7 +233,6 @@ export function pollDto(row: PollRowLike): PollDto {
     announcedAt: iso(row.announced_at),
     resultVisibility: row.result_visibility ?? "hidden",
     recognitionMatchIds: row.recognition_match_ids ?? null,
-    recognitionScopeStatus: row.recognition_scope_status ?? null,
     coverImageUrl: row.cover_image_url,
     createdAt: iso(row.created_at) as string,
     updatedAt: iso(row.updated_at) as string,

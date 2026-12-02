@@ -1,7 +1,6 @@
 import type {
   AggregatedStatsResult,
   AwardKind,
-  CoverageReport,
   PlayerStatsRecord,
   StatAward,
   StatMatch,
@@ -143,52 +142,6 @@ export function didPlayerEnterPitch(entry: {
 }
 
 /**
- * Calcola il report di copertura per le distinte delle partite nel perimetro.
- */
-export function computeCoverageReport(
-  matches: readonly StatMatch[],
-  filter: StatsFilter = {},
-): CoverageReport {
-  const eligibleMatches = matches.filter((m) => isMatchInFilter(m, filter));
-
-  let matchesWithFullRoster = 0;
-  let matchesWithPartialRoster = 0;
-  let matchesWithoutRoster = 0;
-
-  for (const m of eligibleMatches) {
-    const coverage = m.rosterCoverage;
-    if (coverage === "full") {
-      matchesWithFullRoster++;
-    } else if (coverage === "partial_roster") {
-      matchesWithPartialRoster++;
-    } else if (coverage === "result_only") {
-      matchesWithoutRoster++;
-    } else {
-      // Una distinta presente non prova che la copertura sia completa:
-      // senza dichiarazione esplicita la trattiamo come parziale, mai come totale.
-      if (m.rosterEntries && m.rosterEntries.length > 0) {
-        matchesWithPartialRoster++;
-      } else {
-        matchesWithoutRoster++;
-      }
-    }
-  }
-
-  const totalCompletedMatches = eligibleMatches.length;
-  const hasCompleteRosterCoverage =
-    totalCompletedMatches > 0 &&
-    matchesWithFullRoster === totalCompletedMatches;
-
-  return {
-    totalCompletedMatches,
-    matchesWithFullRoster,
-    matchesWithPartialRoster,
-    matchesWithoutRoster,
-    hasCompleteRosterCoverage,
-  };
-}
-
-/**
  * Valuta l'ammissibilità di un premio ufficiale secondo le regole di dominio approvate:
  * - POTM e Player of the Month riguardano ESCLUSIVAMENTE gare/competizioni ufficiali.
  * - Le amichevoli non generano mai POTM né contribuiscono a Player of the Month,
@@ -224,21 +177,17 @@ export function aggregatePlayerStats(
   matches: readonly StatMatch[],
   awards: readonly StatAward[] = [],
   filter: StatsFilter = {},
-  coverageReport?: CoverageReport,
 ): PlayerStatsRecord[] {
   const eligibleMatches = matches.filter((m) => isMatchInFilter(m, filter));
   const matchesById = new Map<string, StatMatch>(
     matches.map((m) => [m.id, m]),
   );
 
-  const coverage = coverageReport ?? computeCoverageReport(matches, filter);
-
   interface MutablePlayerStat {
     playerId: string;
     playerName?: string;
     matchIdsAppeared: Set<string>;
     matchIdsListedInLineup: Set<string>;
-    recordedAppearancesCount: number;
     minutesPlayedMs: number;
     minutesUnknown: boolean;
     goals: number;
@@ -259,7 +208,6 @@ export function aggregatePlayerStats(
         playerName: name,
         matchIdsAppeared: new Set(),
         matchIdsListedInLineup: new Set(),
-        recordedAppearancesCount: 0,
         minutesPlayedMs: 0,
         minutesUnknown: false,
         goals: 0,
@@ -278,16 +226,12 @@ export function aggregatePlayerStats(
 
   // 1. Processa le presenze da distinta
   for (const match of eligibleMatches) {
-    const isPartial = match.rosterCoverage === "partial_roster";
     if (match.rosterEntries) {
       for (const entry of match.rosterEntries) {
         if (didPlayerEnterPitch(entry)) {
           const stat = getOrCreate(entry.playerId, entry.playerName);
           if (!stat.matchIdsAppeared.has(match.id)) {
             stat.matchIdsAppeared.add(match.id);
-            if (isPartial) {
-              stat.recordedAppearancesCount++;
-            }
             if (entry.minutesPlayedMs === null || entry.minutesPlayedMs === undefined) {
               stat.minutesUnknown = true;
             } else {
@@ -317,14 +261,9 @@ export function aggregatePlayerStats(
             stat.redCards++;
           }
 
-          // Se un giocatore segna o prende un cartellino, è certamente sceso in campo.
-          // Se la distinta era assente o incompleta (result_only o partial_roster),
-          // registriamo la presenza accertata per quella gara senza duplicarla.
+          // A goal or card proves an appearance even when no lineup entry exists.
           if (!stat.matchIdsAppeared.has(match.id) && event.presenceHidden !== true) {
             stat.matchIdsAppeared.add(match.id);
-            if (match.rosterCoverage !== "full") {
-              stat.recordedAppearancesCount++;
-            }
             // An event proves the appearance but not the time played.
             stat.minutesUnknown = true;
           }
@@ -372,9 +311,7 @@ export function aggregatePlayerStats(
     const appearances = stat.matchIdsAppeared.size;
     const totalAwards = stat.potmCount + stat.playerOfTheMonthCount;
 
-    // Media gol per presenza: calcolata solo se presenze > 0.
-    // In caso di copertura incompleta della stagione, se le presenze sono 0 ma ci sono gol,
-    // o se la copertura è solo parziale, evitiamo medie fuorvianti:
+    // Media gol per presenza; resta assente quando non esiste una presenza nota.
     let goalsPerAppearance: number | null = null;
     if (appearances > 0) {
       goalsPerAppearance = Math.round((stat.goals / appearances) * 100) / 100;
@@ -395,10 +332,8 @@ export function aggregatePlayerStats(
       playerOfTheMonthCount: stat.playerOfTheMonthCount,
       totalAwards,
       goalsPerAppearance,
-      recordedAppearancesCount: stat.recordedAppearancesCount,
       lineupAppearances: stat.matchIdsListedInLineup.size,
       minutesPlayedMs,
-      minutesAreComplete: appearances > 0 && !stat.minutesUnknown,
     });
   }
 
@@ -480,9 +415,8 @@ export function aggregateAllStats(
   } = {},
 ): AggregatedStatsResult {
   const filter = options.filter ?? {};
-  const coverage = computeCoverageReport(matches, filter);
   const team = aggregateTeamStats(matches, filter, options.standing);
-  const players = aggregatePlayerStats(matches, awards, filter, coverage);
+  const players = aggregatePlayerStats(matches, awards, filter);
   const leaderboards = computeLeaderboards(players);
 
   return {
@@ -490,6 +424,5 @@ export function aggregateAllStats(
     team,
     players,
     leaderboards,
-    coverage,
   };
 }

@@ -1,8 +1,8 @@
 /**
- * A4.1 — `csi-mobile` adapter registered under the generic `ProviderAdapter`
- * port. It translates opaque references to the documented mobile operations and
- * never opens a socket on its own: the guarded transport is injected and, under
- * the current HOLD, the Core does not compose the real one.
+ * `csi-mobile` adapter registered under the generic `ProviderAdapter` port. It
+ * translates opaque references to mobile operations and never opens a socket
+ * on its own: the Core injects either a scoped guarded transport or the HOLD
+ * transport when no valid server-side campaign is configured.
  *
  * References stay opaque to the Core: a `parentRef` is a base64 JSON envelope
  * produced by this adapter only, and `scopeRef` is an opaque string the transport

@@ -1,8 +1,8 @@
 /**
  * Minimal fail-closed HTTP client for the observed CSI mobile JSON surface.
  *
- * Deliberately separate from the web-html acquisition client: different MIME
- * type, different allowlist and no HTML parsing. Rules encoded here:
+ * This client supports the mobile JSON API only and does not parse HTML.
+ * Rules encoded here:
  * - HTTPS only, fixed host allowlist, no URL credentials, no cookies, no
  *   authorization headers, no personal-identifier parameters;
  * - one GET per call, manual redirects (any redirect is a failure), hard
@@ -157,7 +157,7 @@ async function readCapped(response: MobileHttpResponse, maxBytes: number): Promi
  * decision 2026-11-10), never the ambient global `fetch`. Tests and embedded
  * callers inject `fetchImpl` explicitly.
  */
-const defaultFetch: MobileFetchLike = createImpitTransport(csiImpit) as unknown as MobileFetchLike;
+const defaultFetch: MobileFetchLike = createImpitTransport(csiImpit);
 
 export class MobileCsiClient {
   readonly #fetch: MobileFetchLike;

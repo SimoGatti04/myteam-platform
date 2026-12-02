@@ -294,6 +294,26 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
       ["update", "live_command"],
     ]);
 
+    const goalReceipt = afterCorrection.json<{ receiptId: string; commandId: string }>();
+    const correctionRequest = {
+      method: "PATCH" as const, url: `/api/v1/admin/matches/${matchId}/events/${goalReceipt.receiptId}`,
+      payload: { minute: 31, period: 2, reason: "Correzione LIVE" },
+    };
+    const deniedCorrection = await app.inject({ ...correctionRequest, headers: { authorization: "Bearer admin" } });
+    assert.equal(deniedCorrection.statusCode, 409, deniedCorrection.body);
+    const allowedCorrection = await app.inject({ ...correctionRequest, headers: { authorization: "Bearer admin", ...proofHeaders } });
+    assert.equal(allowedCorrection.statusCode, 200, allowedCorrection.body);
+    assert.equal(allowedCorrection.json<{ minute: number }>().minute, 31);
+    const undoGoal = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/undo-event",
+      headers: { authorization: "Bearer admin", ...proofHeaders },
+      payload: { matchId, commandId: afterCorrection.json<{ commandId: string }>().commandId },
+    });
+    assert.equal(undoGoal.statusCode, 204, undoGoal.body);
+    assert.deepEqual(await scoreOf(matchId), {
+      team_score: 3, opponent_score: 0, revision: 9, source_kind: "live_goal",
+    });
+
     // A third-party match never records personal events.
     const thirdParty = await app.inject({
       method: "POST",
@@ -327,8 +347,8 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
         sourceKind: recorded.sourceKind,
       },
       {
-        matchId, teamScore: 4, opponentScore: 0, homeScore: null, awayScore: null,
-        revision: 8, sourceKind: "live_goal",
+        matchId, teamScore: 3, opponentScore: 0, homeScore: null, awayScore: null,
+        revision: 9, sourceKind: "live_goal",
       },
     );
   } finally {

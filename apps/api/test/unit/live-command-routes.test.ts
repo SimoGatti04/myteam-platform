@@ -245,6 +245,18 @@ class ScriptedClient {
       const score = this.scores.get(String(params[0]));
       return rows(score ? [score] as unknown as T[] : []);
     }
+    if (normalized.includes("FROM match_events") && normalized.includes("kind = 'goal'") && normalized.includes("retired_at IS NULL")) {
+      const goals = this.events
+        .filter((event) => event.match_id === params[0] && event.kind === "goal")
+        .map((event) => ({
+          id: event.id,
+          source_kind: event.source_kind,
+          credited_side: event.credited_side,
+          period: event.period,
+          minute: event.minute,
+        }));
+      return rows(goals as unknown as T[]);
+    }
     if (normalized.includes("FROM live_match_score_commands WHERE command_id = $1")) {
       const command = this.scoreCommands.get(String(params[0]));
       return rows(command ? [command] as unknown as T[] : []);

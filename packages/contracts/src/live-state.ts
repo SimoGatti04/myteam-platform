@@ -29,6 +29,7 @@ export const LiveMatchStateEventSchema = Type.Object({
   period: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
   periodIndex: Type.Union([Type.Integer({ minimum: 1 }), Type.Null()]),
   minute: Type.Union([MatchMinuteSchema, Type.Null()]),
+  elapsedPeriodMs: Type.Optional(Type.Integer({ minimum: 0 })),
   player: Type.Union([Type.Object({ id: Uuid, displayName: Type.String() }), Type.Null()]),
   assist: Type.Union([Type.Object({ id: Uuid, displayName: Type.String() }), Type.Null()]),
   subject: Type.Union([MatchEventSubjectSchema, Type.Null()]),

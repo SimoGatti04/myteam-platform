@@ -15,13 +15,13 @@ export interface VisibilityRule {
   readonly category: VisibilityCategory;
   readonly subjectId: string | null;
   readonly fieldName: string | null;
-  readonly mode: "hidden" | "missing";
+  readonly mode: "hidden";
   readonly reason: string | null;
 }
 
 interface VisibilityRow extends QueryResultRow {
   id: string; scope_type: VisibilityScopeType; scope_id: string; category: VisibilityCategory;
-  subject_id: string | null; field_name: string | null; mode: "hidden" | "missing";
+  subject_id: string | null; field_name: string | null; mode: "hidden";
   reason: string | null; actor_subject: string; updated_at: Date | string;
 }
 
@@ -249,10 +249,5 @@ export async function getMatchVisibilityRules(queryable: Pick<PoolClient, "query
 
 export function isVisibilityHidden(rules: readonly VisibilityRule[], category: VisibilityCategory, subjectId: string | null = null, fieldName: string | null = null): boolean {
   return rules.some((rule) => rule.mode === "hidden" && rule.category === category &&
-    (rule.subjectId === null || rule.subjectId === subjectId) && (rule.fieldName === null || rule.fieldName === fieldName));
-}
-
-export function hasVisibilityMissing(rules: readonly VisibilityRule[], category: VisibilityCategory, subjectId: string | null = null, fieldName: string | null = null): boolean {
-  return rules.some((rule) => rule.mode === "missing" && rule.category === category &&
     (rule.subjectId === null || rule.subjectId === subjectId) && (rule.fieldName === null || rule.fieldName === fieldName));
 }

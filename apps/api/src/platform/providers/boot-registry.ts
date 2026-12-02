@@ -1,10 +1,10 @@
 /**
  * A4.1/A4.6 — static provider composition for the API process.
  *
- * The registry is composed once at boot from code, never from the network and
- * never from an HTTP request. `csi-mobile` is registered with the HOLD
- * transport: the admin plane can read its manifest and capabilities, while
- * every acquisition that would open a socket answers `503 provider_access_hold`.
+ * The registry is composed once at boot from code, never from an HTTP request.
+ * `csi-mobile` uses the scoped guarded transport when a valid campaign and
+ * database pool are configured; otherwise acquisition returns
+ * `503 provider_access_hold`.
  */
 import {
   createCsiMobileHoldTransport,

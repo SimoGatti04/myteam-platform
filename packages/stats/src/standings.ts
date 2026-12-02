@@ -42,7 +42,6 @@ export interface CompetitionStandingRow {
 
 export interface CompetitionStandings {
   rows: CompetitionStandingRow[];
-  hasMissingResults: boolean;
 }
 
 const DEFAULT_TIEBREAK_PRIORITY: StandingsTiebreak[] = [
@@ -93,7 +92,6 @@ export function calculateCompetitionStandings(
   }
 
   const validMatches: StandingsMatch[] = [];
-  let hasMissingResults = false;
   for (const match of matches) {
     if (match.status === "cancelled") continue;
     if (!participantById.has(match.homeParticipantId) || !participantById.has(match.awayParticipantId)) {
@@ -102,7 +100,6 @@ export function calculateCompetitionStandings(
     const isPlayed = match.isLive || match.status === "completed";
     if (!isPlayed) continue;
     if (match.homeScore === null || match.awayScore === null) {
-      hasMissingResults = true;
       continue;
     }
     validMatches.push(match);
@@ -179,7 +176,7 @@ export function calculateCompetitionStandings(
     for (const id of group.sort()) rows.push({ ...totals.get(id)!, rank });
     offset += group.length;
   }
-  return { rows, hasMissingResults };
+  return { rows };
 }
 
 function headToHeadPoints(

@@ -12,7 +12,6 @@ test("manual recognition normalizes match and period references distinctly", () 
   assert.deepEqual(single.matchIds, [match]);
   const period = normalizeRecognitionInput({ kind: "monthly", periodStart: "2026-10-01", periodEnd: "2026-10-31", playerIds: [], reason: "Because" });
   assert.equal(period.matchId, null);
-  assert.equal(period.matchScopeStatus, "effective_date_unavailable");
   assert.deepEqual(period.matchIds, []);
 });
 
@@ -38,7 +37,7 @@ test("period snapshot selects actual match dates and reports missing dates", asy
     },
   } as unknown as import("pg").PoolClient;
   const scope = await capturePeriodMatches(client, "2026-10-01", "2026-10-31");
-  assert.deepEqual(scope, { matchIds: [match], status: "incomplete_dates" });
+  assert.deepEqual(scope, { matchIds: [match] });
   assert.match(statements[0]!, /played_on BETWEEN/);
   assert.ok(statements.every((sql) => !sql.includes("scheduled_at")));
   assert.match(statements[0]!, /FOR SHARE/);

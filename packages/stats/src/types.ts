@@ -67,14 +67,6 @@ export interface StatRosterEntry {
   readonly minutesPlayedMs?: number | null;
 }
 
-/**
- * Grado di copertura dei dati di una partita:
- * - 'full': distinta e presenze complete e attendibili.
- * - 'result_only': noto solo il risultato e marcatori/eventi, distinta presenze non disponibile.
- * - 'partial_roster': distinta o partecipazioni registrate solo per alcuni giocatori.
- */
-export type MatchRosterCoverage = "full" | "result_only" | "partial_roster";
-
 export interface StatMatch {
   readonly id: string;
   readonly seasonId: string;
@@ -96,12 +88,6 @@ export interface StatMatch {
   readonly rosterEntries?: readonly StatRosterEntry[];
   /** Current, publicly visible lineup entries marked present; independent of D5 participation. */
   readonly listedPlayers?: readonly StatEventPerson[];
-  /**
-   * Copertura delle presenze per questa gara.
-   * Se omesso e rosterEntries è presente con almeno un giocatore, viene considerato parziale o pieno.
-   * Se rosterEntries è vuoto o omesso, la copertura è 'result_only'.
-   */
-  readonly rosterCoverage?: MatchRosterCoverage;
 }
 
 /**
@@ -223,30 +209,10 @@ export interface PlayerStatsRecord {
    */
   readonly goalsPerAppearance: number | null;
   /**
-   * Numero di presenze del giocatore avvenute in partite con copertura parziale della distinta.
-   */
-  readonly recordedAppearancesCount: number;
-  /**
    * Somma dei minuti effettivi conosciuti (millisecondi) sulle presenze del perimetro.
    * `null` quando nessuna presenza ha una durata attendibile: un dato incerto non diventa 0.
    */
   readonly minutesPlayedMs: number | null;
-  /**
-   * True solo se ogni presenza del perimetro ha minuti attendibili.
-   */
-  readonly minutesAreComplete: boolean;
-}
-
-export interface CoverageReport {
-  readonly totalCompletedMatches: number;
-  readonly matchesWithFullRoster: number;
-  readonly matchesWithPartialRoster: number;
-  readonly matchesWithoutRoster: number;
-  /**
-   * Se true, tutte le partite completate nel perimetro hanno distinta completa.
-   * Se false, le presenze dei giocatori rappresentano "Presenze registrate" e non totali definitivi.
-   */
-  readonly hasCompleteRosterCoverage: boolean;
 }
 
 export interface AggregatedStatsResult {
@@ -259,5 +225,4 @@ export interface AggregatedStatsResult {
     readonly topLineupAppearances: readonly PlayerStatsRecord[];
     readonly topAwards: readonly PlayerStatsRecord[];
   };
-  readonly coverage: CoverageReport;
 }

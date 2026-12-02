@@ -4,7 +4,7 @@ import {
   CompetitionImportRequestSchema,
   ProviderBindingDetachRequestSchema,
   ProviderBindingPutRequestSchema,
-  ProviderConflictResolveRequestSchema,
+  ProviderBindingSchedulePutRequestSchema,
   ProviderDiscoveryRequestSchema,
   ProviderSnapshotRequestSchema,
   ProviderSyncNowRequestSchema,
@@ -12,7 +12,7 @@ import {
   type CompetitionImportRequest,
   type ProviderBindingDetachRequest,
   type ProviderBindingPutRequest,
-  type ProviderConflictResolveRequest,
+  type ProviderBindingSchedulePutRequest,
   type ProviderSyncNowRequest,
 } from "@myteam/contracts";
 import { DomainError } from "../errors.js";
@@ -135,6 +135,21 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
       return { binding: await service.putBinding(actor(request), competitionId, request.body as ProviderBindingPutRequest) };
     });
 
+    app.put(`${prefix}/competitions/:competitionId/provider-binding/schedule`, {
+      schema: { body: ProviderBindingSchedulePutRequestSchema },
+      preValidation: async (request) => rejectUnknownBody(request.body, ["dailySyncTimes", "expectedRevision"]),
+      preHandler: admin,
+    }, async (request) => {
+      const competitionId = uuidParam(request, "competitionId");
+      return {
+        binding: await service.putBindingSchedule(
+          actor(request),
+          competitionId,
+          request.body as ProviderBindingSchedulePutRequest,
+        ),
+      };
+    });
+
     app.post(`${prefix}/competitions/:competitionId/provider-binding/detach`, {
       schema: { body: ProviderBindingDetachRequestSchema },
       preValidation: async (request) => rejectUnknownBody(request.body, ["reason", "requestId", "expectedRevision"]),
@@ -159,21 +174,5 @@ export function registerProviderRoutes(app: FastifyInstance, options: ProviderRo
       return { run: await service.getSyncRun(runId) };
     });
 
-    app.get(`${prefix}/integrations/provider-conflicts`, { preHandler: admin }, async (request, reply) => {
-      const competitionId = (request.query as Record<string, unknown> | undefined)?.competitionId;
-      if (typeof competitionId !== "string" || !uuid.test(competitionId)) {
-        return reply.code(400).send({ error: "request_validation_failed" });
-      }
-      return { conflicts: await service.listConflicts(competitionId) };
-    });
-
-    app.post(`${prefix}/integrations/provider-conflicts/:conflictId/resolve`, {
-      schema: { body: ProviderConflictResolveRequestSchema },
-      preValidation: async (request) => rejectUnknownBody(request.body, ["expectedRevision", "resolution", "reason", "requestId"]),
-      preHandler: admin,
-    }, async (request) => {
-      const conflictId = uuidParam(request, "conflictId");
-      return { conflict: await service.resolveConflict(actor(request), conflictId, request.body as ProviderConflictResolveRequest) };
-    });
   }
 }

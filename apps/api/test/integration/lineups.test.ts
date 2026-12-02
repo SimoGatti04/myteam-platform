@@ -302,7 +302,6 @@ test(
 
       const eligibility = await getPotmLineupEligibility(pool, officialMatch);
       assert.deepEqual(eligibility.eligiblePlayers.map((player) => player.id), [playerA, playerB]);
-      assert.equal(eligibility.complete, true);
 
       const friendlyMatch = await insertMatch(pool, {
         seasonId,
@@ -356,8 +355,6 @@ test(
       });
       const missing = await getPotmLineupEligibility(pool, missingLineupMatch);
       assert.deepEqual(missing.eligiblePlayers, []);
-      assert.deepEqual(missing.missingLineupMatchIds, [missingLineupMatch]);
-      assert.equal(missing.complete, false);
 
       const futureScheduledMatch = await insertMatch(pool, {
         seasonId,
@@ -509,16 +506,7 @@ test(
         cupPlayer,
         scheduledPlayer,
       ]));
-      assert.deepEqual(
-        new Set(eligibility.consideredMatchIds),
-        new Set([leagueMatch, cupMatch, scheduledMatch, missingLineupMatch]),
-      );
-      assert.deepEqual(
-        new Set(eligibility.matchesWithLineup),
-        new Set([leagueMatch, cupMatch, scheduledMatch]),
-      );
-      assert.deepEqual(eligibility.missingLineupMatchIds, [missingLineupMatch]);
-      assert.equal(eligibility.complete, false);
+      assert.deepEqual(Object.keys(eligibility), ["eligiblePlayers"]);
 
       assert.deepEqual(
         validateManualCandidateSelection(eligibility, [cupPlayer, former]),
@@ -536,12 +524,9 @@ test(
         "poll_candidate_not_eligible",
       );
 
-      // Completing the missing lineup closes the coverage gap and preserves
-      // the union without inventing candidates.
+      // Adding the lineup makes its selected players available as candidates.
       await replaceMatchLineup(pool, { matchId: missingLineupMatch, expectedRevision: 0, playerIds: [scheduledPlayer], actor });
       const complete = await getPlayerOfMonthLineupEligibility(pool, "2026-10-01", "2026-10-31");
-      assert.equal(complete.complete, true);
-      assert.deepEqual(complete.missingLineupMatchIds, []);
       assert.deepEqual(
         new Set(complete.eligiblePlayers.map((player) => player.id)),
         new Set([former, reentering, cupPlayer, scheduledPlayer]),
@@ -549,8 +534,7 @@ test(
 
       const emptyPeriod = await getPlayerOfMonthLineupEligibility(pool, "2026-09-01", "2026-09-30");
       assert.deepEqual(emptyPeriod.eligiblePlayers, []);
-      assert.deepEqual(emptyPeriod.consideredMatchIds, []);
-      assert.equal(emptyPeriod.complete, false);
+      assert.deepEqual(Object.keys(emptyPeriod), ["eligiblePlayers"]);
 
       // Official match in the period but no lineup at all: fail closed.
       const noLineupMatch = await insertMatch(pool, {
@@ -563,9 +547,7 @@ test(
       });
       const noLineups = await getPlayerOfMonthLineupEligibility(pool, "2026-12-01", "2026-12-31");
       assert.deepEqual(noLineups.eligiblePlayers, []);
-      assert.deepEqual(noLineups.consideredMatchIds, [noLineupMatch]);
-      assert.deepEqual(noLineups.missingLineupMatchIds, [noLineupMatch]);
-      assert.equal(noLineups.complete, false);
+      assert.deepEqual(Object.keys(noLineups), ["eligiblePlayers"]);
 
       await assert.rejects(
         () => getPlayerOfMonthLineupEligibility(pool, "2026-10-31", "2026-10-01"),

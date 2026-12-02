@@ -2,10 +2,9 @@
  * Canonical identity of one `mobile-api` calendar scope.
  *
  * The Core binding stores exactly this string as the source reference, and the
- * generated snapshot repeats it verbatim, so preview and apply can never drift
- * apart or point at different groups. The web-html surface keeps using its
- * canonical https URL; the two formats are disjoint, so one binding can never
- * authorise the other surface.
+ * generated snapshot repeats it verbatim, so acquisition and apply cannot
+ * drift apart or point at different groups. The active integration uses the
+ * mobile API reference format exclusively.
  */
 import { IntegrationError } from "../../errors.js";
 

@@ -143,8 +143,7 @@ describe("public stats route", () => {
 
       // Public response snapshot: no backend coverage/diagnostic object, raw
       // match/event rows, PII or unsupported derived metrics may cross the API.
-      assert.deepEqual(Object.keys(body).sort(), ["incompleteCategories", "leaderboards", "players", "scope", "team"]);
-      assert.deepEqual(body.incompleteCategories, []);
+      assert.deepEqual(Object.keys(body).sort(), ["leaderboards", "players", "scope", "team"]);
       assert.deepEqual(
         Object.keys(body.scope).sort(),
         ["competitionId", "includeFriendlies", "officialOnly", "publishedOnly", "seasonId", "status"],
@@ -201,8 +200,7 @@ describe("public stats route", () => {
       // Exercise the adapter directly too: Fastify schema serialization must not
       // be the only thing hiding an accidental extra field.
       const direct = adaptPublicStats(await loadPublicStats(pool), { includeFriendlies: false });
-      assert.deepEqual(Object.keys(direct).sort(), ["incompleteCategories", "leaderboards", "players", "scope", "team"]);
-      assert.deepEqual(direct.incompleteCategories, []);
+      assert.deepEqual(Object.keys(direct).sort(), ["leaderboards", "players", "scope", "team"]);
       assert.equal(direct.scope.officialOnly, true);
       assert.equal("coverage" in direct, false);
     } finally {

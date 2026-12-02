@@ -12,8 +12,6 @@ export interface PollEligibilityContext {
 export interface PollEligibilitySuggestions {
   /** Players whose confirmed participation is proven by the D5 evidence. */
   playerIds: Set<string>;
-  /** Present when sport-start evidence is missing for part of the scope. */
-  warning: "participation_data_incomplete" | null;
 }
 
 /**
@@ -65,14 +63,13 @@ export async function eligiblePollCandidateIds(
   client: Pick<PoolClient, "query">,
   poll: PollEligibilityContext,
 ): Promise<PollEligibilitySuggestions> {
-  if (poll.kind === "generic") return { playerIds: new Set(), warning: null };
+  if (poll.kind === "generic") return { playerIds: new Set() };
 
   if (poll.kind === "potm") {
     if (!poll.match_id) throw new DomainError(409, "poll_potm_match_not_eligible");
     const match = (
-      await client.query<{ id: string; started: boolean }>(
-        `SELECT m.id,
-                EXISTS (SELECT 1 FROM match_sport_clock c WHERE c.match_id = m.id) AS started
+      await client.query<{ id: string }>(
+        `SELECT m.id
          FROM matches m
          WHERE m.id = $1 AND m.archived_at IS NULL
          FOR SHARE OF m`,
@@ -82,10 +79,7 @@ export async function eligiblePollCandidateIds(
     if (!match) throw new DomainError(409, "poll_potm_match_not_eligible");
 
     const playerIds = await confirmedPlayerIds(client, [poll.match_id]);
-    return {
-      playerIds,
-      warning: match.started ? null : "participation_data_incomplete",
-    };
+    return { playerIds };
   }
 
   if (!poll.period_start || !poll.period_end) {
@@ -93,8 +87,8 @@ export async function eligiblePollCandidateIds(
   }
 
   const matches = (
-    await client.query<{ id: string; started: boolean }>(
-      `SELECT m.id, EXISTS (SELECT 1 FROM match_sport_clock c WHERE c.match_id = m.id) AS started
+    await client.query<{ id: string }>(
+      `SELECT m.id
        FROM matches m
        WHERE m.archived_at IS NULL AND m.status = 'completed' AND m.played_on BETWEEN $1::date AND $2::date
        ORDER BY m.id`,
@@ -102,9 +96,5 @@ export async function eligiblePollCandidateIds(
     )
   ).rows;
   const playerIds = await confirmedPlayerIds(client, matches.map((row) => row.id));
-  return {
-    playerIds,
-    warning: matches.length > 0 && matches.every((row) => row.started)
-      ? null : "participation_data_incomplete",
-  };
+  return { playerIds };
 }

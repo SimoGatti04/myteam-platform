@@ -236,17 +236,10 @@ export async function getDerivedCompetitionStandings(
         mode: row.mode, reason: row.reason,
       })));
     }
-    const incompleteCategories = new Set<string>();
-    const hasRule = (category: VisibilityRule["category"], subjectId?: string, fieldName?: string, mode?: VisibilityRule["mode"]) =>
-      allRules.some((rule) => rule.category === category && (rule.subjectId === null || rule.subjectId === subjectId) &&
-        (rule.fieldName === null || rule.fieldName === fieldName) && (mode === undefined || rule.mode === mode));
-    const standingsUnavailable = publicOnly && allRules.some((rule) => rule.category === "standings" &&
-      rule.subjectId === null && rule.fieldName === null && rule.mode === "hidden");
-    if (publicOnly) {
-      if (allRules.some((rule) => rule.category === "standings")) incompleteCategories.add("standings");
-      if (allRules.some((rule) => rule.category === "result")) incompleteCategories.add("result");
-    }
-    // A hidden score is not a public 0–0 input. `missing` is metadata: it keeps the recorded value.
+    const standingsUnavailable = publicOnly && allRules.some((rule) =>
+      (rule.category === "standings" || rule.category === "result") && rule.mode === "hidden");
+    // Hidden score values never become public zeroes. Missing markers stay
+    // internal metadata and do not produce a public completeness flag.
     const matchesForCalculation = publicOnly
       ? matchResult.rows.filter((match) => !rulesByMatch.get(match.id)?.some((rule) => rule.category === "result" && rule.mode === "hidden"))
       : matchResult.rows;
@@ -265,42 +258,17 @@ export async function getDerivedCompetitionStandings(
       })),
       { pointsWin: rule.points_win, pointsDraw: rule.points_draw, pointsLoss: rule.points_loss, tiebreakPriority: priority },
     );
-    const rankingAvailable = !publicOnly || (!standingsUnavailable && !allRules.some((rule) =>
-      (rule.category === "standings" && rule.mode === "hidden") ||
-      (rule.category === "result" && rule.mode === "hidden")));
-    const rows = standingsUnavailable ? [] : result.rows
-      .filter((row) => !allRules.some((rule) => rule.category === "standings" &&
-        rule.subjectId === row.participantId && rule.fieldName === null && rule.mode === "hidden"))
-      .map((row) => {
+    const rows = standingsUnavailable ? [] : result.rows.map((row) => {
       const participant = participantsById.get(row.participantId);
-      const hiddenFields = ["played", "wins", "draws", "losses", "goals_for", "goals_against", "goal_difference", "points"]
-        .filter((field) => hasRule("standings", row.participantId, field, "hidden"));
-      if (hiddenFields.length) incompleteCategories.add("standings");
       return {
         ...row,
         logoRef: participant?.logo_ref ?? null,
-        played: hiddenFields.includes("played") ? null : row.played,
-        wins: hiddenFields.includes("wins") ? null : row.wins,
-        draws: hiddenFields.includes("draws") ? null : row.draws,
-        losses: hiddenFields.includes("losses") ? null : row.losses,
-        goalsFor: hiddenFields.includes("goals_for") ? null : row.goalsFor,
-        goalsAgainst: hiddenFields.includes("goals_against") ? null : row.goalsAgainst,
-        goalDifference: hiddenFields.includes("goal_difference") ? null : row.goalDifference,
-        basePoints: hiddenFields.includes("points") ? null : row.basePoints,
-        pointsAdjustment: hiddenFields.includes("points") ? null : row.pointsAdjustment,
-        points: hiddenFields.includes("points") ? null : row.points,
-        rank: rankingAvailable ? row.rank : null,
+        rank: row.rank,
       };
     });
-    if (!rankingAvailable) rows.sort((a, b) => a.teamName.localeCompare(b.teamName) || a.participantId.localeCompare(b.participantId));
     return {
       competitionId,
       asOf: (asOf.rows[0]!.as_of instanceof Date ? asOf.rows[0]!.as_of : new Date(asOf.rows[0]!.as_of)).toISOString(),
-      basis: publicOnly ? (matchesForCalculation.length === matchResult.rows.length ? "published_core_results" : "public_visible_subset") : "current_core_results",
-      rankingAvailable,
-      hasMissingResults: result.hasMissingResults,
-      isIncomplete: incompleteCategories.size > 0 || result.hasMissingResults,
-      incompleteCategories: [...incompleteCategories].sort(),
       rows,
     };
   });

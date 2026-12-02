@@ -704,12 +704,11 @@ export function registerPlatformRoutes(
       };
       const correctMatchEvent = async (
         request: FastifyRequest<{ Params: { id: string; eventId: string }; Body: MatchEventCorrectionRequest }>,
-      ) => service.correctMatchEvent(
-        request.params.id,
-        request.params.eventId,
-        request.body,
-        requireActor(request),
-      );
+      ) => {
+        const actor = requireActor(request);
+        return service.correctMatchEvent(request.params.id, request.params.eventId, request.body, actor,
+          readLiveWriteProof(request.headers, actor.subject, request.params.id));
+      };
       admin.patch<{ Params: { id: string; eventId: string }; Body: MatchEventCorrectionRequest }>(
         "/matches/:id/events/:eventId",
         eventCorrectionOptions,
@@ -820,11 +819,10 @@ export function registerPlatformRoutes(
             response: {
               200: {
                 type: "object",
-                required: ["pollId", "candidates", "warning"],
+                required: ["pollId", "candidates"],
                 additionalProperties: false,
                 properties: {
                   pollId: { type: "string", format: "uuid" },
-                  warning: { anyOf: [{ type: "null" }, { const: "participation_data_incomplete" }] },
                   candidates: {
                     type: "array",
                     items: {

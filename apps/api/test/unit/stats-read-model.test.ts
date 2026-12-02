@@ -178,7 +178,7 @@ describe("Stats SQL read model", () => {
     assert.equal(result.aggregate.players.some((player) => player.playerId === "player-listed"), false);
   });
 
-  it("queries only the public default perimeter and maps lineups as result_only", async () => {
+  it("queries only the public default perimeter and reads recorded participation facts", async () => {
     const fake = new FakePool([MATCH_WIN], [TEAM_EVENT]);
     const source = await loadStatsSource(fake);
 
@@ -196,12 +196,8 @@ describe("Stats SQL read model", () => {
     assert.equal(source.matches.length, 1);
     assert.equal(source.matches[0]?.status, "completed");
     assert.equal(source.matches[0]?.opponentName, "Grb Calcio");
-    assert.equal(source.matches[0]?.rosterCoverage, "result_only");
     assert.deepEqual(source.matches[0]?.rosterEntries, []);
     assert.equal(source.matches[0]?.events?.[0]?.player?.id, "player-1");
-    assert.equal(source.diagnostics.rosterCoverage, "not_modeled");
-    assert.equal(source.diagnostics.awardsCoverage, "not_available");
-    assert.equal(source.diagnostics.resultCoverage, "complete");
   });
 
   it("fails closed before reading matches/events/awards when the team profile is unpublished", async () => {
@@ -310,7 +306,6 @@ describe("Stats SQL read model", () => {
     assert.equal(manualAward?.playerId, "player-actual-id");
     assert.equal(manualAward?.kind, "potm");
     assert.equal(manualAward?.matchId, "match-win");
-    assert.equal(admin.diagnostics.awardsCoverage, "manual_recognitions");
     const adminQuery = fake.calls.find((call) => call.text.includes("FROM recognitions r"));
     assert.ok(adminQuery);
     assert.match(adminQuery.text, /r\.status IN \('private', 'published'\)/);
@@ -325,19 +320,13 @@ describe("Stats SQL read model", () => {
     assert.match(publicQuery.text, /direct_match\.published_at IS NOT NULL/);
   });
 
-  it("reports missing results as partial coverage instead of inventing a score", async () => {
+  it("skips unscored matches without inventing a result", async () => {
     const fake = new FakePool([MATCH_WIN, MATCH_WITHOUT_RESULT], [TEAM_EVENT]);
     const result = await loadPublicStats(fake);
 
     assert.equal(result.aggregate.team.matchesPlayed, 1);
     assert.equal(result.aggregate.team.goalsFor, 2);
     assert.deepEqual(result.aggregate.team.recentForm, [{ outcome: "W", opponentName: "Grb Calcio" }]);
-    assert.equal(result.quality.completedMatchesRead, 2);
-    assert.equal(result.quality.matchesWithResult, 1);
-    assert.equal(result.quality.matchesMissingResult, 1);
-    assert.equal(result.quality.resultCoverage, "partial");
-    assert.equal(result.aggregate.coverage.totalCompletedMatches, 2);
-    assert.equal(result.aggregate.coverage.hasCompleteRosterCoverage, false);
     assert.equal(result.aggregate.players[0]?.appearances, 1);
   });
 
@@ -348,8 +337,6 @@ describe("Stats SQL read model", () => {
     assert.equal(result.aggregate.team.wins, 1);
     assert.equal(result.aggregate.players[0]?.playerId, "player-1");
     assert.equal(result.aggregate.players[0]?.goals, 1);
-    assert.equal(result.quality.appearances, "event_derived_only");
-    assert.equal(result.quality.appearancesAreComplete, false);
     assert.equal("matches" in result, false);
 
     const serialized = JSON.stringify(result);
@@ -461,7 +448,6 @@ describe("Stats SQL read model", () => {
     assert.equal(source.awards.every((award) => award.kind === "potm"), true);
     assert.equal(source.awards.every((award) => award.isSharedWinner === true), true);
     assert.equal(source.awards.every((award) => award.isOfficialMatch === true), true);
-    assert.equal(source.diagnostics.awardsCoverage, "announced_polls");
 
     const awardQuery = fake.calls.find((call) => call.text.includes("FROM polls p"));
     assert.ok(awardQuery);
@@ -478,7 +464,6 @@ describe("Stats SQL read model", () => {
 
     const source = await loadStatsSource(fake);
     assert.equal(source.awards.length, 0);
-    assert.equal(source.diagnostics.awardsCoverage, "not_available");
     assert.equal(fake.calls.some((call) => call.text.includes("FROM polls p")), false);
   });
 });

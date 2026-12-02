@@ -190,11 +190,12 @@ test("E02 matchdays parse into provenance-tagged snapshot without rank or offici
   assert.equal(snapshot.standings.length, 0);
 });
 
-test("E02 malformed shape, malformed entry and duplicated match codes fail closed", () => {
+test("E02 malformed rows stay isolated and duplicated match codes are deduplicated", () => {
   assert.equal(parseMobileMatchdays({}).data, null);
   assert.equal(parseMobileMatchdays({ giornate_list: [] }).data, null);
   const badEntry = parseMobileMatchdays({ giornate_list: { "1": { incontri_list: "nope" } } });
-  assert.equal(badEntry.data, null);
+  assert.ok(badEntry.data);
+  assert.equal(badEntry.data[0]?.matches.state, "invalid");
   assert.ok(badEntry.diagnostics.some((item) => item.severity === "error"));
   const duplicate = parseMobileMatchdays({
     giornate_list: {
@@ -202,7 +203,8 @@ test("E02 malformed shape, malformed entry and duplicated match codes fail close
       "2": { incontri_list: [{ INCONTRO: "same", SQUADRA1: "a", SQUADRA2: "b" }] },
     },
   });
-  assert.equal(duplicate.data, null);
+  assert.ok(duplicate.data);
+  assert.deepEqual(duplicate.data.map((entry) => entry.matches.state === "present" ? entry.matches.value.length : null), [1, 0]);
   assert.ok(duplicate.diagnostics.some((item) => item.code === "mobile_duplicate_match_code"));
   const empty = parseMobileMatchdays({ giornate_list: {} });
   assert.deepEqual(empty.data, []);

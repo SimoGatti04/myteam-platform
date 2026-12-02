@@ -45,13 +45,11 @@ const pom: PollEligibilityContext = { kind: "player_of_month", match_id: null, p
 test("POTM suggestions require an eligible match and use only recorded team-side event participants", async () => {
   const result = await eligiblePollCandidateIds(fakeClient({ matchEligible: true, eventPlayers: [p1, p2, p1] }), potm);
   assert.deepEqual(result.playerIds, new Set([p1, p2]));
-  assert.equal(result.warning, "participation_data_incomplete");
 });
 
-test("POTM with no participation evidence returns an empty suggestion and warning", async () => {
+test("POTM with no participation evidence returns an empty suggestion", async () => {
   const result = await eligiblePollCandidateIds(fakeClient({ matchEligible: true }), potm);
   assert.deepEqual(result.playerIds, new Set());
-  assert.equal(result.warning, "participation_data_incomplete");
 });
 
 test("POTM rejects an ineligible match", async () => {
@@ -59,11 +57,10 @@ test("POTM rejects an ineligible match", async () => {
     (error: unknown) => error instanceof DomainError && error.code === "poll_potm_match_not_eligible");
 });
 
-test("Player of the Month suggestions use actual play dates and flag incomplete evidence", async () => {
+test("Player of the Month suggestions use actual play dates", async () => {
   const queries: string[] = [];
   const result = await eligiblePollCandidateIds(fakeClient({ eventPlayers: [p1], queries }), pom);
   assert.deepEqual(result.playerIds, new Set([p1]));
-  assert.equal(result.warning, "participation_data_incomplete");
   assert.ok(queries.some((sql) => sql.includes("m.played_on BETWEEN")));
   assert.ok(queries.every((sql) => !sql.includes("scheduled_at")));
 });
@@ -74,8 +71,8 @@ test("Player of the Month rejects an invalid period", async () => {
   }), (error: unknown) => error instanceof DomainError && error.code === "poll_month_period_invalid");
 });
 
-test("generic polls remain unrestricted and need no participation warning", async () => {
+test("generic polls remain unrestricted", async () => {
   assert.deepEqual(await eligiblePollCandidateIds(fakeClient({}), {
     kind: "generic", match_id: null, period_start: null, period_end: null,
-  }), { playerIds: new Set(), warning: null });
+  }), { playerIds: new Set() });
 });

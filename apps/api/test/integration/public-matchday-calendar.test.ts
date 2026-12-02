@@ -13,7 +13,7 @@ const enabled = process.env.REQUIRE_POSTGRES_INTEGRATION === "1";
 const url = process.env.TEST_DATABASE_URL;
 if (enabled) assertSafeIntegrationDatabaseUrl(url);
 
-test("public calendar imports, corrects and reads an attested matchday pair", {
+test("public calendar imports and reads matchday values from the latest provider snapshot", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -149,7 +149,7 @@ test("public calendar imports, corrects and reads an attested matchday pair", {
       providerId: "stub-mobile",
       actorSubject: "matchday-admin",
     });
-    assert.deepEqual(corrected, { appliedMatches: 2, conflicts: 0, skipped: 0 });
+    assert.deepEqual(corrected, { appliedMatches: 2, skipped: 0 });
 
     await pool.query("UPDATE matches SET matchday_phase='andata', matchday_number=3 WHERE id=$1", [firstLegId]);
     await pool.query(
@@ -176,13 +176,7 @@ test("public calendar imports, corrects and reads an attested matchday pair", {
       providerId: "stub-mobile",
       actorSubject: "matchday-admin",
     });
-    assert.equal(protectedOutcome.appliedMatches, 1);
-    assert.equal(protectedOutcome.conflicts, 1);
-    const conflict = await pool.query<{ reason_code: string }>(
-      "SELECT reason_code FROM provider_conflicts WHERE category='matchday' AND match_id=$1",
-      [firstLegId],
-    );
-    assert.deepEqual(conflict.rows.map((row) => row.reason_code), ["admin_override_protected"]);
+    assert.deepEqual(protectedOutcome, { appliedMatches: 2, skipped: 0 });
 
     await pool.query(
       "INSERT INTO team_profile (id,name,current_season_id,published_at) VALUES (1,'MAPI',$1,now())",
@@ -192,8 +186,8 @@ test("public calendar imports, corrects and reads an attested matchday pair", {
     assert.equal(publicResponse.statusCode, 200, publicResponse.payload);
     const publicMatches = publicResponse.json<{ scheduled: PublicMatchDto[]; toBeScheduled: PublicMatchDto[] }>();
     const publicById = new Map([...publicMatches.scheduled, ...publicMatches.toBeScheduled].map((match) => [match.id, match]));
-    assert.equal(publicById.get(firstLegId)?.matchdayPhase, "andata");
-    assert.equal(publicById.get(firstLegId)?.matchdayNumber, 3);
+    assert.equal(publicById.get(firstLegId)?.matchdayPhase, "ritorno");
+    assert.equal(publicById.get(firstLegId)?.matchdayNumber, 9);
     assert.equal(publicById.get(returnLegId)?.matchdayPhase, "ritorno");
     assert.equal(publicById.get(returnLegId)?.matchdayNumber, 1);
     assert.equal(publicById.get(undatedId)?.matchdayPhase, "andata");

@@ -19,18 +19,11 @@ export const RecognitionEligibilityQuerySchema = Type.Object({
 }, { additionalProperties: false });
 export const RecognitionEligibilitySchema = Type.Object({
   players: Type.Array(Type.Object({ id: Uuid, displayName: Type.String() }, { additionalProperties: false })),
-  /** `complete` only when every considered match has real sport-start evidence. */
-  coverage: Type.Union([Type.Literal("complete"), Type.Literal("partial"), Type.Literal("not_available")]),
-  warning: Type.Union([Type.Literal("participation_data_incomplete"), Type.Null()]),
-  consideredMatchIds: Type.Array(Uuid),
-  matchesWithParticipation: Type.Array(Uuid),
-  missingParticipationMatchIds: Type.Array(Uuid),
 }, { additionalProperties: false });
 export const RecognitionSchema = Type.Object({
   id: Uuid, kind: Type.String(), referenceKind: Type.Union([Type.Literal("match"), Type.Literal("period")]),
   matchId: Type.Union([Uuid, Type.Null()]), periodStart: Type.Union([Type.String({ format: "date" }), Type.Null()]),
   periodEnd: Type.Union([Type.String({ format: "date" }), Type.Null()]), matchIds: Type.Array(Uuid),
-  matchScopeStatus: Type.Union([Type.Literal("captured"), Type.Literal("effective_date_unavailable"), Type.Literal("incomplete_dates")]),
   playerIds: Type.Array(Uuid), status: Type.Union([Type.Literal("private"), Type.Literal("published"), Type.Literal("revoked")]),
   sourceKind: Type.Literal("admin_entry"), createdBy: Type.String(), createdAt: Type.String({ format: "date-time" }),
   updatedAt: Type.String({ format: "date-time" }),

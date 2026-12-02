@@ -7,7 +7,6 @@ import type {
 import { readMatchParticipation } from "./match-participation.js";
 import {
   getMatchVisibilityRules,
-  hasVisibilityMissing,
   isVisibilityHidden,
   type VisibilityRule,
 } from "./visibility.js";
@@ -78,9 +77,6 @@ function queryScope(query: PublicPlayerStatisticsQuery): { kind: ScopeKind; id: 
 function hidden(rules: readonly VisibilityRule[], category: VisibilityCategory, subjectId: string | null = null, field: string | null = null): boolean {
   return isVisibilityHidden(rules, category, subjectId, field);
 }
-function missing(rules: readonly VisibilityRule[], category: VisibilityCategory, subjectId: string | null = null, field: string | null = null): boolean {
-  return hasVisibilityMissing(rules, category, subjectId, field);
-}
 
 function displayName(row: SubjectRow): string | null {
   if (row.player_id !== null) return row.display_name;
@@ -91,16 +87,14 @@ function displayName(row: SubjectRow): string | null {
 interface MutablePlayer {
   playerId: string;
   displayName: string | null;
-  appearanceStatus: "confirmed" | "excluded" | "unknown" | null;
+  appearanceStatus: "confirmed" | "excluded" | null;
   recordedAppearances: number | null;
   lineupAppearances: number;
   minutesPlayedMs: number | null;
-  minutesPrecision: "known" | "partial" | "provisional" | "unknown";
   goals: number | null;
   assists: number | null;
   yellowCards: number | null;
   redCards: number | null;
-  coverage: { appearance: "complete" | "partial" | "unknown"; minutes: "complete" | "partial" | "unknown"; goals: "complete" | "partial" | "unknown"; assists: "complete" | "partial" | "unknown"; cards: "complete" | "partial" | "unknown" };
 }
 
 /** Public, D6-filtered per-player facts. All reads share one repeatable-read snapshot. */
@@ -154,13 +148,10 @@ export async function loadPublicPlayerStatistics(
 
     const players = new Map<string, MutablePlayer>();
     const extras: PublicPlayerStatisticsResponse["matchExtras"][number][] = [];
-    const incomplete = new Set<"lineup" | "participation" | "goals" | "cards">();
-    const markIncomplete = (...categories: Array<"lineup" | "participation" | "goals" | "cards">) => categories.forEach((item) => incomplete.add(item));
-    const zeroCoverage = () => ({ appearance: "unknown" as const, minutes: "unknown" as const, goals: "unknown" as const, assists: "unknown" as const, cards: "unknown" as const });
     const getPlayer = (id: string, name: string | null): MutablePlayer => {
       let player = players.get(id);
       if (!player) {
-        player = { playerId: id, displayName: name, appearanceStatus: null, recordedAppearances: null, lineupAppearances: 0, minutesPlayedMs: null, minutesPrecision: "unknown", goals: null, assists: null, yellowCards: null, redCards: null, coverage: zeroCoverage() };
+        player = { playerId: id, displayName: name, appearanceStatus: null, recordedAppearances: null, lineupAppearances: 0, minutesPlayedMs: null, goals: null, assists: null, yellowCards: null, redCards: null };
         players.set(id, player);
       } else if (player.displayName === null && name !== null) player.displayName = name;
       return player;
@@ -168,10 +159,6 @@ export async function loadPublicPlayerStatistics(
 
     for (const match of matches) {
       const rules = await getMatchVisibilityRules(client as PoolClient, match.id);
-      if (hidden(rules, "lineup") || missing(rules, "lineup")) markIncomplete("lineup");
-      if (hidden(rules, "participation") || missing(rules, "participation")) markIncomplete("participation");
-      if (hidden(rules, "goals") || missing(rules, "goals")) markIncomplete("goals");
-      if (hidden(rules, "cards") || missing(rules, "cards")) markIncomplete("cards");
 
       const participation = await readMatchParticipation(client as PoolClient, match.id);
       const subjectRows = await client.query<SubjectRow>(
@@ -193,60 +180,38 @@ export async function loadPublicPlayerStatistics(
           const player = getPlayer(row.player_id, row.display_name);
           player.lineupAppearances += 1;
         }
-        if (missing(rules, "lineup", row.subject_id)) markIncomplete("lineup");
-        if (missing(rules, "participation", row.subject_id)
-          || missing(rules, "participation", row.subject_id, "appearance")
-          || missing(rules, "participation", row.subject_id, "status")
-          || missing(rules, "participation", row.subject_id, "minutes")) {
-          markIncomplete("participation");
-        }
         const fact = participationBySubject.get(row.subject_id);
         if (!fact || row.player_id === null) {
           if (scope.kind === "match" && row.player_id === null && !hidden(rules, "lineup", row.subject_id) && !hidden(rules, "participation", row.subject_id)) {
             const appearanceHidden = hidden(rules, "participation", row.subject_id, "appearance")
               || hidden(rules, "participation", row.subject_id, "status");
             const minutesHidden = hidden(rules, "participation", row.subject_id, "minutes");
-            if (appearanceHidden || minutesHidden) markIncomplete("participation");
             extras.push({
               subjectId: row.subject_id,
               displayName: displayName(row),
-              appearanceStatus: appearanceHidden ? "unknown" : fact?.status ?? "unknown",
+              appearanceStatus: appearanceHidden || fact?.status === "unknown" ? null : fact?.status ?? null,
               minutesPlayedMs: fact && !minutesHidden ? fact.minutesPlayedMs : null,
-              minutesPrecision: fact && !minutesHidden ? fact.minutesPrecision : "unknown",
             });
           }
           continue;
         }
         if (lineupHidden) {
-          markIncomplete("lineup");
           continue;
         }
         const appearanceHidden = hidden(rules, "participation", row.subject_id) || hidden(rules, "participation", row.subject_id, "appearance") || hidden(rules, "participation", row.subject_id, "status");
         const minutesHidden = hidden(rules, "participation", row.subject_id, "minutes");
-        if (appearanceHidden) markIncomplete("participation");
-        if (minutesHidden) markIncomplete("participation");
         const player = getPlayer(row.player_id, row.display_name);
-        const status = appearanceHidden ? "unknown" : fact.status;
+        const status = appearanceHidden || fact.status === "unknown" ? null : fact.status;
         if (scope.kind === "match") {
           player.appearanceStatus = status;
-          player.recordedAppearances = appearanceHidden ? null : status === "confirmed" ? 1 : status === "excluded" ? 0 : null;
+          player.recordedAppearances = status === "confirmed" ? 1 : status === "excluded" ? 0 : null;
           player.minutesPlayedMs = minutesHidden ? null : fact.minutesPlayedMs;
-          player.minutesPrecision = minutesHidden ? "unknown" : fact.minutesPrecision;
-          player.coverage.appearance = appearanceHidden || status === "unknown" ? "unknown" : "complete";
-          player.coverage.minutes = minutesHidden || fact.minutesPlayedMs === null ? "unknown" : fact.minutesPrecision === "partial" || fact.minutesPrecision === "provisional" ? "partial" : "complete";
         } else {
-          if (!appearanceHidden && (status === "confirmed" || status === "excluded")) {
+          if (status === "confirmed" || status === "excluded") {
             player.recordedAppearances = (player.recordedAppearances ?? 0) + (status === "confirmed" ? 1 : 0);
-            player.coverage.appearance = "partial";
-          } else if (status === "unknown" || appearanceHidden) {
-            player.coverage.appearance = player.recordedAppearances === null ? "unknown" : "partial";
           }
           if (!minutesHidden && fact.minutesPlayedMs !== null) {
             player.minutesPlayedMs = (player.minutesPlayedMs ?? 0) + fact.minutesPlayedMs;
-            player.minutesPrecision = "partial";
-            player.coverage.minutes = "partial";
-          } else {
-            player.coverage.minutes = player.minutesPlayedMs === null ? "unknown" : "partial";
           }
         }
       }
@@ -266,51 +231,34 @@ export async function loadPublicPlayerStatistics(
         const subjectId = (event.kind === "goal" ? event.scorer_subject_id : event.subject_id)
           ?? (attributedId === null ? null : subjectRows.rows.find((candidate) => candidate.player_id === attributedId)?.subject_id ?? null);
         if (event.kind === "goal") {
-          if (["scorer", "minute", "assist", "subtype"].some((field) =>
-            hidden(rules, "goals", event.id, field) || missing(rules, "goals", event.id, field),
-          ) || hidden(rules, "goals", event.id) || missing(rules, "goals", event.id)) markIncomplete("goals");
           const goalHidden = hidden(rules, "goals", event.id, "scorer") || hidden(rules, "goals", event.id);
           if (attributedId !== null && !goalHidden) {
             const subject = subjectId ? subjects.get(subjectId) : subjectRows.rows.find((candidate) => candidate.player_id === attributedId);
             if (subject?.player_id) {
               const player = getPlayer(subject.player_id, subject.display_name);
               player.goals = (player.goals ?? 0) + 1;
-              player.coverage.goals = "partial";
             }
-          } else if (goalHidden) markIncomplete("goals");
+          }
           const assistSubject = event.assist_subject_id ? subjects.get(event.assist_subject_id) : subjectRows.rows.find((candidate) => candidate.player_id === event.assist_player_id);
-          if (missing(rules, "goals", event.id, "assist") || missing(rules, "goals", event.id)) markIncomplete("goals");
           const assistHidden = hidden(rules, "goals", event.id, "assist") || hidden(rules, "goals", event.id);
           const assistPlayerId = event.assist_resolved_player_id ?? event.assist_player_id;
           if (assistPlayerId && assistSubject?.player_id && !assistHidden) {
             const player = getPlayer(assistSubject.player_id, assistSubject.display_name);
             player.assists = (player.assists ?? 0) + 1;
-            player.coverage.assists = "partial";
-          } else if (assistHidden) markIncomplete("goals");
+          }
         } else {
           const eventRuleHidden = hidden(rules, "cards", event.id);
           const personHidden = hidden(rules, "cards", event.id, "person");
           const kindHidden = hidden(rules, "cards", event.id, "kind");
-          if (["person", "kind", "minute"].some((field) =>
-            hidden(rules, "cards", event.id, field) || missing(rules, "cards", event.id, field),
-          ) || eventRuleHidden || missing(rules, "cards", event.id)) markIncomplete("cards");
           const cardHidden = eventRuleHidden || personHidden || kindHidden;
           const cardSubject = subjectId ? subjects.get(subjectId) : subjectRows.rows.find((candidate) => candidate.player_id === attributedId);
           if (attributedId && cardSubject?.player_id && !cardHidden) {
             const player = getPlayer(cardSubject.player_id, cardSubject.display_name);
             if (event.kind === "yellow_card") player.yellowCards = (player.yellowCards ?? 0) + 1;
             else player.redCards = (player.redCards ?? 0) + 1;
-            player.coverage.cards = "partial";
-          } else if (cardHidden) markIncomplete("cards");
+          }
         }
       }
-    }
-
-    for (const player of players.values()) {
-      if (player.goals !== null) player.coverage.goals = "partial";
-      if (player.assists !== null) player.coverage.assists = "partial";
-      if (player.yellowCards !== null || player.redCards !== null) player.coverage.cards = "partial";
-      if (scope.kind !== "match" && player.recordedAppearances !== null) player.coverage.appearance = "partial";
     }
 
     return {
@@ -321,8 +269,6 @@ export async function loadPublicPlayerStatistics(
         officialOnly: !scope.includeFriendlies,
         includeFriendlies: scope.includeFriendlies,
       },
-      isIncomplete: incomplete.size > 0 || [...players.values()].some((player) => Object.values(player.coverage).some((value) => value !== "complete")),
-      incompleteCategories: [...incomplete].sort(),
       players: [...players.values()].sort((a, b) => (a.displayName ?? "").localeCompare(b.displayName ?? "") || a.playerId.localeCompare(b.playerId)),
       matchExtras: scope.kind === "match" ? extras : [],
     };

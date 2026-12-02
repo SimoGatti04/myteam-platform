@@ -22,9 +22,6 @@ let providerService: import("./platform/providers/provider-service.js").Provider
 const app = createApp({
   pool,
   providerServiceCreated: (service) => { providerService = service; },
-  csiIngestionEnabled: config.csiIngestionEnabled,
-  csiHtmlNetworkEnabled: config.csiHtmlNetworkEnabled,
-  csiMobileNetworkEnabled: config.csiMobileNetworkEnabled,
   ...(config.csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy: config.csiMobileCampaignPolicy }),
   csiMobileCooldownSeconds: config.csiMobileCooldownSeconds,
   liveAcquireEnabled: config.liveAcquireEnabled,

@@ -1,6 +1,5 @@
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
 import type { Pool } from "pg";
-import type { DocumentClient, MobileCsiClient } from "@myteam/integrations";
 import { registerHttpErrorHandlers } from "./http/error-handlers.js";
 import { registerStatusRoutes } from "./http/status-routes.js";
 import type { LiveSessionOwnershipPort } from "./application/live-session-ownership-service.js";
@@ -19,7 +18,6 @@ import { registerVisibilityRoutes } from "./platform/visibility-routes.js";
 import { registerLineupsRoutes } from "./platform/lineups-routes.js";
 import { PostgresMediaPhotoService } from "./platform/media-photos.js";
 import { registerMediaPhotoRoutes } from "./platform/media-photo-routes.js";
-import { registerCsiIngestionRoutes } from "./platform/csi-ingestion.js";
 import { registerPlatformRoutes } from "./platform/routes.js";
 import { registerPublicStatsRoutes } from "./platform/stats-routes.js";
 import { registerStandingsRoutes } from "./platform/standings-routes.js";
@@ -32,19 +30,10 @@ export interface AppOptions {
   logger?: boolean;
   pool?: Pool;
   readinessTimeoutMs?: number;
-  csiIngestionEnabled?: boolean;
-  /** `web-html` network transport; blocked by default (live website stays on HOLD). */
-  csiHtmlNetworkEnabled?: boolean;
-  /** `mobile-api` network transport; off by default. */
-  csiMobileNetworkEnabled?: boolean;
   /** Server-only authorization for one scoped CSI mobile campaign. */
   csiMobileCampaignPolicy?: CsiMobileCampaignPolicy;
   /** Prudent cooldown between `mobile-api` attempts on one binding. */
   csiMobileCooldownSeconds?: number;
-  /** Server-side acquisition dependency; never supplied by an HTTP request. */
-  csiDocumentClient?: DocumentClient;
-  /** Server-side `mobile-api` acquisition dependency; never supplied by an HTTP request. */
-  csiMobileClient?: MobileCsiClient;
   verifyAdminToken?: AdminTokenVerifier;
   /**
    * Server-side LIVE ownership persistence; defaults to the PostgreSQL adapter
@@ -136,12 +125,6 @@ export function createApp(options: AppOptions = {}): FastifyInstance {
       ...(options.csiMobileCooldownSeconds === undefined ? {} : { csiMobileCooldownSeconds: options.csiMobileCooldownSeconds }),
       ...(options.verifyAdminToken === undefined ? {} : { verifyAdminToken: options.verifyAdminToken }),
       ...(options.providerServiceCreated === undefined ? {} : { onService: options.providerServiceCreated }),
-    });
-    registerCsiIngestionRoutes(app, options.pool, options.verifyAdminToken, options.csiIngestionEnabled ?? false, options.csiDocumentClient, options.csiMobileClient, {
-      htmlNetworkEnabled: options.csiHtmlNetworkEnabled === true,
-      mobileNetworkEnabled: options.csiMobileNetworkEnabled === true,
-      ...(options.csiMobileCampaignPolicy === undefined ? {} : { mobileCampaignPolicy: options.csiMobileCampaignPolicy }),
-      ...(options.csiMobileCooldownSeconds === undefined ? {} : { mobileCooldownSeconds: options.csiMobileCooldownSeconds }),
     });
   }
 

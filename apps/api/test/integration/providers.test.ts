@@ -47,7 +47,7 @@ const stubAdapter: ProviderAdapter = {
   }),
 };
 
-test("A4 provider bindings, atomic import, sync and conflicts stay offline and auditable", {
+test("A4 provider bindings, atomic import and sync stay offline and auditable", {
   skip: !enabled ? "Set REQUIRE_POSTGRES_INTEGRATION=1 and a loopback *_test TEST_DATABASE_URL" : false,
 }, async () => {
   const adminPool = new Pool({ connectionString: url });
@@ -404,34 +404,12 @@ test("A4 provider bindings, atomic import, sync and conflicts stay offline and a
     });
     assert.equal(syncReplay.json<{ runId: string }>().runId, run.runId);
 
-    // Conflicts: pending rows are listed, CAS-protected and resolved with audit.
-    const conflictId = randomUUID();
-    await pool.query(
-      `INSERT INTO provider_conflicts (id, binding_id, snapshot_id, category, reason_code, candidate_group)
-       VALUES ($1, $2, $3, 'goal', 'ambiguous_match', '{"candidates":[1,2]}'::jsonb)`,
-      [conflictId, first.bindingId, snapshot.snapshotId],
-    );
-    const conflicts = await app.inject({
-      method: "GET", url: `/api/v1/admin/integrations/provider-conflicts?competitionId=${first.competitionId}`, headers,
+    const retiredConflictsRoute = await app.inject({
+      method: "GET",
+      url: `/api/v1/admin/integrations/provider-conflicts?competitionId=${first.competitionId}`,
+      headers,
     });
-    assert.equal(conflicts.statusCode, 200, conflicts.payload);
-    const conflictsBody = conflicts.json<{ conflicts: Array<{ id: string; state: string; revision: number }> }>();
-    assert.equal(conflictsBody.conflicts.length, 1);
-    assert.equal(conflictsBody.conflicts[0]!.state, "pending");
-
-    const staleResolve = await app.inject({
-      method: "POST", url: `/api/v1/admin/integrations/provider-conflicts/${conflictId}/resolve`, headers,
-      payload: { expectedRevision: 9, resolution: { choice: 1 }, reason: "Scelta", requestId: randomUUID() },
-    });
-    assert.equal(staleResolve.statusCode, 409, staleResolve.payload);
-    const resolved = await app.inject({
-      method: "POST", url: `/api/v1/admin/integrations/provider-conflicts/${conflictId}/resolve`, headers,
-      payload: { expectedRevision: 0, resolution: { choice: 1 }, reason: "Scelta", requestId: randomUUID() },
-    });
-    assert.equal(resolved.statusCode, 200, resolved.payload);
-    assert.equal(resolved.json<{ conflict: { state: string; revision: number } }>().conflict.state, "resolved");
-    const audit = await pool.query("SELECT 1 FROM audit_events WHERE entity_type='provider_conflict' AND entity_id=$1", [conflictId]);
-    assert.equal(audit.rowCount, 1);
+    assert.equal(retiredConflictsRoute.statusCode, 404, retiredConflictsRoute.payload);
 
     // HOLD: a deployment without the offline stub must not acquire anything.
     const heldApp = createApp({

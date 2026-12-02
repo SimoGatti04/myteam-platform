@@ -31,12 +31,7 @@ const activeCampaign: CsiMobileCampaignPolicy = {
   campaignId: "offline-sync-execution-test",
   scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
   operations: ["discover", "snapshot"],
-  expiresAt: "2030-11-22T13:00:00.000Z",
   automaticSync: false,
-};
-const expiredCampaign: CsiMobileCampaignPolicy = {
-  ...activeCampaign,
-  expiresAt: "2026-11-23T11:59:59.999Z",
 };
 
 function registry(calls: { snapshots: number }): ProviderRegistryPort {
@@ -48,7 +43,7 @@ function registry(calls: { snapshots: number }): ProviderRegistryPort {
     },
     async snapshot() {
       calls.snapshots += 1;
-      throw new Error("expired execution must not invoke the adapter");
+      throw new Error("disabled execution must not invoke the adapter");
     },
   };
   return {
@@ -105,16 +100,16 @@ test("a CSI campaign authorizes sync-now but is rechecked before execution", {
     );
     assert.equal(queued.state, "pending", "an exact active campaign may queue a manual run without enabling the global network flag");
 
-    const expiredService = new ProviderService(
+    const disabledService = new ProviderService(
       pool,
       registryPort,
-      { networkEnabled: false, offlineProviderIds: new Set(), csiMobileCampaignPolicy: expiredCampaign },
+      { networkEnabled: false, offlineProviderIds: new Set() },
       () => now,
     );
-    const failed = await expiredService.executeSyncRun("admin:test", queued.runId);
+    const failed = await disabledService.executeSyncRun("admin:test", queued.runId);
     assert.equal(failed.state, "failed");
     assert.equal(failed.diagnosticsCode, "provider_access_hold");
-    assert.equal(calls.snapshots, 0, "execution must stop before the adapter when the campaign expired after queueing");
+    assert.equal(calls.snapshots, 0, "execution must stop before the adapter when the campaign was disabled after queueing");
   } finally {
     await pool?.end().catch(() => undefined);
     await adminPool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`).catch(() => undefined);

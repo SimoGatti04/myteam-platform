@@ -48,7 +48,6 @@ async function startApiProcess(databaseUrl: string, port: number, providerNetwor
       DATABASE_URL: databaseUrl,
       HOST: "127.0.0.1",
       PORT: String(port),
-      CSI_MOBILE_NETWORK_ENABLED: "true",
       PROVIDER_NETWORK_ENABLED: String(providerNetworkEnabled),
       LIVE_ACQUIRE_ENABLED: "false",
     },

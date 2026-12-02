@@ -1,43 +1,9 @@
 export * from "./errors.js";
 export * from "./diagnostics.js";
-export * from "./types.js";
-
-export * from "./html/entities.js";
-export * from "./html/tokenizer.js";
-export * from "./html/dom.js";
-export * from "./html/selector.js";
-
-export * from "./security/url-policy.js";
 export * from "./security/rate-limit.js";
-
-export * from "./acquire/client.js";
-
-export * from "./csi/ids.js";
-export * from "./csi/normalize.js";
-export * from "./csi/profile.js";
-export * from "./csi/parse.js";
-export * from "./csi/detail.js";
-export * from "./csi/discovery.js";
-export * from "./csi/snapshot.js";
-export * from "./csi/diff.js";
-export * from "./csi/matching.js";
-export * from "./csi/import-plan.js";
-export * from "./csi/selection.js";
-export * from "./csi/binding.js";
-export * from "./csi/degradation.js";
-export * from "./csi/pipeline.js";
-
-export * from "./source-config.js";
-export type * from "./contracts/admin-csi.js";
-export { CSI_ADMIN_ROUTES } from "./contracts/admin-csi.js";
-export * from "./csi/core-mapping.js";
-export { createCsiDocumentClient, createImpitTransport, csiImpitFetch, type CsiDocumentClientOptions } from "./acquire/impit-transport.js";
-export {
-  resolveDiscoveryCampaignPolicy,
-  type DiscoveryCampaignPolicy,
-  type DiscoveryMode,
-  type DiscoveryPolicyInput,
-} from "./csi/campaign-policy.js";
+export * from "./security/url-policy.js";
+export { isSafeCsiCrestUrl, isUsableCsiCrestUrl } from "./csi/crest.js";
+export { createImpitTransport } from "./acquire/impit-transport.js";
 
 export {
   MobileCsiClient,

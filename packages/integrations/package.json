@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Provider adapters for myteam-platform. CSI-S3C-prepared CSI HTML pipeline: fixture-driven, source-attributed, no persistent jobs.",
+  "description": "Provider-neutral adapters and the CSI mobile API integration.",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",

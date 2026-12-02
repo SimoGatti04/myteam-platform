@@ -18,9 +18,11 @@ import {
   type MobileFetchLike,
 } from "@myteam/integrations";
 import { DomainError } from "../errors.js";
-import { DEFAULT_CSI_MOBILE_APP_VERSION } from "../csi-mobile-discovery.js";
 import { withCsiMobileLease } from "../csi-mobile-network-guard.js";
 import { csiMobileCampaignAllowsDiscovery, csiMobileCampaignAllowsSnapshot, type CsiMobileCampaignPolicy } from "../csi-mobile-campaign.js";
+
+/** Captured CSI mobile client version; server-side and never Admin-configurable. */
+const DEFAULT_CSI_MOBILE_APP_VERSION = "4.0.5+67";
 
 export interface CsiMobileGuardedTransportOptions {
   readonly pool: Pick<Pool, "connect">;
@@ -64,8 +66,7 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
         throw new DomainError(401, "authentication_required");
       }
       const { scope } = csiMobileDiscoveryScopeFromRef(encodeCsiMobileRef(envelope));
-      if (context.now.getTime() >= Date.parse(options.campaign.expiresAt)
-        || !csiMobileCampaignAllowsDiscovery(options.campaign, scope, context.now)) {
+      if (!csiMobileCampaignAllowsDiscovery(options.campaign, scope)) {
         throw new DomainError(503, "provider_access_hold");
       }
       // A group is the terminal discovery level: authorize it like every other
@@ -127,13 +128,12 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
       }
       const { envelope, scope } = decoded;
       if (envelope.kind !== "group" || scope.gruppo === undefined || scope.campionato === undefined || scope.girone === undefined
-        || context.now.getTime() >= Date.parse(options.campaign.expiresAt)
         || !csiMobileCampaignAllowsSnapshot(options.campaign, {
           comitato: scope.comitato,
           gruppo: scope.gruppo,
           campionato: scope.campionato,
           girone: scope.girone,
-        }, context.now)) {
+        })) {
         throw new DomainError(503, "provider_access_hold");
       }
       const groupScope: MobileGroupScope = {
@@ -157,7 +157,7 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
           const document = await client.getDiscovery("incontro_list", scope, { appVersion });
           requireEcho(document.json, scope as Required<typeof scope>);
           const parsed = parseMobileMatchdays(document.json);
-          if (parsed.data === null || parsed.data.some((day) => day.matches.state !== "present")) {
+          if (parsed.data === null) {
             throw new DomainError(502, "csi_mobile_calendar_incomplete");
           }
           return { data: parsed.data, fetchedAt: document.fetchedAt };
@@ -184,10 +184,8 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
             scope: groupScope,
             participants: parsed.data.teams,
             matchdays: matchdays.data,
-            coverage: { participants: "complete", calendar: "complete" },
             observedAt: document.fetchedAt,
           });
-          if (!normalized.validAcquisition) throw new DomainError(502, "csi_mobile_snapshot_incomplete");
           return { normalizedData: normalized.normalizedData, acquiredAt: document.fetchedAt };
         },
       );
@@ -213,13 +211,12 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
       }
       const { envelope, scope } = decoded;
       if (envelope.kind !== "group" || scope.gruppo === undefined || scope.campionato === undefined || scope.girone === undefined
-        || context.now.getTime() >= Date.parse(options.campaign.expiresAt)
         || !csiMobileCampaignAllowsSnapshot(options.campaign, {
           comitato: scope.comitato,
           gruppo: scope.gruppo,
           campionato: scope.campionato,
           girone: scope.girone,
-        }, context.now)) {
+        })) {
         throw new DomainError(503, "provider_access_hold");
       }
       const groupScope: MobileGroupScope = {
@@ -273,10 +270,8 @@ export function createCsiMobileGuardedTransport(options: CsiMobileGuardedTranspo
             scope: groupScope,
             participants,
             matchdays: [matchday],
-            coverage: { participants: "complete", calendar: "complete" },
             observedAt: document.fetchedAt,
           });
-          if (!normalized.validAcquisition) throw new DomainError(502, "csi_mobile_match_incomplete");
           return {
             normalizedData: normalized.normalizedData,
             validAcquisition: true,

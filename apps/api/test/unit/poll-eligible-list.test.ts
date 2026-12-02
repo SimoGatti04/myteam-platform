@@ -66,11 +66,10 @@ test("generic eligible-candidates read returns the administrative player list", 
   assert.deepEqual(result, {
     pollId,
     candidates: [{ playerId: playerA, displayName: "Alpha" }, { playerId: playerB, displayName: "Beta" }],
-    warning: null,
   });
 });
 
-test("POTM eligible-candidates read uses event evidence and exposes an incompleteness warning", async () => {
+test("POTM eligible-candidates read uses recorded event evidence", async () => {
   const fixture: Fixture = {
     poll: { kind: "potm", match_id: pollId, period_start: null, period_end: null },
     matchEligible: true,
@@ -82,12 +81,11 @@ test("POTM eligible-candidates read uses event evidence and exposes an incomplet
   assert.deepEqual(result, {
     pollId,
     candidates: [{ playerId: playerA, displayName: "Alpha" }],
-    warning: "participation_data_incomplete",
   });
   assert.equal(fixture.statements.some((sql) => /INSERT|UPDATE|DELETE/.test(sql)), false);
 });
 
-test("missing poll is 404 and no participation evidence gives a non-blocking warning", async () => {
+test("missing poll is 404 and no participation evidence yields no candidates", async () => {
   const missing: Fixture = { players: [], statements: [] };
   await assert.rejects(createService(missing).listEligiblePollCandidates(pollId),
     (error: unknown) => error instanceof DomainError && error.statusCode === 404 && error.code === "poll_not_found");
@@ -99,7 +97,7 @@ test("missing poll is 404 and no participation evidence gives a non-blocking war
     statements: [],
   };
   assert.deepEqual(await createService(noEvidence).listEligiblePollCandidates(pollId), {
-    pollId, candidates: [], warning: "participation_data_incomplete",
+    pollId, candidates: [],
   });
 });
 
@@ -111,7 +109,7 @@ test("Player of the Month suggestions use events for actual play dates", async (
     statements: [],
   };
   assert.deepEqual(await createService(fixture).listEligiblePollCandidates(pollId), {
-    pollId, candidates: [{ playerId: playerA, displayName: "Alpha" }], warning: "participation_data_incomplete",
+    pollId, candidates: [{ playerId: playerA, displayName: "Alpha" }],
   });
   assert.ok(fixture.statements.some((sql) => sql.includes("m.played_on BETWEEN")));
 });

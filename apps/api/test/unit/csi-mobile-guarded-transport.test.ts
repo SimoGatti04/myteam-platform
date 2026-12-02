@@ -12,7 +12,6 @@ const policy: CsiMobileCampaignPolicy = {
   campaignId: "offline-transport-policy-test",
   scope: { committeeCode: "024", sportCode: "MAS", competitionCode: "203", groupCode: "F" },
   operations: ["discover", "snapshot"],
-  expiresAt: "2030-11-22T13:00:00.000Z",
   automaticSync: false,
 };
 
@@ -61,9 +60,9 @@ test("guarded CSI discovery requires the server-verified actor before lease or f
   assert.deepEqual(state, { connects: 0, fetches: 0 });
 });
 
-test("expired campaign and not-yet-mappable snapshots stay HOLD without lease or fetch", async () => {
-  const expired = { ...policy, expiresAt: "2020-01-01T00:00:00.000Z" };
-  const { transport, state } = deniedTransport({ campaign: expired });
+test("a campaign without discovery or snapshot permission for the scope stays HOLD", async () => {
+  const otherScope = { ...policy, scope: { ...policy.scope, committeeCode: "other" } };
+  const { transport, state } = deniedTransport({ campaign: otherScope });
   const groupRef = encodeCsiMobileRef({
     kind: "group", code: policy.scope.groupCode,
     parent: { kind: "competition", code: policy.scope.competitionCode,

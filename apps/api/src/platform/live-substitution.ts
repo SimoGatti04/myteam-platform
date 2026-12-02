@@ -100,12 +100,13 @@ export async function applyLiveMatchSubstitution(
 
       // Idempotency is checked before any pitch/lineup validation: a committed
       // substitution must replay even after the lineup revision changed.
-      const existing = (await client.query<EventRow>(
-        `SELECT id, period, out_subject_id, in_subject_id, created_at
+      const existing = (await client.query<EventRow & { retired_at: Date | null }>(
+        `SELECT id, period, out_subject_id, in_subject_id, created_at, retired_at
          FROM match_events WHERE match_id = $1 AND client_event_id = $2`,
         [matchId, command.commandId],
       )).rows[0];
       if (existing) {
+        if (existing.retired_at) throw new DomainError(409, "live_event_undone");
         if (existing.out_subject_id !== command.outSubjectId || existing.in_subject_id !== command.inSubjectId) {
           throw new DomainError(409, "idempotency_key_conflict");
         }

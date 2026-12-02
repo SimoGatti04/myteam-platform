@@ -12,7 +12,7 @@ const match = (homeParticipantId: string, awayParticipantId: string, homeScore: 
   homeParticipantId, awayParticipantId, homeScore, awayScore, status, isLive,
 });
 
-test("standings include valid third-party and live results, ignore unplayed/cancelled and mark unknown played scores", () => {
+test("standings include valid third-party and live results and ignore unplayed or unscored matches", () => {
   const result = calculateCompetitionStandings(participants, [
     match("b", "c", 2, 0),
     match("a", "b", 1, 2, "scheduled", true),
@@ -20,7 +20,6 @@ test("standings include valid third-party and live results, ignore unplayed/canc
     match("c", "a", 99, 0, "cancelled"),
     match("a", "c", null, null, "scheduled"),
   ]);
-  assert.equal(result.hasMissingResults, true);
   assert.deepEqual(result.rows.map(({ participantId, played, points, rank }) => [participantId, played, points, rank]), [
     ["b", 2, 6, 1], ["a", 1, 0, 2], ["c", 1, 0, 3],
   ]);

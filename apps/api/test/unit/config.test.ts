@@ -82,23 +82,12 @@ test("conflicting generic and legacy OIDC values fail closed", () => {
   );
 });
 
-test("CSI network transports stay off by default and the admin plane is separate", () => {
+test("the CSI mobile provider keeps its global acquisition gap configurable", () => {
   const defaults = loadConfig({});
-  assert.equal(defaults.csiIngestionEnabled, false);
-  assert.equal(defaults.csiHtmlNetworkEnabled, false, "web-html stays on HOLD until explicitly authorised");
-  assert.equal(defaults.csiMobileNetworkEnabled, false);
   assert.equal(defaults.csiMobileCooldownSeconds, DEFAULT_CSI_MOBILE_COOLDOWN_SECONDS);
   assert.equal(defaults.csiMobileCampaignPolicy, undefined);
 
-  const enabled = loadConfig({
-    CSI_INGESTION_ENABLED: "true",
-    CSI_HTML_NETWORK_ENABLED: "true",
-    CSI_MOBILE_NETWORK_ENABLED: "true",
-    CSI_MOBILE_COOLDOWN_SECONDS: "1",
-  });
-  assert.equal(enabled.csiIngestionEnabled, true);
-  assert.equal(enabled.csiHtmlNetworkEnabled, true);
-  assert.equal(enabled.csiMobileNetworkEnabled, true);
+  const enabled = loadConfig({ CSI_MOBILE_COOLDOWN_SECONDS: "1" });
   assert.equal(enabled.csiMobileCooldownSeconds, 1);
 });
 
@@ -118,7 +107,7 @@ test("the global mobile gap defaults to 1 s and never drops below 1 s from env",
 
 
 test("CSI mobile campaign config is server-only and invalid values remain HOLD", () => {
-  const policy = { enabled: true, campaignId: "b1-test", scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" }, operations: ["discover"], expiresAt: "2030-11-24T12:00:00.000Z", automaticSync: false };
+  const policy = { enabled: true, campaignId: "b1-test", scope: { committeeCode: "MI", sportCode: "F5", competitionCode: "L1", groupCode: "G1" }, operations: ["discover"], automaticSync: false };
   assert.deepEqual(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify(policy) }).csiMobileCampaignPolicy, policy);
   assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: "invalid" }).csiMobileCampaignPolicy, undefined);
   assert.equal(loadConfig({ CSI_MOBILE_CAMPAIGN_POLICY: JSON.stringify({ ...policy, enabled: false }) }).csiMobileCampaignPolicy, undefined);

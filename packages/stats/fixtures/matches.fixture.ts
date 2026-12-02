@@ -33,7 +33,6 @@ export const MATCH_1_OFFICIAL_WIN: StatMatch = {
   teamScore: 3,
   opponentScore: 1,
   scheduledAt: "2026-10-10T15:00:00Z",
-  rosterCoverage: "full",
   rosterEntries: [
     { playerId: PLAYER_ROSSI.id, playerName: PLAYER_ROSSI.displayName, wasStarter: true },
     { playerId: PLAYER_BIANCHI.id, playerName: PLAYER_BIANCHI.displayName, wasStarter: true },
@@ -110,7 +109,6 @@ export const MATCH_2_OFFICIAL_DRAW: StatMatch = {
   teamScore: 2,
   opponentScore: 2,
   scheduledAt: "2026-10-17T15:00:00Z",
-  rosterCoverage: "full",
   rosterEntries: [
     { playerId: PLAYER_ROSSI.id, playerName: PLAYER_ROSSI.displayName, wasStarter: true },
     { playerId: PLAYER_VERDI.id, playerName: PLAYER_VERDI.displayName, wasStarter: true },
@@ -185,7 +183,6 @@ export const MATCH_3_FRIENDLY_WIN: StatMatch = {
   teamScore: 5,
   opponentScore: 0,
   scheduledAt: "2026-09-25T18:00:00Z",
-  rosterCoverage: "full",
   rosterEntries: [
     { playerId: PLAYER_ROSSI.id, playerName: PLAYER_ROSSI.displayName, wasStarter: true },
     { playerId: PLAYER_NERI.id, playerName: PLAYER_NERI.displayName, wasStarter: true },
@@ -225,11 +222,11 @@ export const MATCH_5_CANCELLED: StatMatch = {
 };
 
 /**
- * Fixture: Match 6 - Partita storica con distinta non pervenuta / copertura parziale (Persa 0-2)
- * Noto solo il risultato e cartellino, nessuna distinta giocatori.
+ * Fixture: Match 6 - partita registrata senza distinta (persa 0-2).
+ * Sono disponibili il risultato e un cartellino; non sono attribuite presenze.
  */
-export const MATCH_6_PARTIAL_COVERAGE: StatMatch = {
-  id: "match-06-partial",
+export const MATCH_6_NO_LINEUP: StatMatch = {
+  id: "match-06-no-lineup",
   seasonId: SEASON_2026_ID,
   competitionId: COMPETITION_LEAGUE_ID,
   isOfficial: true,
@@ -237,7 +234,6 @@ export const MATCH_6_PARTIAL_COVERAGE: StatMatch = {
   teamScore: 0,
   opponentScore: 2,
   scheduledAt: "2026-10-24T15:00:00Z",
-  rosterCoverage: "result_only",
   rosterEntries: [],
   events: [
     {

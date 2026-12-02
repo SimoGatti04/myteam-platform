@@ -81,6 +81,25 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
     async () => service.getAdminLiveMatchState(),
   );
 
+  app.post<{ Body: { matchId: string; commandId: string } }>(
+    "/api/v1/admin/live/commands/undo-event",
+    {
+      preHandler: requireAdmin,
+      schema: { body: {
+        type: "object", required: ["matchId", "commandId"], additionalProperties: false,
+        properties: { matchId: { type: "string", format: "uuid" }, commandId: { type: "string", minLength: 1, maxLength: 128 } },
+      }, response: errorResponses },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const { matchId, commandId } = request.body;
+      const proof = readLiveWriteProof(request.headers, actor.subject, matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+      await service.undoLiveMatchEvent(matchId, commandId, actor, proof);
+      return reply.code(204).send();
+    },
+  );
+
   app.post<{ Body: LiveMatchEventCommand }>(
     "/api/v1/admin/live/commands/match-events",
     {
@@ -166,6 +185,17 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
   app.post<{ Body: LiveSportClockCommand }>(
     "/api/v1/admin/live/commands/sport-clock",
     {
+      preValidation: async (request) => {
+        const body = request.body;
+        if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+        // Check the selected variant before AJV can strip fields from a different branch.
+        const keys = ["commandId", "matchId", "sessionId", "clientId", "expectedClockRevision", "kind"];
+        if (body.kind === "start" || body.kind === "adjust") keys.push("periodIndex");
+        if (body.kind === "adjust") keys.push("elapsedPeriodMs", "elapsedTotalMs", "reason");
+        if (Object.keys(body).some((key) => !keys.includes(key))) {
+          throw new DomainError(400, "request_validation_failed");
+        }
+      },
       preHandler: requireAdmin,
       schema: {
         body: LiveSportClockCommandSchema,

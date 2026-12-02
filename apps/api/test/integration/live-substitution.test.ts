@@ -284,6 +284,75 @@ test("A2.4 substitution closes and opens participation intervals atomically at t
     assert.equal(pausedSub.statusCode, 201, pausedSub.body);
     assert.equal(pausedSub.json<{ elapsedTotalMs: number }>().elapsedTotalMs, pausedTotal);
 
+    const undoRequest = {
+      method: "POST" as const, url: "/api/v1/admin/live/commands/undo-event",
+      headers: { authorization: "Bearer admin", ...proofHeaders },
+      payload: { matchId, commandId: pausedSub.json<{ commandId: string }>().commandId },
+    };
+    const undone = await app.inject(undoRequest);
+    assert.equal(undone.statusCode, 204, undone.body);
+    assert.equal((await app.inject(undoRequest)).statusCode, 204, "undo is idempotent");
+    const reopened = await pool.query<{ lineup_subject_id: string }>(
+      "SELECT lineup_subject_id FROM match_participation_intervals WHERE match_id=$1 AND exited_at_total_ms IS NULL",
+      [matchId],
+    );
+    assert.equal(reopened.rows.some(row => row.lineup_subject_id === onPitchNow), true);
+    assert.equal(reopened.rows.some(row => row.lineup_subject_id === otherStarterSubject), false);
+
+    const adjust = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/sport-clock",
+      headers: { authorization: "Bearer admin", ...proofHeaders },
+      payload: {
+        commandId: randomUUID(), matchId, sessionId: session.sessionId, clientId: session.clientId,
+        expectedClockRevision: 2, kind: "adjust", periodIndex: 1,
+        elapsedPeriodMs: 15000, elapsedTotalMs: 15000, reason: "Synthetic checkpoint",
+      },
+    });
+    assert.equal(adjust.statusCode, 201, adjust.body);
+    const correct = (eventId: string, second: number, headers = proofHeaders) => app!.inject({
+      method: "PATCH", url: `/api/v1/admin/matches/${matchId}/events/${eventId}`,
+      headers: { authorization: "Bearer admin", ...headers },
+      payload: { period: 1, minute: 0, second, reason: "Correct the match record" },
+    });
+    const noProof = await correct(ack.eventId, 0, {} as typeof proofHeaders);
+    assert.equal(noProof.statusCode, 409, noProof.body);
+    const incompatible = await correct(ack.eventId, 12);
+    assert.equal(incompatible.statusCode, 409, incompatible.body);
+    assert.equal(incompatible.json().error, "live_event_time_crosses_participation");
+    const moved = await correct(ack.eventId, 0);
+    assert.equal(moved.statusCode, 200, moved.body);
+    const movedIntervals = (await pool.query(
+      `SELECT exited_at_total_ms AS position FROM match_participation_intervals WHERE id=(
+           SELECT (changes #>> '{closedIntervalId,after}')::uuid FROM audit_events
+           WHERE entity_type='match_substitution' AND entity_id=$1)
+       UNION ALL SELECT entered_at_total_ms FROM match_participation_intervals WHERE source_command_id=$2`,
+      [ack.eventId, commandId],
+    )).rows;
+    assert.deepEqual(movedIntervals.map(row => Number(row.position)), [0, 0]);
+
+    const redCommandId = randomUUID();
+    const red = await app.inject({
+      method: "POST", url: "/api/v1/admin/live/commands/match-events",
+      headers: { authorization: "Bearer admin", ...proofHeaders },
+      payload: { matchId, commandId: redCommandId, kind: "match.event",
+        payload: { kind: "red_card", side: "team", subjectId: onPitchNow } },
+    });
+    assert.equal(red.statusCode, 201, red.body);
+    const redEventId = red.json<{ receiptId: string }>().receiptId;
+    const movedRed = await correct(redEventId, 8);
+    assert.equal(movedRed.statusCode, 200, movedRed.body);
+    const state = await app.inject({
+      method: "GET", url: "/api/v1/admin/live/state", headers: { authorization: "Bearer admin" },
+    });
+    assert.equal(state.statusCode, 200, state.body);
+    assert.equal(state.json().events.find((item: { receiptId: string }) => item.receiptId === redEventId)?.elapsedPeriodMs, 8000);
+    const undoRed = await app.inject({ ...undoRequest, payload: { matchId, commandId: redCommandId } });
+    assert.equal(undoRed.statusCode, 204, undoRed.body);
+    assert.equal((await pool.query(
+      "SELECT count(*)::int AS count FROM match_participation_intervals WHERE match_id=$1 AND exited_at_total_ms IS NULL",
+      [matchId],
+    )).rows[0]?.count, 2);
+
     // Read after restart: the persisted intervals and event survive a new app instance.
     await app.close();
     app = createApp({

@@ -5,7 +5,6 @@ import {
   aggregateAllStats,
   aggregatePlayerStats,
   aggregateTeamStats,
-  computeCoverageReport,
   computeLeaderboards,
   isAwardEligible,
 } from "../src/aggregators.js";
@@ -25,8 +24,6 @@ describe("Edge Cases e Robustezza Statistiche", () => {
     assert.equal(stats.team.winRatePercentage, 0);
     assert.deepEqual(stats.team.streak, []);
     assert.equal(stats.players.length, 0);
-    assert.equal(stats.coverage.totalCompletedMatches, 0);
-    assert.equal(stats.coverage.hasCompleteRosterCoverage, false);
   });
 
   it("gestisce partite con punteggio nullo o non valido ignorandole dall'outcome W/D/L", () => {
@@ -78,7 +75,6 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       status: "completed",
       teamScore: 2,
       opponentScore: 1,
-      rosterCoverage: "full",
       rosterEntries: [
         { playerId: "p-ex-player", playerName: "Ex Player", wasStarter: true },
       ],
@@ -109,7 +105,6 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       status: "completed",
       teamScore: 1,
       opponentScore: 0,
-      rosterCoverage: "full",
       rosterEntries: [
         { playerId: "p-gk", playerName: "Portiere", wasStarter: true },
       ],
@@ -169,10 +164,8 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       playerOfTheMonthCount: 0,
       totalAwards: 0,
       goalsPerAppearance: 1.0,
-      recordedAppearancesCount: 0,
       lineupAppearances: 0,
       minutesPlayedMs: null,
-      minutesAreComplete: false,
     };
     const playerB = {
       playerId: "p-b",
@@ -185,10 +178,8 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       playerOfTheMonthCount: 0,
       totalAwards: 0,
       goalsPerAppearance: 0.5,
-      recordedAppearancesCount: 0,
       lineupAppearances: 0,
       minutesPlayedMs: null,
-      minutesAreComplete: false,
     };
 
     const leaderboards = computeLeaderboards([playerB, playerA]);
@@ -196,7 +187,7 @@ describe("Edge Cases e Robustezza Statistiche", () => {
     assert.equal(leaderboards.topScorers[1].playerId, "p-b");
   });
 
-  it("garantisce esclusione totale di minutaggi e assist da totali pubblici (PUBLIC-WEB.md)", () => {
+  it("keeps minutes and assists out of the public aggregate contract", () => {
     const matchWithAssist: StatMatch = {
       id: "m-assist",
       seasonId: "s-1",
@@ -204,7 +195,6 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       status: "completed",
       teamScore: 1,
       opponentScore: 0,
-      rosterCoverage: "full",
       rosterEntries: [
         { playerId: "p-scorer", playerName: "Scorer", wasStarter: true },
         { playerId: "p-assister", playerName: "Assister", wasStarter: true },
@@ -293,9 +283,9 @@ describe("Edge Cases e Robustezza Statistiche", () => {
     assert.equal(aggregateTeamStats([explicitFriendly]).matchesPlayed, 0);
   });
 
-  it("non considera completa una distinta presente senza dichiarazione di copertura", () => {
+  it("conta i giocatori presenti senza richiedere metadati di copertura", () => {
     const match: StatMatch = {
-      id: "m-roster-no-coverage",
+      id: "m-roster-without-extra-metadata",
       seasonId: "s-1",
       isOfficial: true,
       status: "completed",
@@ -304,10 +294,7 @@ describe("Edge Cases e Robustezza Statistiche", () => {
       rosterEntries: [{ playerId: "p-1", wasStarter: true }],
     };
 
-    const coverage = computeCoverageReport([match]);
-    assert.equal(coverage.matchesWithFullRoster, 0);
-    assert.equal(coverage.matchesWithPartialRoster, 1);
-    assert.equal(coverage.hasCompleteRosterCoverage, false);
+    assert.equal(aggregateAllStats([match]).players[0]?.appearances, 1);
   });
 
   it("non rende ufficiale un POTM privo di gara o attestazione esplicita", () => {

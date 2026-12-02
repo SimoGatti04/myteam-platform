@@ -1,6 +1,6 @@
 /**
  * Map observed mobile `mobile-api` facts onto the provider snapshot shape used by
- * the Core preview/apply pipeline.
+ * the Core provider snapshot and automatic-apply pipeline.
  *
  * Only attested fields are mapped:
  * - teams: opaque mobile team code (namespaced `mobile:`), published name;
@@ -15,7 +15,7 @@
  */
 import { diagnostic, type Diagnostic } from "../../diagnostics.js";
 import { mobileSourceReference } from "./identity.js";
-import { isUsableCsiCrestUrl } from "../core-mapping.js";
+import { isUsableCsiCrestUrl } from "../crest.js";
 import type { MobileMatchdayFacts } from "./types.js";
 
 export interface MobileSnapshotScope {

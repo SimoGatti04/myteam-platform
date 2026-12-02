@@ -100,10 +100,10 @@ export async function applyLiveSportClockCommand(
         return { ack: ack(existing), created: false };
       }
       if (!match.competition_id) throw new DomainError(409, "match_clock_competition_settings_required");
-      const settings = (await client.query<{ number_of_periods: number | null; period_duration_seconds: number | null }>(
-        "SELECT number_of_periods, period_duration_seconds FROM competitions WHERE id = $1 FOR SHARE", [match.competition_id],
+      const settings = (await client.query<{ number_of_periods: number | null }>(
+        "SELECT number_of_periods FROM competitions WHERE id = $1 FOR SHARE", [match.competition_id],
       )).rows[0];
-      if (!settings?.number_of_periods || !settings.period_duration_seconds) throw new DomainError(409, "match_clock_competition_settings_required");
+      if (!settings?.number_of_periods) throw new DomainError(409, "match_clock_competition_settings_required");
       const current = (await client.query<ClockRow>(
         "SELECT * FROM match_sport_clock WHERE match_id = $1 FOR UPDATE", [matchId],
       )).rows[0];

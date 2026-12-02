@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { Pool } from "pg";
-import { createProviderRegistry, encodeCsiMobileRef, MobileCsiClient, type MobileFetchLike } from "@myteam/integrations";
+import { createProviderRegistry, encodeCsiMobileRef, type MobileFetchLike } from "@myteam/integrations";
 import { applyMigrations } from "../../src/persistence/migrate.js";
 import { createApp } from "../../src/app.js";
 import { createBootProviderRegistry } from "../../src/platform/providers/boot-registry.js";
@@ -18,7 +18,6 @@ const campaign = {
   campaignId,
   scope,
   operations: ["discover", "snapshot"] as const,
-  expiresAt: "2030-11-22T13:00:00.000Z",
   automaticSync: false as const,
 };
 const adminHeaders = { authorization: "Bearer provider-admin" };
@@ -65,20 +64,13 @@ test("generic CSI mobile transport has no per-campaign request quota and keeps t
   await pool.query("INSERT INTO team_profile(id,name,current_season_id,published_at) VALUES(1,'MyTeam',$1,now())", [seasonId]);
 
   const calls = { count: 0 };
-  const legacyCalls = { count: 0 };
   const unlimitedCampaign = { ...campaign };
   const application = createApp({
     logger: false,
     pool,
-    csiIngestionEnabled: true,
     providerNetworkEnabled: false,
-    csiMobileNetworkEnabled: true,
     csiMobileCampaignPolicy: unlimitedCampaign,
     csiMobileCooldownSeconds: 0,
-    csiMobileClient: new MobileCsiClient({ maxRequests: 1, fetchImpl: async () => {
-      legacyCalls.count += 1;
-      return new Response(JSON.stringify({ giornate_list: {} }), { status: 200, headers: { "content-type": "application/json" } });
-    } }),
     providerRegistry: createBootProviderRegistry({ pool, campaign: unlimitedCampaign, cooldownSeconds: 0, mobileFetch: fetchStub(calls) }),
     verifyAdminToken: verifier(),
   });
@@ -106,28 +98,14 @@ test("generic CSI mobile transport has no per-campaign request quota and keeps t
       assert.equal(calls.count, attempt, "attempts remain allowed beyond the old campaign quota");
     }
 
-    const binding = await application.inject({
-      method: "PUT",
-      url: `/api/v1/admin/integrations/csi/bindings/${seasonId}/${competitionId}`,
-      headers: adminHeaders,
-      payload: {
-        seasonSegment: "26",
-        mobileScope: { comitato: scope.committeeCode, campionato: scope.competitionCode, gruppo: scope.sportCode, girone: scope.groupCode },
-        expectedStandingsRows: 2,
-        ourTeam: { namespace: "mobile-team-code", value: "1001", confidence: "observed" },
-        enabled: true,
-      },
-    });
-    assert.equal(binding.statusCode, 200, binding.payload);
     const legacy = await application.inject({
       method: "POST",
       url: "/api/v1/admin/integrations/csi/mobile/sync-preview",
       headers: adminHeaders,
       payload: { seasonId, competitionId, appVersion: "0.0.0-test", timeZone: "Europe/Rome" },
     });
-    assert.notEqual(legacy.statusCode, 429, legacy.payload);
+    assert.equal(legacy.statusCode, 404, legacy.payload);
     assert.equal(calls.count, 12, "twelve generic acquisitions remain allowed");
-    assert.equal(legacyCalls.count, 1, "the legacy route uses the same guard but is not blocked by a campaign quota");
   } finally {
     await application.close();
     await pool.end();
@@ -275,7 +253,6 @@ test("generic CSI snapshots pass verified D2 identity and reject refs outside th
     campaignId: `offline-snapshot-${randomUUID()}`,
     scope,
     operations: ["snapshot"] as const,
-    expiresAt: "2030-11-22T13:00:00.000Z",
     automaticSync: false as const,
   };
   const application = createApp({
@@ -380,7 +357,6 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
     operations: ["snapshot"] as const,
   };
   const calls: string[] = [];
-  const legacyCalls = { count: 0 };
   let participantMismatch = false;
   let releaseFirstFetch!: () => void;
   let markFirstFetchStarted!: () => void;
@@ -433,15 +409,9 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
   const application = createApp({
     logger: false,
     pool,
-    csiIngestionEnabled: true,
     providerNetworkEnabled: false,
-    csiMobileNetworkEnabled: true,
     csiMobileCampaignPolicy: snapshotCampaign,
     csiMobileCooldownSeconds: 1,
-    csiMobileClient: new MobileCsiClient({ maxRequests: 1, fetchImpl: async () => {
-      legacyCalls.count += 1;
-      return new Response(JSON.stringify({ giornate_list: {} }), { status: 200, headers: { "content-type": "application/json" } });
-    } }),
     providerRegistry: createBootProviderRegistry({ pool, campaign: snapshotCampaign, cooldownSeconds: 1, mobileFetch }),
     verifyAdminToken: verifier(),
   });
@@ -453,19 +423,6 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
   });
 
   try {
-    const binding = await application.inject({
-      method: "PUT",
-      url: `/api/v1/admin/integrations/csi/bindings/${seasonId}/${competitionId}`,
-      headers: adminHeaders,
-      payload: {
-        seasonSegment: "26",
-        mobileScope: { comitato: scope.committeeCode, campionato: scope.competitionCode, gruppo: scope.sportCode, girone: scope.groupCode },
-        expectedStandingsRows: 2,
-        ourTeam: { namespace: "mobile-team-code", value: "team-1", confidence: "observed" },
-        enabled: true,
-      },
-    });
-    assert.equal(binding.statusCode, 200, binding.payload);
     const firstSnapshot = application.inject({
       method: "POST",
       url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
@@ -493,9 +450,8 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
         timeZone: "Europe/Rome",
       },
     });
-    assert.equal(concurrentLegacy.statusCode, 429, concurrentLegacy.payload);
-    assert.equal(concurrentLegacy.json<{ error: string }>().error, "csi_mobile_acquisition_in_progress");
-    assert.equal(legacyCalls.count, 0, "the legacy route shares the global in-flight lease with snapshot GETs");
+    assert.equal(concurrentLegacy.statusCode, 404, concurrentLegacy.payload);
+    assert.equal(calls.length, 1, "the retired route cannot acquire data alongside a snapshot");
     releaseFirstFetch();
     const response = await firstSnapshot;
     assert.equal(response.statusCode, 201, response.payload);
@@ -517,18 +473,9 @@ test("generic CSI snapshot acquires calendar and participants under separate gua
       headers: adminHeaders,
       payload: { scopeRef: groupRef, requestId: randomUUID() },
     });
-    assert.equal(inconsistent.statusCode, 502, inconsistent.payload);
-    assert.equal(inconsistent.json<{ error: string }>().error, "csi_mobile_snapshot_incomplete");
+    assert.equal(inconsistent.statusCode, 201, inconsistent.payload);
+    assert.deepEqual(inconsistent.json<{ participants: unknown[] }>().participants, []);
     assert.deepEqual(calls, ["incontro_list", "classifica", "incontro_list", "classifica"]);
-    const stopped = await application.inject({
-      method: "POST",
-      url: "/api/v1/admin/integrations/providers/csi-mobile/snapshots",
-      headers: adminHeaders,
-      payload: { scopeRef: groupRef, requestId: randomUUID() },
-    });
-    assert.equal(stopped.statusCode, 409, stopped.payload);
-    assert.equal(stopped.json<{ error: string }>().error, "csi_mobile_network_stopped");
-    assert.equal(calls.length, 4, "the durable STOP prevents any later source request");
     const attempts = await pool.query<{ count: string; minimum_gap_ms: number | null }>(
       `SELECT count(*)::text AS count,
               min(gap_ms)::int AS minimum_gap_ms
@@ -599,7 +546,7 @@ test("CSI snapshot confirmation imports, binds and applies through sync-now with
     return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
   };
 
-  let executeQueuedRun: ((actorSubject: string, runId: string) => Promise<{ state: string; appliedCount: number; conflictCount: number; diagnosticsCode: string | null }>) | undefined;
+  let executeQueuedRun: ((actorSubject: string, runId: string) => Promise<{ state: string; appliedCount: number; diagnosticsCode: string | null }>) | undefined;
   const application = createApp({
     logger: false,
     pool,

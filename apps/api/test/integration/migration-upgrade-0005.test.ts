@@ -376,12 +376,20 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
       "new provenance columns must stay empty for rows recorded before the upgrade",
     );
 
-    for (const table of ["competition_standings", "competition_standing_rows", "csi_import_previews", "csi_import_runs", "csi_external_ids", "csi_field_authority"]) {
+    for (const table of ["competition_standings", "competition_standing_rows", "csi_field_authority"]) {
       const exists = await pool.query("SELECT to_regclass($1) IS NOT NULL AS exists", [`${schema}.${table}`]);
       assert.equal(exists.rows[0]?.exists, true, `${table} must be created by migration 0005 or 0006`);
       const rows = await pool.query(`SELECT count(*)::int AS count FROM ${table}`);
       assert.equal(rows.rows[0]?.count, 0, `${table} must start empty`);
     }
+    for (const table of ["csi_import_previews", "csi_import_runs", "csi_external_ids", "csi_source_bindings", "provider_conflicts"]) {
+      const exists = await pool.query("SELECT to_regclass($1) IS NOT NULL AS exists", [`${schema}.${table}`]);
+      assert.equal(exists.rows[0]?.exists, false, `${table} belongs to a retired workflow`);
+    }
+    assert.equal((await pool.query(
+      "SELECT count(*)::int AS count FROM information_schema.columns WHERE table_schema=$1 AND table_name='provider_sync_runs' AND column_name='conflict_count'",
+      [schema],
+    )).rows[0]?.count, 0, "sync history no longer stores conflict counters");
     assert.equal((await pool.query("SELECT count(*)::int AS count FROM schema_migrations")).rows[0]?.count, migrationNames.length);
     assert.deepEqual(await applyMigrations(pool), [], "the upgrade must be repeatable without reapplying the migrations after 0004");
   } finally {

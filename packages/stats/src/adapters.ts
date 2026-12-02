@@ -1,10 +1,4 @@
-import type {
-  MatchRosterCoverage,
-  StatAward,
-  StatMatch,
-  StatMatchEvent,
-  StatRosterEntry,
-} from "./types.js";
+import type { StatAward, StatMatch, StatMatchEvent, StatRosterEntry } from "./types.js";
 
 /**
  * Interfaccia adattiva per un record generico di partita o match proveniente da un DB o API.
@@ -27,8 +21,6 @@ export interface GenericMatchInput {
   events?: Array<GenericEventInput>;
   rosterEntries?: Array<GenericRosterInput>;
   roster_entries?: Array<GenericRosterInput>;
-  rosterCoverage?: string;
-  roster_coverage?: string;
 }
 
 export interface GenericEventInput {
@@ -130,12 +122,6 @@ export function adaptMatch(input: GenericMatchInput): StatMatch {
   const opponentScore = input.opponentScore ?? input.opponent_score ?? null;
   const scheduledAt = input.scheduledAt ?? input.scheduled_at ?? null;
 
-  const rawCoverage = input.rosterCoverage || input.roster_coverage;
-  let rosterCoverage: MatchRosterCoverage | undefined;
-  if (rawCoverage === "full" || rawCoverage === "result_only" || rawCoverage === "partial_roster") {
-    rosterCoverage = rawCoverage;
-  }
-
   const events = input.events ? input.events.map(adaptMatchEvent) : undefined;
   const rosterRaw = input.rosterEntries || input.roster_entries;
   const rosterEntries = rosterRaw ? rosterRaw.map(adaptRosterEntry) : undefined;
@@ -151,7 +137,6 @@ export function adaptMatch(input: GenericMatchInput): StatMatch {
     scheduledAt,
     events,
     rosterEntries,
-    rosterCoverage,
   };
 }
 

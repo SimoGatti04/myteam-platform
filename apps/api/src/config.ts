@@ -5,22 +5,6 @@ export interface ServerConfig {
   host: string;
   port: number;
   /**
-   * Admin/config plane for the single logical CSI provider: enables the
-   * binding/discovery/preview routes. It is never proof of network permission.
-   */
-  csiIngestionEnabled: boolean;
-  /**
-   * `web-html` acquisition transport. Permanently blocked by default: the live
-   * website stays on HOLD until an explicit future authorisation. Off means the
-   * server never constructs or uses the real HTML transport.
-   */
-  csiHtmlNetworkEnabled: boolean;
-  /**
-   * `mobile-api` acquisition transport. Off by default; enabling it only arms
-   * the persistent global guard (single in-flight, minimum gap, durable stop).
-   */
-  csiMobileNetworkEnabled: boolean;
-  /**
    * Configurable minimum gap between consecutive acquisitions across every
    * binding (global and persisted, not per binding).
    */
@@ -102,9 +86,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
     host,
     port,
-    csiIngestionEnabled: env.CSI_INGESTION_ENABLED === "true",
-    csiHtmlNetworkEnabled: env.CSI_HTML_NETWORK_ENABLED === "true",
-    csiMobileNetworkEnabled: env.CSI_MOBILE_NETWORK_ENABLED === "true",
     csiMobileCooldownSeconds: loadCsiMobileCooldown(env.CSI_MOBILE_COOLDOWN_SECONDS),
     ...(csiMobileCampaignPolicy === undefined ? {} : { csiMobileCampaignPolicy }),
     liveAcquireEnabled: env.LIVE_ACQUIRE_ENABLED === "true",

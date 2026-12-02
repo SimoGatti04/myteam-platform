@@ -59,11 +59,6 @@ export const DerivedCompetitionStandingRowSchema = Type.Object({
 export const DerivedCompetitionStandingSchema = Type.Object({
   competitionId: Uuid,
   asOf: Type.String({ format: "date-time" }),
-  basis: Type.Union([Type.Literal("current_core_results"), Type.Literal("published_core_results"), Type.Literal("public_visible_subset")]),
-  rankingAvailable: Type.Boolean(),
-  hasMissingResults: Type.Boolean(),
-  isIncomplete: Type.Boolean(),
-  incompleteCategories: Type.Array(Type.String()),
   rows: Type.Array(DerivedCompetitionStandingRowSchema),
 }, { additionalProperties: false });
 

@@ -4,7 +4,6 @@ import type {
   MatchParticipationDto,
   MatchParticipationEntryDto,
   MatchParticipationFactUpsertRequest,
-  MatchParticipationPrecision,
   MatchParticipationStatus,
 } from "@myteam/contracts";
 import { DomainError } from "./errors.js";
@@ -166,35 +165,26 @@ export async function readMatchParticipation(
 
     let status: MatchParticipationStatus;
     let minutesPlayedMs: number | null;
-    let minutesPrecision: MatchParticipationPrecision;
-
     if (fact) {
       status = fact.status;
       if (fact.minutes_override_ms !== null) {
         minutesPlayedMs = millis(fact.minutes_override_ms);
-        minutesPrecision = "known";
       } else if (status === "confirmed") {
         minutesPlayedMs = closedMs > 0 ? closedMs : null;
-        minutesPrecision = closedMs > 0 ? (open ? "partial" : "known") : "unknown";
       } else if (status === "excluded") {
         minutesPlayedMs = 0;
-        minutesPrecision = "known";
       } else {
-        minutesPlayedMs = null;
-        minutesPrecision = "unknown";
+        minutesPlayedMs = closedMs > 0 ? closedMs : null;
       }
     } else if ((liveProjectedMs ?? 0) >= MS_CONFIRM_THRESHOLD) {
       status = "confirmed";
       minutesPlayedMs = closedMs > 0 ? closedMs : null;
-      minutesPrecision = open ? (clock?.running ? "provisional" : "partial") : "known";
     } else if (clock && liveProjectedMs === null) {
       status = "excluded";
       minutesPlayedMs = 0;
-      minutesPrecision = "known";
     } else {
       status = "unknown";
       minutesPlayedMs = closedMs > 0 ? closedMs : null;
-      minutesPrecision = closedMs > 0 ? "known" : "unknown";
     }
 
     return {
@@ -208,7 +198,6 @@ export async function readMatchParticipation(
       status,
       minutesPlayedMs,
       liveProjectedMs,
-      minutesPrecision,
       onPitch: open !== null,
       adminFact: fact === null ? null : {
         status: fact.status,
