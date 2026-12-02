@@ -61,9 +61,13 @@ export class LiveSessionOwnershipService {
   async terminate(
     command:
       | { kind: "owner"; proof: LiveSessionOwnership; endedAt: string }
-      | { kind: "emergency"; actorSubject: string; reason: string; authorizedAdmin: boolean; endedAt: string },
+      | { kind: "emergency"; actorSubject: string; reason: string; authorizedAdmin: boolean; endedAt: string; target?: { matchId: string; sessionId: string } },
   ): Promise<LiveSessionApplicationResult<TerminatedLiveSession>> {
     const active = await this.ownership.readActive();
+    if (command.kind === "emergency" && command.target &&
+        (active?.matchId !== command.target.matchId || active.sessionId !== command.target.sessionId)) {
+      return { accepted: false, reason: "live_session_changed" };
+    }
     const decision = terminateLiveSession(active, command);
     if (!decision.accepted) return decision;
 

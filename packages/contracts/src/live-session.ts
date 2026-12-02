@@ -39,6 +39,8 @@ export const LiveSessionResumeRequestSchema = Type.Object(
 export const LiveSessionEmergencyTerminateRequestSchema = Type.Object(
   {
     reason: Type.String({ minLength: 1, maxLength: 500 }),
+    matchId: Type.Optional(Uuid),
+    sessionId: Type.Optional(Uuid),
   },
   { additionalProperties: false },
 );

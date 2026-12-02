@@ -119,3 +119,28 @@ test("port failures propagate and termination compare-and-set reports stale stat
   assert.equal(racingPort.active, activeSession);
   assert.equal(racingPort.matchWrites, 0);
 });
+
+test("scoped emergency revocation cannot terminate another match or a replacement session", async () => {
+  const port = new FakeOwnershipPort();
+  port.active = activeSession;
+  const service = new LiveSessionOwnershipService(port);
+  const command = {
+    kind: "emergency" as const, actorSubject: "admin-2", reason: "Revoca dal dettaglio partita",
+    authorizedAdmin: true, endedAt: "2026-11-19T12:31:00.000Z",
+  };
+  for (const target of [
+    { matchId: "another-match", sessionId: activeSession.sessionId },
+    { matchId: activeSession.matchId, sessionId: "terminated-session" },
+  ]) {
+    assert.deepEqual(await service.terminate({ ...command, target }), {
+      accepted: false, reason: "live_session_changed",
+    });
+    assert.equal(port.active, activeSession);
+  }
+  const reply = await service.terminate({
+    ...command, target: { matchId: activeSession.matchId, sessionId: activeSession.sessionId },
+  });
+  assert.equal(reply.accepted, true);
+  assert.equal(port.active, null);
+  assert.equal(port.matchWrites, 0);
+});

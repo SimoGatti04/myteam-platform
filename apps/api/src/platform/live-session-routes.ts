@@ -57,7 +57,7 @@ const errorResponses = {
 const acquireBodyKeys = new Set(["matchId", "clientId"]);
 const closeBodyKeys = new Set(["matchId", "sessionId", "clientId", "possessionProof"]);
 const resumeBodyKeys = new Set(["matchId", "sessionId", "clientId", "possessionProof"]);
-const emergencyBodyKeys = new Set(["reason"]);
+const emergencyBodyKeys = new Set(["reason", "matchId", "sessionId"]);
 const newSessionBodyKeys = new Set(["matchId", "clientId", "expectedEndedSessionId", "requestId", "reason"]);
 const transferRequestBodyKeys = new Set([
   "matchId", "sessionId", "clientId", "possessionProof", "targetClientId",
@@ -221,11 +221,16 @@ export function registerLiveSessionRoutes(app: FastifyInstance, deps: LiveSessio
     async (request) => {
       const actor = actors.get(request)!;
       if (!request.body.reason.trim()) throw new DomainError(400, "emergency_reason_required");
+      const { matchId, sessionId } = request.body;
+      if ((matchId === undefined) !== (sessionId === undefined)) {
+        throw new DomainError(400, "live_revocation_target_required");
+      }
       const result = await service.terminate({
         kind: "emergency",
         actorSubject: actor.subject,
         reason: request.body.reason,
         authorizedAdmin: true,
+        ...(matchId && sessionId ? { target: { matchId, sessionId } } : {}),
         endedAt: new Date().toISOString(),
       });
       if (!result.accepted) throw new DomainError(terminationFailureStatus(result.reason), result.reason);
