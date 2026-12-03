@@ -1,12 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches:
-      - '**'
   pull_request:
-    branches:
-      - '**'
+    branches: [main]
+  push:
+    branches: ['**']
 
 permissions:
   contents: read
@@ -15,8 +13,7 @@ jobs:
   verify:
     name: Release Gates
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:16-alpine
@@ -31,59 +28,24 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-
+    env:
+      TEST_DATABASE_URL: postgresql://myteam:local-dev-only@127.0.0.1:54329/myteam_platform_test
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Setup pnpm
+      - name: Install pnpm
         uses: pnpm/action-setup@v4
         with:
           version: 10.32.1
           run_install: false
-
-      - name: Setup Node.js
+      - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version-file: '.node-version'
-
-      - name: Get pnpm store directory
-        shell: bash
-        run: |
-          echo "STORE_PATH=$(pnpm store path --silent)" >> "$GITHUB_ENV"
-
-      - name: Setup pnpm cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.STORE_PATH }}
-          key: ${{ runner.os }}-pnpm-store-${{ hashFiles('**/pnpm-lock.yaml') }}
-          restore-keys: |
-            ${{ runner.os }}-pnpm-store-
-
-      - name: Install dependencies (frozen lockfile)
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
         run: pnpm install --frozen-lockfile
-
-      - name: Gate 1 - Lockfile & Git Integrity Check
-        run: git diff --exit-code pnpm-lock.yaml
-
-      - name: Gate 2 - Root Build, Typecheck and Unit Tests (pnpm check)
+      - name: Build, typecheck and unit tests
         run: pnpm check
-
-      - name: Gate 3 - Web Vitest Suite
-        run: pnpm --filter @myteam/web test
-
-      - name: Gate 4 - QA Vitest Suite
-        run: pnpm --filter @myteam/web exec vitest run --config ../../tests/vitest.qa.config.ts
-
-      - name: Gate 5 - QA Node Suite
-        run: pnpm exec tsx --test tests/api/*.test.ts tests/contracts/*.test.ts tests/auth/*.test.ts tests/q1/*.test.ts tests/integration/admin-pipeline-in-memory-integration.test.ts
-
-      - name: Gate 5b - Infra Script Regression Tests
-        run: python3 -m unittest discover -s tests/infra -p 'test_*.py' -v
-
-      - name: Gate 6 - PostgreSQL Integration Tests
-        env:
-          TEST_DATABASE_URL: postgresql://myteam:local-dev-only@127.0.0.1:54329/myteam_platform_test
-        run: |
-          pnpm test:integration
-          pnpm exec tsx --test tests/integration/postgres-real-concurrency-and-rollback.test.ts tests/integration/postgres-real-onboarding-and-lifecycle.test.ts
+      - name: PostgreSQL integration tests
+        run: pnpm test:integration

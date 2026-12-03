@@ -1,3 +1,5 @@
-# Core ownership: shared contracts
+# Shared contracts
 
-Core owns public and internal shared contracts. Export supported schemas/types from `src/index.ts`; avoid deep imports. Changes to public DTOs must be documented, versioned, and coordinated with Web and QA before implementation. C0 currently defines only the liveness response; it is not a finalized product API.
+Core owns the shared TypeBox schemas and DTOs in this package. Export supported contracts from `src/index.ts`; consumers should not deep-import implementation files. Keep public and Admin shapes explicit, reject unknown request fields where appropriate, and preserve nullable source facts without inventing values.
+
+Coordinate a shared contract change with the API, Web, iOS and relevant tests. Document the current shape in [`../../docs/API.md`](../../docs/API.md). Do not rely on old checkpoints or copies of removed contract files; Git history retains them.

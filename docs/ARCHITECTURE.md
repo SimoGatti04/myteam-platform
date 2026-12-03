@@ -1,45 +1,37 @@
-# Architettura
+# Backend architecture
 
-**Aggiornato:** 4 novembre 2026. **Stato:** Web/PWA, API e primo flusso persistente sono integrati su `main`; lo staging è stato rilasciato; **non esiste ancora un rilascio di produzione** e il prodotto non è l'MVP completo.
+MyTeam Platform Core is a modular TypeScript/Fastify service backed by PostgreSQL 16. The Web and iOS clients are independent consumers. The repository owns the durable domain state, authorization checks, public projections and provider synchronization.
 
-## Stato attuale verificato
+## Modules
 
-- `main` contiene il monorepo: frontend Web/PWA (`apps/web`), API Fastify (`apps/api`), contratti condivisi (`packages/contracts`) e la prima persistenza PostgreSQL con migrazioni versionate.
-- Il packaging immagini (GHCR) e i manifest di staging fanno parte del repository; lo staging è stato distribuito da un candidato integrato. La produzione è preparata come tooling ma **non rilasciata**.
-- I candidati funzionali in corso (risultati/eventi gara lato Core, relativa UI amministrativa Web) sono **draft non integrati**: non descrivono comportamento presente su `main`.
-- L'app iOS e la sua sincronizzazione sono un progetto separato, non incluso in questo repository.
+- `apps/api/src/app.ts` composes HTTP routes and dependencies; `src/index.ts` starts the API and periodic jobs.
+- `apps/api/src/platform/` contains domain services and route groups. LIVE ownership and command processing also use dedicated `domain/`, `application/` and `persistence/` modules.
+- `packages/contracts/` defines shared TypeBox request and response schemas.
+- `packages/stats/` contains pure aggregation and standings calculations.
+- `packages/integrations/` defines the provider adapter contract and the CSI mobile JSON API adapter.
+- `db/migrations/` contains ordered, explicit schema changes. The current source chain ends at migration `0056`.
 
-Le sezioni seguenti descrivono l'architettura corrente; i checkpoint datati in [`STATUS.md`](STATUS.md) restano snapshot storici.
+The code is a modular monolith; directory names do not imply that every use case has already been extracted from the platform service.
 
-## Forma del sistema
+## Authorization and persistence
 
-Repository separata organizzata come monorepo pnpm. Backend TypeScript su Node.js come monolite modulare Fastify (`apps/api`); schemi e tipi condivisi in `packages/contracts`; frontend Web/PWA TypeScript/Vite (`apps/web`). Non introdurre microservizi finché non esiste un requisito operativo per deploy, scalabilità, sicurezza o failure isolation indipendenti.
+Admin reads and writes require a verified OIDC bearer identity and the configured Admin permission. Public routes return explicit DTOs after server-side publication and visibility filtering. LIVE sport writes additionally verify the current session, owner, client and possession proof in the write transaction.
 
-Ownership: Core (`apps/api`, `packages/contracts`, configurazione condivisa e architettura), Web (`apps/web`), QA (`tests`), Integrations (`packages/integrations`). Core non modifica i file degli altri moduli senza coordinamento. Il frontend consuma l'API e non accede direttamente al database.
+Migrations run explicitly and never during API startup. The newest source migrations add per-binding daily sync slots (`0052`), remove obsolete visibility/incomplete markers (`0053–0054`), remove retired import/conflict storage (`0055`), and align own-goal credit with the awarded side while prohibiting penalty assists (`0056`). Earlier migrations remain immutable history; `0056` defines the current database shape after upgrade.
 
-## Persistenza e dominio
+## Data flows
 
-PostgreSQL 16 è la persistenza durevole del flusso iniziale; non è un archivio temporaneo per l'integrazione iOS. Lo schema SQL è versionato e applicato dal runner con checksum. Le operazioni di dominio sono transazionali e scrivono audit; variazioni di data/stato partita hanno uno storico separato. `compose.yaml` serve solo lo sviluppo locale, esposto su loopback. Le migrazioni non vengono applicate automaticamente dall'API: sono un passo esplicito (`pnpm db:migrate`) e, negli ambienti distribuiti, un job dedicato prima del rollout.
+- **Admin:** authenticated request → schema validation → domain service → ownership/revision checks → transaction → audit → response DTO.
+- **Public:** anonymous request → publication and visibility filtering → derived projection → response DTO. Hidden facts are excluded before standings or statistics are calculated.
+- **LIVE:** one global active session, proof-bound sport writes, durable command receipts, count-up clock with manual pause and period changes, and offline command reconciliation. While a session is active, Core returns `in_progress` as the shared Admin/Public match status. Public `isLive` remains an operational signal for loading the LIVE scoreboard, not a second display status.
+- **Provider:** a scoped adapter acquires normalized CSI mobile facts. Core validates and applies eligible results automatically, keeps provenance and durable sync history, and retains Admin edits through the ordinary match tools.
 
-Il primo slice copre squadra/stagione, giocatori/appartenenze stagionali, avversarie/competizioni, partite, pubblicazione esplicita e proiezioni pubbliche. Le proiezioni vengono lette dalle tabelle autorevoli e non espongono dati amministrativi. Gli schemi TypeBox sono contratti preliminari, non il modello definitivo: dettagli ulteriori si introducono seguendo le specifiche approvate e il primo MVP.
+Provider results are never used as a substitute for internal identity records. The configured team profile and opponent records remain the canonical source for public identity.
 
-## Sicurezza
+## Current constraints
 
-- Le API pubbliche di lettura non richiedono Logto.
-- Ogni rotta `/api/v1/admin/*` è protetta; senza configurazione Logto risponde `503`, con token non valido `401`, senza scope `403`.
-- Verifica admin: firma tramite JWKS configurato esplicitamente oppure scoperto dal documento OIDC, più `iss`, `aud`, `exp` e scope configurato. La configurazione dell'istanza e del resource indicator va verificata sull'istanza Logto esistente.
-- `platform:admin` è il nome proposto/configurabile dello scope, non una decisione di prodotto né una configurazione già creata in Logto.
-- `/health` è liveness e non prova che il database sia raggiungibile; `/ready` verifica la dipendenza PostgreSQL (`SELECT 1` con timeout fail-closed) e risponde `503` in caso di indisponibilità. Nessuna migrazione o verifica di schema avviene nelle probe.
-- Le proiezioni pubbliche usano DTO espliciti e non espongono stato amministrativo, provenienza o audit.
+CSI automatic synchronization uses daily binding slots in `Europe/Rome`, defaulting to `23:00`. Admin can change the slot list. The server requires an exact active campaign policy, a current binding/season, global request pacing and persistent stop conditions. The scheduler does not use the retired CSI preview/confirm flow.
 
-## Decisioni / stato
+The public statistics contracts have no coverage or incomplete-data indicators. Unknown source values remain null or absent. Technical identity, authorization, privacy, range, revision, idempotency and transaction checks remain active.
 
-- [ADR-0001 — stack C0](decisions/ADR-0001-c0-stack.md)
-- [ADR-0002 — PostgreSQL per la persistenza](decisions/ADR-0002-postgresql-persistence.md)
-- [API preliminare](API.md)
-- Specifiche approvate: [docs/platform/README.md](platform/README.md) e documenti collegati.
-- Snapshot ADR iOS: `docs/decisions/ios/`; l'implementazione e lo stato iOS restano nel repository iOS separato, fuori da questo repository.
-
-## Non implementato / rinviato
-
-Rilascio di produzione, sincronizzazione iOS, SSE/LIVE completo, provider dati esterni (CSI), risultati/eventi e statistiche estese, votazioni, contenuti editoriali e classifiche non fanno parte dello stato attuale di `main`. I candidati draft in corso non cambiano questo elenco finché non sono integrati.
+See [STATUS](STATUS.md) for checks run on the current checkout and [ROADMAP](ROADMAP.md) for remaining verification.

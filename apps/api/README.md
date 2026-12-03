@@ -1,10 +1,11 @@
-# API Core
+# Core API service
 
-Servizio HTTP Fastify posseduto da Core. Il checkpoint C0 espone `GET /health` come liveness (non readiness del database); il branch `codex/core-persistent-flow` aggiunge le prime rotte persistenti per configurazione squadra/stagione, rosa, avversarie/competizioni, partite e proiezioni pubbliche.
+Fastify entry point for the MyTeam Platform API. The service mounts public read routes and protected Admin routes over PostgreSQL-backed domain services.
 
-- Avvio locale: dalla root, `pnpm dev` dopo `cp .env.example .env`, `pnpm db:up` e `pnpm db:migrate`.
-- Contratti e rotte: [`../../docs/API.md`](../../docs/API.md).
-- Configurazione e operatività: [`../../docs/OPERATIONS.md`](../../docs/OPERATIONS.md).
-- Verifiche: [`../../docs/TESTING.md`](../../docs/TESTING.md).
+- Start locally with `pnpm dev` from the backend workspace.
+- Run migrations explicitly with `pnpm db:migrate`; API startup does not migrate the database.
+- `GET /health` checks process liveness; `GET /ready` checks PostgreSQL readiness.
+- Public routes return explicit visibility-filtered DTOs. Admin routes require verified OIDC identity and server-side authorization.
+- Provider imports use the current provider-neutral adapter and preserve durable sync history. The retired `/integrations/csi` preview/apply route is not mounted.
 
-Le rotte `/api/v1/admin/*` falliscono chiuse con HTTP 503 se Logto non è configurato. Le letture `/api/v1/public/*` usano DTO espliciti e non espongono stato amministrativo o audit. La slice C2 aggiunge risultato e eventi gara amministrativi e la proiezione pubblica `/api/v1/public/matches/{id}/scoreboard`, visibile solo dopo pubblicazione esplicita della partita; dettagli e decisioni in [`../../docs/CORE-C2-MATCH-RESULTS-EVENTS-SLICE.md`](../../docs/CORE-C2-MATCH-RESULTS-EVENTS-SLICE.md). API e contratti sono preliminari e non dichiarano il completamento dell'MVP.
+See the [API reference](../../docs/API.md), [architecture](../../docs/ARCHITECTURE.md), [operations](../../docs/OPERATIONS.md) and [testing guide](../../docs/TESTING.md).

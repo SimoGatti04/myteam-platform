@@ -1,76 +1,95 @@
-# API Core C1.2 — contratti preliminari
+# Core API — current HTTP surface
 
-**Stato:** API v1 iniziale implementata sul branch `codex/core-persistent-flow`; la slice C2 aggiunge risultati e eventi gara sul branch `core/c2-match-results-events`. Tutti gli schemi TypeBox in `packages/contracts/src/platform.ts` sono **preliminari** e soggetti a coordinamento con Web, QA, iOS e Integrations; non sono ancora contratti di prodotto congelati né il completamento dell'MVP. Le liste restituite dalle rotte admin sono array JSON dei DTO di risorsa già definiti, senza involucro di paginazione.
+This reference describes routes mounted by `apps/api/src/app.ts`. Request and response schemas live in `packages/contracts/src/` and the route modules under `apps/api/src/platform/`; those sources determine exact field-level behavior.
 
-## Letture pubbliche
+## Runtime and authorization
 
-| Metodo e percorso | Risultato |
-| --- | --- |
-| `GET /api/v1/public/team` | Branding pubblicato e stagione corrente |
-| `GET /api/v1/public/roster` | Giocatori attivi nella stagione corrente, con numero di maglia |
-| `GET /api/v1/public/matches` | Partite pubblicate, separate tra programmate e senza data |
-| `GET /api/v1/public/matches/{id}` | Dettaglio limitato alla proiezione `PublicMatchDto` già usata nell'elenco |
-| `GET /api/v1/public/matches/{id}/scoreboard` | Risultato e eventi registrati, solo per partita pubblicata, completata e con risultato |
+- `GET /health` checks process liveness. `GET /ready` checks PostgreSQL readiness.
+- Public routes return explicit projections and apply publication and visibility rules in Core.
+- `/api/v1/admin/*` routes require a verified OIDC bearer token and the configured Admin permission, including reads. LIVE sport writes also require the current session/client possession proof in dedicated headers.
+- Unknown or privilege-bearing request fields are rejected on write routes. Domain writes use transactions, audit and idempotency where the operation requires them.
+- Migrations are explicit and are not applied when the API starts. The current source migration chain ends at `0056-own-goal-credit-and-penalty-assist.sql`.
 
-Queste rotte non richiedono token. Una squadra non ancora pubblicata produce `404 public_team_not_found`. Il dettaglio partita produce `404 public_match_not_found` per una partita inesistente o non pubblicata. La proiezione disponibile contiene ID, stagione, avversaria, competizione, ufficialità, data/stato; non contiene risultato o eventi gara.
+## Public routes
 
-## Letture amministrative
+| Route | Purpose |
+|---|---|
+| `GET /api/v1/public/team` | Published team profile |
+| `GET /api/v1/public/roster` | Public roster, optionally scoped to a season |
+| `GET /api/v1/public/matches` | Published match calendar |
+| `GET /api/v1/public/matches/:id` | Published match details |
+| `GET /api/v1/public/matches/:id/scoreboard` | Published result and match events |
+| `GET /api/v1/public/stats` | Team and player aggregates for completed matches |
+| `GET /api/v1/public/player-statistics?matchId=…` | Player facts for one match |
+| `GET /api/v1/public/player-statistics?competitionId=…` | Player facts for one competition |
+| `GET /api/v1/public/player-statistics?seasonId=…` | Player facts for one season |
+| `GET /api/v1/public/polls` and `GET /api/v1/public/polls/:id` | Published voting details |
+| `POST /api/v1/public/polls/:id/votes` | Anonymous vote using the poll-scoped cookie from its detail route |
+| `GET /api/v1/public/players/:id/photo` | Current public player photo |
 
-Tutte le rotte admin, incluse le letture, richiedono `Authorization: Bearer <access_token>` con issuer, firma/JWKS, audience API, scadenza e scope admin validi. `platform:admin` resta una permission proposta da associare alla configurazione Logto reale.
+Standings are exposed under `/api/v1/public/seasons/:seasonId/competitions/:competitionId/standings`; the compatibility route `/public/v1/seasons/:seasonId/competitions/:competitionId/standings` remains mounted. Recognition reads currently use `/public/v1/recognitions`.
 
-| Metodo e percorso | Risultato |
-| --- | --- |
-| `GET /api/v1/admin/team` | Configurazione singleton, inclusa la bozza |
-| `GET /api/v1/admin/seasons` | Array di `SeasonDto`, stagioni recenti prima |
-| `GET /api/v1/admin/players` | Array di `PlayerDto`, ordinato stabilmente per nome |
-| `GET /api/v1/admin/roster-memberships` | Array di `RosterMembershipDto`; filtri opzionali `seasonId` e `playerId` (UUID) combinabili |
-| `GET /api/v1/admin/opponents` | Array di `OpponentDto` |
-| `GET /api/v1/admin/competitions` | Array di `CompetitionDto` |
-| `GET /api/v1/admin/matches` | Array di `MatchDto`, incluse bozze/non pubblicate e tutti gli stati; filtro opzionale `seasonId` (UUID) |
-| `GET /api/v1/admin/matches/{id}/result` | `MatchResultDto`; `404 match_result_not_found` se assente |
-| `GET /api/v1/admin/matches/{id}/events` | Array di `MatchEventDto`, ordinato per periodo, minuto, creazione e id |
+The public statistics DTOs contain no coverage counters, partial/incomplete categories, or completeness warnings. A fact that is genuinely not known remains null or absent; the API does not invent a zero. Hidden values are filtered before aggregation and are not exposed through ordering or metadata.
 
-Le query sconosciute o gli UUID non validi sono rifiutati con `400 request_validation_failed`. Le liste non hanno ancora paginazione: sono previste per il primo pannello e dataset iniziali.
+## Admin route groups
 
-## Scritture amministrative
+The route modules mount protected operations for:
 
-| Metodo e percorso | Operazione |
-| --- | --- |
-| `PUT /api/v1/admin/team` | Salva branding e stagione corrente |
-| `POST /api/v1/admin/team/publish` | Pubblica il branding (nome e stemma obbligatori) |
-| `POST /api/v1/admin/seasons` | Crea una stagione |
-| `POST /api/v1/admin/players` | Crea un giocatore |
-| `POST /api/v1/admin/roster-memberships` | Aggiunge un periodo di appartenenza stagionale |
-| `POST /api/v1/admin/roster-memberships/{id}/end` | Registra la fine di un'appartenenza |
-| `POST /api/v1/admin/opponents` | Crea un'avversaria |
-| `POST /api/v1/admin/competitions` | Crea una competizione |
-| `POST /api/v1/admin/matches` | Crea una partita non pubblicata in stato programmato/da programmare |
-| `PATCH /api/v1/admin/matches/{id}/schedule` | Riprogramma o aggiorna lo stato, conservando lo storico; rifiuta le partite già completate |
-| `POST /api/v1/admin/matches/{id}/publish` | Rende la partita visibile nella proiezione pubblica |
-| `PUT /api/v1/admin/matches/{id}/result` | Inserisce o corregge il punteggio e porta la partita a `completed`; operazione idempotente |
-| `POST /api/v1/admin/matches/{id}/events` | Registra un gol o cartellino; `201` alla creazione, `200` su retry idempotente identico |
+- Team profile, seasons, roster memberships and players.
+- Opponents, competitions, competition participants, matches, schedules, results, events and participation corrections.
+- Match lineups and explicit visibility overrides.
+- Poll creation, candidate selection, opening, closing, announcement and administrative results.
+- Manual recognitions and their publication, correction, revocation and audit.
+- Player photos.
+- Competition standings rules, point adjustments and manual historical standings.
 
-Creazione risorsa risponde `201`; validazione `400`; token mancante/non valido `401`; scope insufficiente `403`; risorsa assente `404`; conflitto dominio `409`. Gli errori hanno forma `{ "error": "code" }`; gli errori interni non restituiscono dettagli del database. Il PATCH calendario/stato risponde `400 completed_match_schedule_is_immutable` se la partita è già `completed` o se la richiesta tenta di impostare tale stato. Il risultato si registra esclusivamente tramite `PUT .../result`, che completa la partita nella stessa transazione e conserva storico/audit.
+The exact schemas are defined beside each route and exported from `packages/contracts/src/index.ts`.
 
-## Semantica preliminare e limiti
+## Provider synchronization
 
-- Configurazione squadra singleton identificata internamente da `1`; pubblicazione idempotente. Una volta pubblicata, nome e stemma non possono essere svuotati senza un flusso esplicito di ritiro della pubblicazione.
-- Le appartenenze sono intervalli inclusivi e devono ricadere nelle date inclusive della stagione associata. `activeUntil: null` resta aperto fino al termine della stagione. Sono ammesse appartenenze storiche e rientri con periodi non sovrapposti; il giorno di confine è incluso, quindi un nuovo periodo può iniziare il giorno successivo alla fine del precedente.
-- La stagione di una partita è un'attribuzione, non un vincolo rigido sulla data programmata: al momento la API non rifiuta date fuori dall'intervallo stagione, così da non impedire rinvii o competizioni prolungate. È una policy tecnica preliminare, non una decisione di prodotto definitiva; una futura policy di avviso/verifica richiede coordinamento.
-- Ogni partita nuova resta non pubblicata e inizia `scheduled` con data oppure `to_be_scheduled` senza data. Le modifiche di calendario/stato conservano lo stesso ID e registrano lo storico.
-- La modifica esplicita esistente riguarda configurazione squadra, chiusura delle appartenenze e calendario/stato partita. Non sono introdotte in C1.1 modifiche/eliminazioni generiche per identità giocatore, avversaria o competizione, né correzione dei legami stagione/avversaria/competizione della partita; restano fuori finché non sono definiti i requisiti di audit e riconciliazione.
-- Dopo la pubblicazione, le proiezioni pubbliche includono solo squadra e partite pubblicate. La pubblicazione è esplicita; aggiornare il calendario di una partita pubblicata aggiorna la proiezione conservandone lo storico.
+CSI is registered through the generic provider API and the active mobile JSON adapter. It does not use the retired HTML scraper or old CSI preview/confirm workflow.
 
-## C2 — risultati e eventi gara (slice additive)
+| Route | Purpose |
+|---|---|
+| `GET /api/v1/admin/integrations/providers` | Current provider capabilities |
+| `POST /api/v1/admin/integrations/providers/:providerId/discover` | Scoped provider discovery |
+| `POST /api/v1/admin/integrations/providers/:providerId/snapshots` | Acquire a normalized source snapshot |
+| `POST /api/v1/admin/competitions/import` | Create the provider binding and import a selected snapshot |
+| `GET/PUT /api/v1/admin/competitions/:competitionId/provider-binding` | Read or update the binding |
+| `PUT /api/v1/admin/competitions/:competitionId/provider-binding/schedule` | Set daily local-time slots for automatic sync |
+| `POST /api/v1/admin/competitions/:competitionId/provider-binding/detach` | End the active binding and retain its history |
+| `POST /api/v1/admin/competitions/:competitionId/sync-now` | Request a manual sync |
+| `GET /api/v1/admin/integrations/provider-sync-runs/:runId` | Read durable sync status/history |
+| `GET /api/v1/admin/matches/:matchId/provider-details` | Read provider match details |
+| `POST /api/v1/admin/matches/:matchId/provider-refresh` | Refresh provider match details |
 
-Contratto versionato in `packages/contracts/src/platform.ts`; specifica e decisioni in `docs/CORE-C2-MATCH-RESULTS-EVENTS-SLICE.md`.
+Some provider and standings operations also retain the `/admin/v1` compatibility prefix. The retired `/api/v1/admin/integrations/csi/*` preview/discovery routes are not mounted and return `404`.
 
-- `PUT /api/v1/admin/matches/{id}/result` accetta `{ teamScore, opponentScore, reason? }` (interi `0..99`) e risponde con `MatchResultDto`. La scrittura è transazionale: risultato, stato `completed`, `match_schedule_history` e `audit_events`. Una partita `cancelled` produce `409 cancelled_match_result_not_allowed`.
-- `POST /api/v1/admin/matches/{id}/events` accetta `{ kind, side, period, minute, playerId?, assistPlayerId?, clientEventId? }`. `kind` è `goal|yellow_card|red_card`; `side` è `team|opponent`; `period` è `1|2`; `minute` è il minuto registrato **dentro il periodo** (`1..120`), non un clock assoluto normalizzato.
-- Per eventi `team` il `playerId` è obbligatorio; per eventi `opponent` non è ammesso. L'assist è solo su un gol `team` e deve essere un giocatore diverso dal marcatore.
-- `clientEventId` opzionale rende la creazione idempotente per partita: stesso payload → `200` con lo stesso evento; stesso identificativo con payload diverso → `409 idempotency_key_conflict`.
-- Ordinamento amministrativo e pubblico: `(period, minute, created_at, id)`. Un evento al `1'` del secondo tempo precede un evento al `20'` del primo tempo.
-- La proiezione pubblica è separata: `PublicMatchDto` resta invariato. `GET /api/v1/public/matches/{id}/scoreboard` risponde solo se squadra e partita sono pubblicate, la partita è `completed` e il risultato esiste; altrimenti `404 public_match_scoreboard_not_found`. Non espone `recordedBy`, `sourceKind`, `clientEventId`, audit o stato amministrativo.
-- Il punteggio è autorevole e non viene derivato dagli eventi. Gli eventi registrati possono essere parziali: non vengono inventati marcatori, minuti, presenze o statistiche.
+An active server-side CSI policy must authorize the exact campaign and operation. The guarded transport enforces scope, request pacing, response limits and persistent stop conditions. A valid numeric result is applied automatically while retaining source provenance; the Core keeps durable sync history. The automatic scheduler uses the binding's configured daily slots, with `23:00 Europe/Rome` as the default. PostgreSQL deduplicates each binding/date/slot across API replicas.
 
-Distinte/partecipazione effettiva, correzioni multi-fonte e override, sincronizzazione iOS, statistiche aggregate, votazioni e contenuti restano fuori da questa slice. Cfr. `docs/platform/BACKEND-DATA.md`, `docs/platform/MVP-HANDOFF.md` e `docs/decisions/ios/ADR-0008-platform-sync-and-source-hierarchy.md`.
+## LIVE routes
+
+Match reads use one Core-derived status across Admin and Public: while a LIVE session is active, both match DTOs return `status: "in_progress"`. The `isLive` flag on the public DTO remains an operational signal for LIVE score and clock loading; it is not used as a second displayed match status.
+
+`GET /api/v1/admin/live/state` reloads the durable session, match, result, events, clock and period-transition history. Session acquisition, resume, close, emergency termination, manual new sessions and consensual transfer are in `live-session-routes.ts` and `live-transfer-invitation-routes.ts`.
+
+Sport commands use `/api/v1/admin/live/commands/`:
+
+- `match-events` for goals, cards and event facts.
+- `match-score` for the live score.
+- `sport-clock` for the count-up clock, manual pause/resume and manual period progression.
+- `starting-lineup` to durably initialize participation when the sport clock has started but no player intervals exist yet; it is idempotent and fenced by current LIVE ownership and clock revision.
+- `substitution` for a paired ordinary substitution.
+- `match-clock` is the older checkpoint clock and is not the sporting clock used by current LIVE clients.
+
+Offline commands and their reconciliation receipts use `/api/v1/admin/live/offline-commands`. Each operation checks current ownership; command retries return the durable receipt rather than applying a second write. The period clock does not stop at nominal duration. Timeout handling is a manual pause. A red card closes the player's participation without requiring an incoming player.
+
+`PATCH /api/v1/admin/matches/:id/events/:eventId` can correct a goal's subtype as well as its timing and attribution. For an own goal, `side` identifies the team that committed it and `creditedSide` identifies the team awarded the goal; Admin selects the credited team, and the Core records the committing team as the opposite side. The score, team statistics and public event placement follow `creditedSide`. Changing a goal subtype preserves its credited team and does not change the score. Own goals and penalty goals cannot have an assist; only regular goals can.
+
+## Source map
+
+- Base platform routes: [`apps/api/src/platform/routes.ts`](../apps/api/src/platform/routes.ts)
+- Providers: [`apps/api/src/platform/providers/provider-routes.ts`](../apps/api/src/platform/providers/provider-routes.ts)
+- LIVE: [`apps/api/src/platform/live-command-routes.ts`](../apps/api/src/platform/live-command-routes.ts), [`apps/api/src/platform/live-session-routes.ts`](../apps/api/src/platform/live-session-routes.ts)
+- Statistics: [`apps/api/src/platform/stats-routes.ts`](../apps/api/src/platform/stats-routes.ts)
+- Shared schemas: [`packages/contracts/src/index.ts`](../packages/contracts/src/index.ts)

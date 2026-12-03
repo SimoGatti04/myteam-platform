@@ -9,13 +9,16 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
     "test": "node --import tsx --test test/unit/*.test.ts",
-    "test:integration": "REQUIRE_POSTGRES_INTEGRATION=1 node --env-file-if-exists=../../.env --import tsx --test test/integration/*.test.ts"
+    "test:integration": "node --env-file-if-exists=../../.env --import tsx --input-type=module -e \"await import('./test/helpers/require-integration-database.ts')\" && REQUIRE_POSTGRES_INTEGRATION=1 node --env-file-if-exists=../../.env --import tsx --test test/integration/*.test.ts"
   },
   "dependencies": {
     "@myteam/contracts": "workspace:*",
+    "@myteam/integrations": "workspace:*",
+    "@myteam/stats": "workspace:*",
     "fastify": "^5.12.8",
     "jose": "^6.2.15",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@types/pg": "^8.23.1"

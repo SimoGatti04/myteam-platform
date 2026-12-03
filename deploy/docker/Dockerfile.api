@@ -9,6 +9,8 @@ RUN npm install -g pnpm@10.32.1
 # Copy root manifest and workspace configuration
 COPY package.json pnpm-workspace.yaml pnpm-lock.yaml .npmrc ./
 COPY packages/contracts/package.json ./packages/contracts/
+COPY packages/stats/package.json ./packages/stats/
+COPY packages/integrations/package.json ./packages/integrations/
 COPY apps/api/package.json ./apps/api/
 
 # Install dependencies (frozen lockfile)
@@ -17,11 +19,19 @@ RUN pnpm install --frozen-lockfile
 # Copy sources required for contracts and api compilation
 COPY tsconfig.base.json ./
 COPY packages/contracts/ ./packages/contracts/
+# Workspace sources required by @myteam/api build (stats and integrations
+# are both runtime dependencies of the API).
+COPY packages/stats/tsconfig.json ./packages/stats/
+COPY packages/stats/src ./packages/stats/src
+COPY packages/integrations/tsconfig.json ./packages/integrations/
+COPY packages/integrations/src ./packages/integrations/src
 COPY apps/api/ ./apps/api/
 COPY db/migrations/ ./db/migrations/
 
 # Build contracts and api TypeScript
 RUN pnpm --filter @myteam/contracts build && \
+    pnpm --filter @myteam/stats build && \
+    pnpm --filter @myteam/integrations build && \
     pnpm --filter @myteam/api build
 
 # Prune devDependencies for runtime
@@ -45,6 +55,10 @@ COPY --chown=node:node --from=builder /app/apps/api/package.json ./apps/api/
 COPY --chown=node:node --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --chown=node:node --from=builder /app/packages/contracts/dist ./packages/contracts/dist
 COPY --chown=node:node --from=builder /app/packages/contracts/package.json ./packages/contracts/
+COPY --chown=node:node --from=builder /app/packages/stats/dist ./packages/stats/dist
+COPY --chown=node:node --from=builder /app/packages/stats/package.json ./packages/stats/
+COPY --chown=node:node --from=builder /app/packages/integrations/dist ./packages/integrations/dist
+COPY --chown=node:node --from=builder /app/packages/integrations/package.json ./packages/integrations/
 COPY --chown=node:node --from=builder /app/db/migrations ./db/migrations
 
 EXPOSE 3000

@@ -1,26 +1,34 @@
-# Operatività
+# Backend operations
 
-## Sviluppo locale
+## Local API and database
 
-1. Copiare `.env.example` in `.env` e installare con `pnpm install`.
-2. `pnpm db:up` avvia `postgres:16-alpine`, solo su `127.0.0.1:54329`; il volume persiste anche dopo `pnpm db:down`.
-3. `pnpm db:migrate` applica le migrazioni. L'API non le applica automaticamente.
-4. `pnpm dev` parte con `DATABASE_URL`; `HOST` e `PORT` sono configurabili. `/health` controlla solo la liveness del processo; `/ready` verifica la disponibilità di PostgreSQL (query `SELECT 1` con timeout limitato) e risponde `503` in caso di errore, timeout, pool assente o non inizializzato.
-5. `pnpm --filter @myteam/web dev` avvia il frontend su `127.0.0.1:5173` con proxy `/api` verso `127.0.0.1:3000`.
+1. Install from the lockfile and copy `.env.example` to a local `.env`.
+2. `pnpm db:up` starts the development PostgreSQL 16 service; the volume persists when the container stops.
+3. `pnpm db:migrate` applies the current migration chain explicitly.
+4. `pnpm dev` starts the API. `GET /health` checks process liveness; `GET /ready` checks PostgreSQL.
 
-Il database di test è separato (`myteam_platform_test`). Non usare `docker compose down --volumes` se si vuole conservare i dati di sviluppo. Le credenziali d'esempio sono solo locali e non devono essere riutilizzate in produzione.
+API startup does not apply schema changes. Keep development, integration-test and deployed database URLs separate. Do not remove persistent volumes as a routine test cleanup.
 
-## Autenticazione
+## OIDC Admin access
 
-Impostare `LOGTO_ISSUER` e `LOGTO_AUDIENCE` secondo la configurazione reale dell'istanza Logto. Se `LOGTO_JWKS_URL` è vuoto, il backend consulta il documento OIDC discovery dell'issuer e usa il `jwks_uri` restituito; il suo issuer deve coincidere. `LOGTO_ADMIN_SCOPE` deve corrispondere a una permission assegnata al ruolo `admin`; `platform:admin` è solo il valore proposto nell'esempio. Se Logto non è configurato, le scritture admin falliscono chiuse con `503`.
+The API accepts a generic OIDC configuration using `OIDC_ISSUER`, `OIDC_AUDIENCE`, `OIDC_JWKS_URL` and `OIDC_ADMIN_SCOPE`. Compatible `LOGTO_*` names are also accepted, but conflicting generic and legacy values fail closed. Admin routes return an error when the verifier or required permission is not configured. Automated tests use local signing keys; do not change a real identity provider to make a local test pass.
 
-## Ambienti distribuiti
+The Web Account Center links are client settings. Username and password changes occur on the identity provider's official account pages; the API does not collect credentials.
 
-Staging è distribuito tramite immagini GHCR e manifest versionati in `deploy/`; la produzione è preparata come tooling gated e **non è stata rilasciata**. Esecuzione, credenziali, rete, TLS, backup/restore, migrazioni di deploy, readiness/HA e procedure di ripristino dipendono dall'infrastruttura dell'owner e dai relativi runbook operativi, che non fanno parte di questo repository pubblico: qui restano documentati solo i requisiti e il contratto delle probe.
+## Trusted proxy
 
-Regole portabili da rispettare in qualsiasi ambiente:
+`TRUST_PROXY` is empty by default, so forwarded client and scheme headers are ignored. If a deployment terminates TLS or rewrites client addresses at a proxy, configure only the known proxy IP/CIDR or a bounded hop count. Trust-all values are rejected. Cluster and ingress configuration belong to the deployment repository.
 
-- `/health` è la liveness probe; `/ready` è la readiness probe e richiede PostgreSQL raggiungibile.
-- Le migrazioni non vengono applicate automaticamente: sono un passo di rilascio esplicito prima del rollout.
-- Le credenziali arrivano solo da secret gestiti dall'ambiente; nessun segreto nel repository o nelle immagini.
-- Non committare `.env` o segreti.
+## CSI provider synchronization
+
+The active CSI adapter reads the mobile JSON API only. No HTML scraper or retired preview/confirm route is part of the current service.
+
+- Provider network access remains closed unless the deployment explicitly enables it and supplies an exact server-side CSI campaign policy.
+- The guarded transport enforces provider scope, serial requests, the minimum request interval, response limits and persistent stop conditions.
+- Automatic sync requires `automaticSync=true` in the active policy and an active provider binding and season. The binding stores local `HH:mm` slots in `Europe/Rome` and defaults to `23:00`. An empty list disables scheduled runs for that binding. The server policy has no expiration date. A valid legacy `expiresAt` field is accepted and ignored. Set `enabled=false` to revoke the campaign globally, or set `automaticSync=false` to disable its scheduler.
+- Each binding/date/slot is deduplicated in PostgreSQL, including across API replicas. Durable sync history remains available to Admin.
+- Tests must inject the transport. Do not use a real provider request to validate code or schema.
+
+## Changes to deployed environments
+
+Deployment configuration, secrets, database backups, restore drills, release images and ingress are managed outside this repository. A migration or image build here does not authorize or perform a deployment. Follow the owning deployment runbook and verify the target database before any persistent schema change.

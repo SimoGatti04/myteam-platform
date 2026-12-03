@@ -4,9 +4,9 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { DomainError } from "../../src/platform/errors.js";
-import { createLogtoAdminTokenVerifier } from "../../src/platform/auth.js";
+import { createOidcAdminTokenVerifier } from "../../src/platform/auth.js";
 
-test("Logto verifier accepts a correctly signed admin access token", async (t) => {
+test("OIDC verifier accepts a correctly signed admin access token", async (t) => {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const publicJwk = { ...(await exportJWK(publicKey)), kid: "test-key", alg: "RS256", use: "sig" };
   const server = createServer((request, response) => {
@@ -22,14 +22,16 @@ test("Logto verifier accepts a correctly signed admin access token", async (t) =
 
   const address = server.address() as AddressInfo;
   const issuer = `http://127.0.0.1:${address.port}/oidc`;
-  const verifier = await createLogtoAdminTokenVerifier({
+  const verifier = await createOidcAdminTokenVerifier({
     issuer,
     audience: "https://api.example.test",
     requiredScope: "platform:admin",
     jwksUrl: `${issuer}/jwks`,
   });
-  const makeToken = (options: { audience?: string; scope?: string; expires?: string; noExpiry?: boolean } = {}) => {
-    const token = new SignJWT({ scope: options.scope ?? "platform:admin profile:read" })
+  const makeToken = (options: {
+    audience?: string; scope?: string; expires?: string; noExpiry?: boolean; extraClaims?: Record<string, unknown>;
+  } = {}) => {
+    const token = new SignJWT({ scope: options.scope ?? "platform:admin profile:read", ...options.extraClaims })
       .setProtectedHeader({ alg: "RS256", kid: "test-key", typ: "JWT" })
       .setIssuer(issuer)
       .setAudience(options.audience ?? "https://api.example.test")
@@ -60,6 +62,13 @@ test("Logto verifier accepts a correctly signed admin access token", async (t) =
   await assert.rejects(verifier(`Bearer ${expired}`), (error: unknown) =>
     error instanceof DomainError && error.statusCode === 401 && error.code === "invalid_access_token",
   );
+
+  for (const idTokenClaim of ["nonce", "at_hash"] as const) {
+    const idToken = await makeToken({ extraClaims: { [idTokenClaim]: "response-only-claim" } });
+    await assert.rejects(verifier(`Bearer ${idToken}`), (error: unknown) =>
+      error instanceof DomainError && error.statusCode === 401 && error.code === "invalid_access_token",
+    );
+  }
 
   const missingExpiration = await makeToken({ noExpiry: true });
   await assert.rejects(verifier(`Bearer ${missingExpiration}`), (error: unknown) =>

@@ -11,3 +11,6 @@ __pycache__/
 *.pyc
 # Local-only private project documentation (never commit)
 /docs/private/
+
+# Local pnpm content-addressable store (never commit)
+.pnpm-store/

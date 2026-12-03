@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Pool } from "pg";
 import { createApp } from "../../src/app.js";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { DomainError } from "../../src/platform/errors.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -31,10 +32,7 @@ test(
     try {
       await adminPool.query(`CREATE SCHEMA "${schema}"`);
       scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
-      assert.deepEqual(await applyMigrations(scopedPool), [
-        "0001-platform-core.sql",
-        "0002-match-results-and-events.sql",
-      ]);
+      assert.deepEqual(await applyMigrations(scopedPool), expectedMigrationNames());
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
       app = createApp({
@@ -69,10 +67,10 @@ test(
       assert.equal(seasonResponse.statusCode, 201, seasonResponse.payload);
       const season = seasonResponse.json<{ id: string }>();
 
-      const scorerResponse = await call("POST", "/api/v1/admin/players", { displayName: "Mario Rossi" });
+      const scorerResponse = await call("POST", "/api/v1/admin/players", { firstName: "Mario", lastName: "Rossi" });
       assert.equal(scorerResponse.statusCode, 201, scorerResponse.payload);
       const scorer = scorerResponse.json<{ id: string }>();
-      const assistResponse = await call("POST", "/api/v1/admin/players", { displayName: "Luca Bianchi" });
+      const assistResponse = await call("POST", "/api/v1/admin/players", { firstName: "Luca", lastName: "Bianchi" });
       assert.equal(assistResponse.statusCode, 201, assistResponse.payload);
       const assist = assistResponse.json<{ id: string }>();
 
@@ -81,9 +79,15 @@ test(
       const opponent = opponentResponse.json<{ id: string }>();
 
       const competitionResponse = await call("POST", "/api/v1/admin/competitions", {
+        seasonId: season.id,
         name: "Campionato C2",
         category: "league",
         isOfficial: true,
+        participants: [
+          { ref: "myteam", displayName: "MyTeam C2" },
+          { ref: "opponent", displayName: "Avversaria C2" },
+        ],
+        ourParticipantRef: "myteam",
       });
       assert.equal(competitionResponse.statusCode, 201, competitionResponse.payload);
       const competition = competitionResponse.json<{ id: string }>();
@@ -91,8 +95,6 @@ test(
       const teamResponse = await call("PUT", "/api/v1/admin/team", {
         name: "MyTeam C2",
         crestUrl: "https://example.com/crest.png",
-        primaryColor: "#112233",
-        secondaryColor: "#FFFFFF",
         currentSeasonId: season.id,
       });
       assert.equal(teamResponse.statusCode, 200, teamResponse.payload);
@@ -111,6 +113,26 @@ test(
         return response.json<{ id: string }>();
       };
       const match = await createMatch("2026-11-01T15:00:00.000Z");
+      // Goals and cards resolve the stable lineup subject of the current
+      // lineup revision; legacy player ids must map to it, never stand alone.
+      const lineupId = randomUUID();
+      const scorerSubjectId = randomUUID();
+      const assistSubjectId = randomUUID();
+      await scopedPool.query(
+        `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+         VALUES ($1, $2, 1, 'admin_entry', 'admin-user', 'fixture')`,
+        [lineupId, match.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+        [scorerSubjectId, match.id, scorer.id, assistSubjectId, assist.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_entries
+           (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+         VALUES ($1, $2, $3, $4, 0, true, false), ($1, $2, $5, $6, 1, true, false)`,
+        [lineupId, match.id, scorer.id, scorerSubjectId, assist.id, assistSubjectId],
+      );
 
       // ---- authorization and preconditions ----
       const unauthenticated = await call("GET", `/api/v1/admin/matches/${match.id}/result`, undefined, null);
@@ -150,6 +172,17 @@ test(
       assert.equal(result.teamScore, 2);
       assert.equal(result.opponentScore, 1);
       assert.ok(!Number.isNaN(Date.parse(result.recordedAt)));
+
+      const initialPlaceholdersResponse = await call("GET", `/api/v1/admin/matches/${match.id}/events`);
+      assert.equal(initialPlaceholdersResponse.statusCode, 200, initialPlaceholdersResponse.payload);
+      const initialPlaceholders = initialPlaceholdersResponse.json<Array<{
+        id: string; kind: string; side: string; period: number | null; minute: number | null;
+        player: { id: string; displayName: string } | null;
+      }>>();
+      assert.equal(initialPlaceholders.length, 3);
+      assert.ok(initialPlaceholders.every((event) =>
+        event.kind === "goal" && ["team", "opponent"].includes(event.side) && event.period === null &&
+        event.minute === null && event.player === null));
 
       const resultRow = (await scopedPool.query(
         `SELECT match_id, team_score, opponent_score, source_kind, recorded_by
@@ -193,6 +226,8 @@ test(
       assert.deepEqual(createAudit[0].changes, {
         teamScore: { before: null, after: 2 },
         opponentScore: { before: null, after: 1 },
+        revision: { before: null, after: 1 },
+        sourceKind: { before: null, after: "admin_entry" },
       });
 
       const readResult = await call("GET", `/api/v1/admin/matches/${match.id}/result`);
@@ -242,14 +277,16 @@ test(
       });
       assert.equal(opponentCard.statusCode, 201, opponentCard.payload);
 
+      // An unknown scorer stays unknown: the goal is valid and the point is
+      // still credited to the validated side (A2.3).
       const missingScorer = await call("POST", `/api/v1/admin/matches/${match.id}/events`, {
         kind: "goal",
         side: "team",
         period: 1,
         minute: 3,
       });
-      assert.equal(missingScorer.statusCode, 400, missingScorer.payload);
-      assert.equal(missingScorer.json<{ error: string }>().error, "match_event_player_required");
+      assert.equal(missingScorer.statusCode, 201, missingScorer.payload);
+      assert.equal(missingScorer.json<{ player: unknown }>().player, null);
 
       const wrongSideIdentity = await call("POST", `/api/v1/admin/matches/${match.id}/events`, {
         kind: "goal",
@@ -259,7 +296,7 @@ test(
         playerId: scorer.id,
       });
       assert.equal(wrongSideIdentity.statusCode, 400, wrongSideIdentity.payload);
-      assert.equal(wrongSideIdentity.json<{ error: string }>().error, "match_event_player_not_allowed");
+      assert.equal(wrongSideIdentity.json<{ error: string }>().error, "match_event_opponent_scorer_not_allowed");
 
       const unknownPlayer = await call("POST", `/api/v1/admin/matches/${match.id}/events`, {
         kind: "goal",
@@ -268,8 +305,8 @@ test(
         minute: 6,
         playerId: randomUUID(),
       });
-      assert.equal(unknownPlayer.statusCode, 404, unknownPlayer.payload);
-      assert.equal(unknownPlayer.json<{ error: string }>().error, "match_event_player_not_found");
+      assert.equal(unknownPlayer.statusCode, 409, unknownPlayer.payload);
+      assert.equal(unknownPlayer.json<{ error: string }>().error, "lineup_subject_resolution_required");
 
       const unknownAssist = await call("POST", `/api/v1/admin/matches/${match.id}/events`, {
         kind: "goal",
@@ -279,32 +316,39 @@ test(
         playerId: scorer.id,
         assistPlayerId: randomUUID(),
       });
-      assert.equal(unknownAssist.statusCode, 404, unknownAssist.payload);
-      assert.equal(unknownAssist.json<{ error: string }>().error, "match_event_assist_player_not_found");
+      assert.equal(unknownAssist.statusCode, 409, unknownAssist.payload);
+      assert.equal(unknownAssist.json<{ error: string }>().error, "lineup_subject_resolution_required");
 
       const eventsResponse = await call("GET", `/api/v1/admin/matches/${match.id}/events`);
       assert.equal(eventsResponse.statusCode, 200, eventsResponse.payload);
-      const adminEvents = eventsResponse.json<Array<{ id: string; period: number; minute: number; kind: string }>>();
+      const adminEvents = eventsResponse.json<Array<{ id: string; period: number | null; minute: number | null; kind: string }>>();
       assert.deepEqual(
         adminEvents.map(({ period, minute, kind }) => [period, minute, kind]),
         [
+          [1, 3, "goal"],
           [1, 20, "goal"],
           [2, 1, "goal"],
           [2, 10, "yellow_card"],
+          [null, null, "goal"],
+          [null, null, "goal"],
+          [null, null, "goal"],
         ],
-        "events must sort by period first, then minute",
+        "events must sort by period first, then minute; unattributed goals have no time",
       );
       const eventCount = (await scopedPool.query(
         "SELECT count(*)::int AS count FROM match_events WHERE match_id = $1",
         [match.id],
       )).rows[0].count;
-      assert.equal(eventCount, 3);
+      assert.equal(eventCount, 7);
       const eventAuditCount = (await scopedPool.query(
         "SELECT count(*)::int AS count FROM audit_events WHERE entity_type = 'match_event'",
       )).rows[0].count;
-      assert.equal(eventAuditCount, 3);
+      assert.equal(eventAuditCount, 4);
 
       // ---- publication gate and public projection ----
+      // New matches are public by default (0043); this fixture explicitly
+      // removes publication to keep testing the fail-closed gate.
+      await scopedPool.query("UPDATE matches SET published_at = NULL WHERE id = $1", [match.id]);
       const unpublishedScoreboard = await call(
         "GET",
         `/api/v1/public/matches/${match.id}/scoreboard`,
@@ -335,28 +379,49 @@ test(
         events: Array<{
           kind: string;
           side: string;
-          period: number;
-          minute: number;
+          period: number | null;
+          minute: number | null;
           player: { displayName: string } | null;
           assist: { displayName: string } | null;
         }>;
       }>();
       assert.equal(scoreboard.matchId, match.id);
       assert.equal(scoreboard.status, "completed");
-      assert.equal(scoreboard.teamScore, 2);
+      // The admin baseline was 2-1; three accepted team goals add one point each.
+      assert.equal(scoreboard.teamScore, 5);
       assert.equal(scoreboard.opponentScore, 1);
+      const scoreboardEventOrder = scoreboard.events.map(({ period, minute, kind, side }) => [period, minute, kind, side]);
+      assert.deepEqual(scoreboardEventOrder.slice(0, 4), [
+        [1, 3, "goal", "team"],
+        [1, 20, "goal", "team"],
+        [2, 1, "goal", "team"],
+        [2, 10, "yellow_card", "opponent"],
+      ]);
       assert.deepEqual(
-        scoreboard.events.map(({ period, minute, kind, side }) => [period, minute, kind, side]),
-        [
-          [1, 20, "goal", "team"],
-          [2, 1, "goal", "team"],
-          [2, 10, "yellow_card", "opponent"],
-        ],
+        scoreboardEventOrder.slice(4).map((event) => event[3]).sort(),
+        ["opponent", "team", "team"],
+        "the remaining score-generated goals cover both sides; their tie order is unspecified",
       );
-      assert.equal(scoreboard.events.length, 3);
-      assert.equal(scoreboard.events[0]!.player?.displayName, "Mario Rossi");
-      assert.equal(scoreboard.events[0]!.assist?.displayName, "Luca Bianchi");
-      assert.equal(scoreboard.events[2]!.player, null);
+      assert.equal(scoreboard.events.length, 7);
+      assert.equal(scoreboard.events[0]!.player, null);
+      assert.equal(scoreboard.events[1]!.player?.displayName, "Mario Rossi");
+      assert.equal(scoreboard.events[1]!.assist?.displayName, "Luca Bianchi");
+      assert.equal(scoreboard.events[3]!.player, null);
+      assert.equal(scoreboard.events[4]!.player, null);
+      assert.equal(scoreboard.events[5]!.player, null);
+      assert.equal(scoreboard.events[6]!.player, null);
+      const playerStatistics = await call(
+        "GET",
+        `/api/v1/public/player-statistics?matchId=${match.id}`,
+        undefined,
+        null,
+      );
+      assert.equal(playerStatistics.statusCode, 200, playerStatistics.payload);
+      const statisticsPlayers = playerStatistics.json<{ players: Array<{ playerId: string; goals: number | null; assists: number | null }> }>().players;
+      assert.equal(statisticsPlayers.find((player) => player.playerId === scorer.id)?.goals, 1,
+        "a retried event contributes once to player statistics");
+      assert.equal(statisticsPlayers.find((player) => player.playerId === assist.id)?.assists, 1,
+        "a retried assist contributes once to player statistics");
       const publicPayload = scoreboardResponse.payload;
       for (const forbiddenField of ["admin-user", "recordedBy", "sourceKind", "clientEventId", "audit"]) {
         assert.ok(!publicPayload.includes(forbiddenField), `public projection leaked ${forbiddenField}`);
@@ -387,11 +452,14 @@ test(
          ORDER BY recorded_at, id`,
         [match.id],
       )).rows;
-      assert.equal(updateAudit.length, 2);
-      assert.equal(updateAudit[1].operation, "update");
-      assert.equal(updateAudit[1].reason, "correzione referto");
-      assert.deepEqual(updateAudit[1].changes, {
-        teamScore: { before: 2, after: 3 },
+      // create + three goal deltas + the explicit correction.
+      assert.equal(updateAudit.length, 5);
+      const correctionAudit = updateAudit[4];
+      assert.equal(correctionAudit.operation, "update");
+      assert.equal(correctionAudit.reason, "correzione referto");
+      assert.deepEqual(correctionAudit.changes, {
+        teamScore: { before: 5, after: 3 },
+        revision: { before: 4, after: 5 },
       });
       const correctedScoreboard = await call(
         "GET",
@@ -431,6 +499,7 @@ test(
         opponentScore: 0,
       });
       assert.equal(unpublishedResult.statusCode, 200, unpublishedResult.payload);
+      await scopedPool.query("UPDATE matches SET published_at = NULL WHERE id = $1", [unpublishedMatch.id]);
       const stillPrivate = await call(
         "GET",
         `/api/v1/public/matches/${unpublishedMatch.id}/scoreboard`,
@@ -452,6 +521,138 @@ test(
         null,
       );
       assert.equal(noResultScoreboard.statusCode, 404, noResultScoreboard.payload);
+
+      const attributionMatch = await createMatch("2026-12-06T15:00:00.000Z");
+      const attributionResult = await call("PUT", `/api/v1/admin/matches/${attributionMatch.id}/result`, {
+        teamScore: 1,
+        opponentScore: 0,
+      });
+      assert.equal(attributionResult.statusCode, 200, attributionResult.payload);
+      const attributionEventsResponse = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
+      const attributionEvents = attributionEventsResponse.json<Array<{ id: string; side: string; player: unknown }>>();
+      assert.equal(attributionEvents.length, 1);
+      const attributionLineupId = randomUUID();
+      const attributionSubjectId = randomUUID();
+      const attributionAssistSubjectId = randomUUID();
+      await scopedPool.query(
+        `INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason)
+         VALUES ($1, $2, 1, 'admin_entry', 'admin-user', 'attribution fixture')`,
+        [attributionLineupId, attributionMatch.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1, $2, $3), ($4, $2, $5)`,
+        [attributionSubjectId, attributionMatch.id, scorer.id, attributionAssistSubjectId, assist.id],
+      );
+      await scopedPool.query(
+        `INSERT INTO match_lineup_entries
+           (lineup_id, match_id, player_id, subject_id, sort_order, present, starter)
+         VALUES ($1, $2, $3, $4, 0, true, false), ($1, $2, $5, $6, 1, true, false)`,
+        [attributionLineupId, attributionMatch.id, scorer.id, attributionSubjectId, assist.id, attributionAssistSubjectId],
+      );
+      const assigned = await call(
+        "PATCH",
+        `/api/v1/admin/matches/${attributionMatch.id}/events/${attributionEvents[0]!.id}/attribution`,
+        {
+          subjectId: attributionSubjectId,
+          period: 2,
+          minute: 7,
+          assistSubjectId: attributionAssistSubjectId,
+          reason: "marcatore recuperato",
+        },
+      );
+      assert.equal(assigned.statusCode, 200, assigned.payload);
+      assert.equal(assigned.json<{ player: { displayName: string } | null }>().player?.displayName, "Mario Rossi");
+      assert.equal(assigned.json<{ period: number | null; minute: number | null }>().period, 2);
+      assert.equal(assigned.json<{ minute: number | null }>().minute, 7);
+      assert.equal(assigned.json<{ assist: { displayName: string } | null }>().assist?.displayName, "Luca Bianchi");
+      const assignedEvents = await call("GET", `/api/v1/admin/matches/${attributionMatch.id}/events`);
+      assert.equal(assignedEvents.json<Array<{ player: { displayName: string } | null }>>()[0]?.player?.displayName, "Mario Rossi");
+
+      const higherTeamScore = await call("PUT", `/api/v1/admin/matches/${attributionMatch.id}/result`, {
+        teamScore: 2,
+        opponentScore: 0,
+      });
+      assert.equal(higherTeamScore.statusCode, 200, higherTeamScore.payload);
+      const preservedTeamGoal = await scopedPool.query<{
+        source_kind: string; period: number | null; minute: number | null;
+        scorer_subject_id: string | null; assist_subject_id: string | null; retired_at: Date | null;
+      }>(
+        `SELECT source_kind, period, minute, scorer_subject_id, assist_subject_id, retired_at
+         FROM match_events WHERE id=$1`,
+        [attributionEvents.find((event) => event.side === "team")!.id],
+      );
+      assert.deepEqual(preservedTeamGoal.rows[0], {
+        source_kind: "admin_correction", period: 2, minute: 7,
+        scorer_subject_id: attributionSubjectId, assist_subject_id: attributionAssistSubjectId,
+        retired_at: null,
+      });
+
+      await scopedPool.query(
+        `UPDATE match_lineup_entries SET present = false
+         WHERE lineup_id = $1 AND subject_id = $2`,
+        [attributionLineupId, attributionAssistSubjectId],
+      );
+      const notConvoked = await call(
+        "PATCH",
+        `/api/v1/admin/matches/${attributionMatch.id}/events/${attributionEvents[0]!.id}/attribution`,
+        { subjectId: attributionAssistSubjectId, reason: "non convocato" },
+      );
+      assert.equal(notConvoked.statusCode, 409, notConvoked.payload);
+      assert.equal(notConvoked.json<{ error: string }>().error, "goal_scorer_not_in_lineup");
+
+      const opponentPlaceholderMatch = await createMatch("2026-12-13T15:00:00.000Z");
+      const opponentBaseline = await call("PUT", `/api/v1/admin/matches/${opponentPlaceholderMatch.id}/result`, {
+        teamScore: 0,
+        opponentScore: 1,
+      });
+      assert.equal(opponentBaseline.statusCode, 200, opponentBaseline.payload);
+      const opponentBaselineEvents = await call(
+        "GET",
+        `/api/v1/admin/matches/${opponentPlaceholderMatch.id}/events`,
+      );
+      const opponentGoal = opponentBaselineEvents.json<Array<{
+        id: string; side: string; period: number | null; minute: number | null;
+        player: unknown; assist: unknown;
+      }>>().find((event) => event.side === "opponent");
+      assert.ok(opponentGoal, "a known opponent score creates an unattributed opponent goal");
+      const correctedOpponentGoal = await call(
+        "PATCH",
+        `/api/v1/admin/matches/${opponentPlaceholderMatch.id}/events/${opponentGoal.id}`,
+        { period: 2, minute: 17, reason: "minuto verificato" },
+      );
+      assert.equal(correctedOpponentGoal.statusCode, 200, correctedOpponentGoal.payload);
+      assert.deepEqual(
+        (({ side, period, minute, player, assist }) => ({ side, period, minute, player, assist }))(
+          correctedOpponentGoal.json(),
+        ),
+        { side: "opponent", period: 2, minute: 17, player: null, assist: null },
+      );
+
+      const changedScore = await call("PUT", `/api/v1/admin/matches/${opponentPlaceholderMatch.id}/result`, {
+        teamScore: 0,
+        opponentScore: 2,
+        reason: "risultato aggiornato",
+      });
+      assert.equal(changedScore.statusCode, 200, changedScore.payload);
+      const preservedOpponentGoal = await scopedPool.query<{
+        source_kind: string; period: number | null; minute: number | null;
+        scorer_subject_id: string | null; retired_at: Date | null;
+      }>(
+        `SELECT source_kind, period, minute, scorer_subject_id, retired_at
+         FROM match_events WHERE id=$1`,
+        [opponentGoal.id],
+      );
+      assert.deepEqual(preservedOpponentGoal.rows[0], {
+        source_kind: "admin_correction", period: 2, minute: 17,
+        scorer_subject_id: null, retired_at: null,
+      });
+      const reconciledOpponentGoals = await scopedPool.query<{ count: number }>(
+        `SELECT count(*)::int AS count FROM match_events
+         WHERE match_id=$1 AND credited_side='opponent' AND kind='goal' AND retired_at IS NULL`,
+        [opponentPlaceholderMatch.id],
+      );
+      assert.equal(reconciledOpponentGoals.rows[0]!.count, 2,
+        "a score update keeps the corrected goal and adds only the remaining unattributed goal");
 
       const missingMatchId = randomUUID();
       const missingMatchResult = await call("PUT", `/api/v1/admin/matches/${missingMatchId}/result`, {

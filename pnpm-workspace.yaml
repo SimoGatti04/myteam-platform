@@ -1,7 +1,8 @@
 packages:
   - apps/api
-  - apps/web
   - packages/contracts
+  - packages/integrations
+  - packages/stats
 
 allowBuilds:
   'esbuild@0.28.2': true

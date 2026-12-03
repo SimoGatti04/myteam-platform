@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Pool } from "pg";
 import { createApp } from "../../src/app.js";
 import { applyMigrations } from "../../src/persistence/migrate.js";
+import { expectedMigrationNames } from "../helpers/expected-migrations.js";
 import { DomainError } from "../../src/platform/errors.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -31,12 +32,13 @@ test(
     try {
       await adminPool.query(`CREATE SCHEMA "${schema}"`);
       scopedPool = new Pool({ connectionString: testDatabaseUrl, options: `-c search_path=${schema}` });
-      assert.deepEqual(await applyMigrations(scopedPool), ["0001-platform-core.sql", "0002-match-results-and-events.sql"]);
+      assert.deepEqual(await applyMigrations(scopedPool), expectedMigrationNames());
       assert.deepEqual(await applyMigrations(scopedPool), []);
 
       app = createApp({
         logger: false,
         pool: scopedPool,
+        liveAcquireEnabled: true,
         verifyAdminToken: async (authorizationHeader) => {
           if (authorizationHeader !== "Bearer integration-admin") {
             throw new DomainError(401, "authentication_required");
@@ -59,9 +61,11 @@ test(
       for (const url of [
         "/api/v1/admin/seasons",
         "/api/v1/admin/players",
+        `/api/v1/admin/players/${randomUUID()}/references`,
         "/api/v1/admin/roster-memberships",
         "/api/v1/admin/opponents",
         "/api/v1/admin/competitions",
+        `/api/v1/admin/competitions/${randomUUID()}/participants`,
         "/api/v1/admin/matches",
       ]) {
         const unauthorizedRead: InjectResponse = await app.inject({ method: "GET", url });
@@ -102,143 +106,131 @@ test(
       });
       assert.equal(teamConfig.statusCode, 200, teamConfig.payload);
 
+      const formerPlayerResponse = await app.inject({
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "Former", lastName: "Player" },
+      });
+      assert.equal(formerPlayerResponse.statusCode, 201, formerPlayerResponse.payload);
+      const formerPlayer = formerPlayerResponse.json<{ id: string }>();
+      const historicalInit = await app.inject({
+        method: "POST", url: `/api/v1/admin/seasons/${historicalSeason.id}/roster/initialize`, headers,
+        payload: { mode: "empty" },
+      });
+      assert.equal(historicalInit.statusCode, 200, historicalInit.payload);
+      const historicalMembership = await app.inject({
+        method: "POST", url: "/api/v1/admin/roster-memberships", headers,
+        payload: { playerId: formerPlayer.id, seasonId: historicalSeason.id, jerseyNumber: 7 },
+      });
+      assert.equal(historicalMembership.statusCode, 201, historicalMembership.payload);
+      const historicalInitAgain = await app.inject({
+        method: "POST", url: `/api/v1/admin/seasons/${historicalSeason.id}/roster/initialize`, headers,
+        payload: { mode: "empty" },
+      });
+      assert.equal(historicalInitAgain.statusCode, 200, historicalInitAgain.payload);
+      assert.equal(historicalInitAgain.json<{ initialized: boolean }>().initialized, false);
+
       const playerResponse = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/players",
-        headers,
-        payload: { displayName: "Ada Lovelace" },
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "Ada", lastName: "Lovelace" },
       });
       assert.equal(playerResponse.statusCode, 201, playerResponse.payload);
       const player = playerResponse.json<{ id: string }>();
       const adminPlayers = await app.inject({ method: "GET", url: "/api/v1/admin/players", headers });
       assert.equal(adminPlayers.statusCode, 200, adminPlayers.payload);
-      assert.deepEqual(adminPlayers.json<Array<{ id: string }>>().map(({ id }) => id), [player.id]);
+      assert.deepEqual(
+        adminPlayers.json<Array<{ id: string; firstName: string | null; lastName: string | null }>>()
+          .find((listed) => listed.id === formerPlayer.id),
+        { id: formerPlayer.id, displayName: "Former Player", firstName: "Former", lastName: "Player" },
+      );
 
-      const outsideSeasonStart = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: { playerId: player.id, seasonId: season.id, activeFrom: "2026-07-31" },
+      const currentInit = await app.inject({
+        method: "POST", url: `/api/v1/admin/seasons/${season.id}/roster/initialize`, headers,
+        payload: { mode: "select_previous", sourceSeasonId: historicalSeason.id, playerIds: [formerPlayer.id] },
       });
-      assert.equal(outsideSeasonStart.statusCode, 400);
-      assert.deepEqual(outsideSeasonStart.json(), { error: "roster_membership_outside_season" });
-      const outsideSeasonEnd = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: { playerId: player.id, seasonId: season.id, activeFrom: "2027-08-01" },
+      assert.equal(currentInit.statusCode, 200, currentInit.payload);
+      assert.equal(currentInit.json<{ initialized: boolean }>().initialized, true);
+      const copiedMembership = await app.inject({
+        method: "GET", url: `/api/v1/admin/roster-memberships?seasonId=${season.id}`, headers,
       });
-      assert.equal(outsideSeasonEnd.statusCode, 400);
-      assert.deepEqual(outsideSeasonEnd.json(), { error: "roster_membership_outside_season" });
+      assert.equal(copiedMembership.json<Array<{ playerId: string; jerseyNumber: number | null }>>()[0]?.jerseyNumber, 7);
 
       const membershipResponse = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: { playerId: player.id, seasonId: season.id, jerseyNumber: 10, activeFrom: "2026-08-01" },
+        method: "POST", url: "/api/v1/admin/roster-memberships", headers,
+        payload: { playerId: player.id, seasonId: season.id, jerseyNumber: 10 },
       });
       assert.equal(membershipResponse.statusCode, 201, membershipResponse.payload);
-      const membership = membershipResponse.json<{ id: string }>();
-      const invalidMembershipEnd = await app.inject({
-        method: "POST",
-        url: `/api/v1/admin/roster-memberships/${membership.id}/end`,
-        headers,
-        payload: { activeUntil: "2027-08-01" },
-      });
-      assert.equal(invalidMembershipEnd.statusCode, 400);
-      assert.deepEqual(invalidMembershipEnd.json(), { error: "roster_membership_outside_season" });
+      const membership = membershipResponse.json<{ id: string; archivedAt: string | null }>();
+      assert.equal(membership.archivedAt, null);
 
-      const overlappingMembership = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: {
-          playerId: player.id,
-          seasonId: season.id,
-          activeFrom: "2026-09-01",
-          activeUntil: "2026-09-03",
-        },
+      const archived = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/end`, headers,
+        payload: { activeUntil: "2027-07-30", reason: "Temporary archive" },
       });
-      assert.equal(overlappingMembership.statusCode, 409);
-      assert.deepEqual(overlappingMembership.json(), { error: "roster_membership_period_overlaps" });
+      assert.equal(archived.statusCode, 200, archived.payload);
+      assert.notEqual(archived.json<{ archivedAt: string | null }>().archivedAt, null);
 
-      const endMembership = await app.inject({
-        method: "POST",
-        url: `/api/v1/admin/roster-memberships/${membership.id}/end`,
-        headers,
-        payload: { activeUntil: "2026-09-30", reason: "Temporary departure" },
+      const restored = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/restore`, headers,
+        payload: { jerseyNumber: 11, reason: "Back to active roster" },
       });
-      assert.equal(endMembership.statusCode, 200, endMembership.payload);
-      const reentryMembership = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: {
-          playerId: player.id,
-          seasonId: season.id,
-          jerseyNumber: 10,
-          activeFrom: "2026-10-01",
-        },
-      });
-      assert.equal(reentryMembership.statusCode, 201, reentryMembership.payload);
-      const inclusiveOverlap = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: {
-          playerId: player.id,
-          seasonId: season.id,
-          activeFrom: "2026-09-30",
-          activeUntil: "2026-10-02",
-        },
-      });
-      assert.equal(inclusiveOverlap.statusCode, 409);
-      assert.deepEqual(inclusiveOverlap.json(), { error: "roster_membership_period_overlaps" });
+      assert.equal(restored.statusCode, 200, restored.payload);
+      assert.equal(restored.json<{ archivedAt: string | null; activeUntil: string | null; jerseyNumber: number | null }>().archivedAt, null);
+      assert.equal(restored.json<{ activeUntil: string | null }>().activeUntil, null);
+      assert.equal(restored.json<{ jerseyNumber: number | null }>().jerseyNumber, 11);
 
-      const formerPlayerResponse = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/players",
-        headers,
-        payload: { displayName: "Former Player" },
+      const autoSeasonResponse = await app.inject({
+        method: "POST", url: "/api/v1/admin/seasons", headers,
+        payload: { label: "2025/2026", startsOn: "2025-08-01", endsOn: "2026-07-31" },
       });
-      const formerPlayer = formerPlayerResponse.json<{ id: string }>();
-      const formerMembership = await app.inject({
-        method: "POST",
-        url: "/api/v1/admin/roster-memberships",
-        headers,
-        payload: {
-          playerId: formerPlayer.id,
-          seasonId: historicalSeason.id,
-          activeFrom: "2025-02-01",
-          activeUntil: "2025-02-28",
-        },
+      assert.equal(autoSeasonResponse.statusCode, 201, autoSeasonResponse.payload);
+      const autoSeason = autoSeasonResponse.json<{ id: string }>();
+      const atomicPlayerResponse = await app.inject({
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "Grace", lastName: "Hopper", seasonId: autoSeason.id, jerseyNumber: 4 },
       });
-      assert.equal(formerMembership.statusCode, 201, formerMembership.payload);
+      assert.equal(atomicPlayerResponse.statusCode, 201, atomicPlayerResponse.payload);
+      const atomicPlayer = atomicPlayerResponse.json<{ id: string }>();
+      const autoMemberships = await app.inject({
+        method: "GET", url: `/api/v1/admin/roster-memberships?seasonId=${autoSeason.id}`, headers,
+      });
+      assert.equal(autoMemberships.statusCode, 200, autoMemberships.payload);
+      const autoMembership = autoMemberships.json<Array<{ playerId: string; jerseyNumber: number | null; archivedAt: string | null }>>()[0];
+      assert.equal(autoMembership?.playerId, atomicPlayer.id);
+      assert.equal(autoMembership?.jerseyNumber, 4);
+      assert.equal(autoMembership?.archivedAt, null);
 
-      const seasonsWithHistory = await app.inject({ method: "GET", url: "/api/v1/admin/seasons", headers });
-      assert.equal(seasonsWithHistory.statusCode, 200, seasonsWithHistory.payload);
-      assert.deepEqual(
-        seasonsWithHistory.json<Array<{ label: string }>>().map(({ label }) => label),
-        ["2026/2027", "2024/2025"],
+      const playersBeforeInvalidAtomic = await app.inject({ method: "GET", url: "/api/v1/admin/players", headers });
+      const invalidAtomicPlayer = await app.inject({
+        method: "POST", url: "/api/v1/admin/players", headers,
+        payload: { firstName: "No", lastName: "Season", seasonId: randomUUID() },
+      });
+      assert.equal(invalidAtomicPlayer.statusCode, 404);
+      const playersAfterInvalidAtomic = await app.inject({ method: "GET", url: "/api/v1/admin/players", headers });
+      assert.equal(
+        playersAfterInvalidAtomic.json<unknown[]>().length,
+        playersBeforeInvalidAtomic.json<unknown[]>().length,
+        "a failed atomic roster add must not leave an orphan player",
       );
+
+      const correctedPlayer = await app.inject({
+        method: "PATCH", url: `/api/v1/admin/players/${player.id}`, headers,
+        payload: { firstName: "Ada", lastName: "Byron", reason: "Correct surname" },
+      });
+      assert.equal(correctedPlayer.statusCode, 200, correctedPlayer.payload);
+      assert.equal(correctedPlayer.json<{ id: string }>().id, player.id);
+
       const currentSeasonMemberships = await app.inject({
-        method: "GET",
-        url: `/api/v1/admin/roster-memberships?seasonId=${season.id}`,
-        headers,
+        method: "GET", url: `/api/v1/admin/roster-memberships?seasonId=${season.id}`, headers,
       });
       assert.equal(currentSeasonMemberships.statusCode, 200, currentSeasonMemberships.payload);
       assert.equal(currentSeasonMemberships.json<unknown[]>().length, 2);
       const playerMemberships = await app.inject({
-        method: "GET",
-        url: `/api/v1/admin/roster-memberships?playerId=${player.id}`,
-        headers,
+        method: "GET", url: `/api/v1/admin/roster-memberships?playerId=${player.id}`, headers,
       });
       assert.equal(playerMemberships.statusCode, 200, playerMemberships.payload);
-      assert.equal(playerMemberships.json<unknown[]>().length, 2);
+      assert.equal(playerMemberships.json<unknown[]>().length, 1);
       const invalidMembershipFilter = await app.inject({
-        method: "GET",
-        url: "/api/v1/admin/roster-memberships?seasonId=invalid",
-        headers,
+        method: "GET", url: "/api/v1/admin/roster-memberships?seasonId=invalid", headers,
       });
       assert.equal(invalidMembershipFilter.statusCode, 400);
 
@@ -256,9 +248,35 @@ test(
         method: "POST",
         url: "/api/v1/admin/competitions",
         headers,
-        payload: { name: "League", category: "league", isOfficial: true },
+        payload: {
+          seasonId: season.id,
+          name: "League",
+          category: "league",
+          isOfficial: true,
+          participants: [
+            { ref: "managed", displayName: "MAPI GROUP" },
+            { ref: "away", displayName: "Away Club" },
+            { ref: "third", displayName: "Third Club" },
+          ],
+          ourParticipantRef: "managed",
+        },
       });
       const competition = competitionResponse.json<{ id: string }>();
+      const competitionParticipants = await app.inject({
+        method: "GET",
+        url: `/api/v1/admin/competitions/${competition.id}/participants`,
+        headers,
+      });
+      assert.equal(competitionParticipants.statusCode, 200, competitionParticipants.payload);
+      const participantRead = competitionParticipants.json<{
+        ourParticipantId: string;
+        participants: Array<{ id: string; displayName: string }>;
+      }>();
+      assert.deepEqual(
+        participantRead.participants.map(({ displayName }) => displayName),
+        ["Away Club", "MAPI GROUP", "Third Club"],
+      );
+      assert.equal(participantRead.participants.find(({ displayName }) => displayName === "MAPI GROUP")?.id, participantRead.ourParticipantId);
       const listedCompetitions = await app.inject({ method: "GET", url: "/api/v1/admin/competitions", headers });
       assert.equal(listedCompetitions.statusCode, 200, listedCompetitions.payload);
       assert.deepEqual(listedCompetitions.json<Array<{ id: string }>>().map(({ id }) => id), [competition.id]);
@@ -311,7 +329,7 @@ test(
       assert.equal(adminMatchesBeforePublish.statusCode, 200, adminMatchesBeforePublish.payload);
       const listedAdminMatches = adminMatchesBeforePublish.json<Array<{ id: string; publishedAt: string | null; status: string }>>();
       assert.equal(listedAdminMatches.length, 3);
-      assert.ok(listedAdminMatches.every(({ publishedAt }) => publishedAt === null));
+      assert.ok(listedAdminMatches.every(({ publishedAt }) => publishedAt !== null));
       assert.ok(listedAdminMatches.some(({ id }) => id === draftMatch.id && listedAdminMatches.find((item) => item.id === id)?.status === "to_be_scheduled"));
       const seasonMatches = await app.inject({
         method: "GET",
@@ -351,15 +369,22 @@ test(
       assert.equal(clearPublishedTeamName.statusCode, 400);
       assert.deepEqual(clearPublishedTeamName.json(), { error: "team_name_and_crest_required_when_published" });
 
-      const hiddenMatches = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
-      assert.equal(hiddenMatches.statusCode, 200, hiddenMatches.payload);
-      assert.deepEqual(hiddenMatches.json(), { scheduled: [], toBeScheduled: [] });
-      const unpublishedDetail = await app.inject({
+      const publicMatchesAfterTeamPublish = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
+      assert.equal(publicMatchesAfterTeamPublish.statusCode, 200, publicMatchesAfterTeamPublish.payload);
+      const publishedCalendar = publicMatchesAfterTeamPublish.json<{
+        scheduled: Array<{ id: string }>;
+        toBeScheduled: Array<{ id: string }>;
+      }>();
+      assert.deepEqual(
+        publishedCalendar.scheduled.map(({ id }) => id).sort(),
+        [match.id, beyondSeasonMatch.id].sort(),
+      );
+      assert.deepEqual(publishedCalendar.toBeScheduled.map(({ id }) => id), [draftMatch.id]);
+      const publishedDetail = await app.inject({
         method: "GET",
         url: `/api/v1/public/matches/${match.id}`,
       });
-      assert.equal(unpublishedDetail.statusCode, 404);
-      assert.deepEqual(unpublishedDetail.json(), { error: "public_match_not_found" });
+      assert.equal(publishedDetail.statusCode, 200, publishedDetail.payload);
 
       const matchPublish = await app.inject({
         method: "POST",
@@ -432,11 +457,28 @@ test(
       assert.equal(publicTeam.statusCode, 200, publicTeam.payload);
       assert.equal(publicTeam.json<{ currentSeason: { id: string } }>().currentSeason.id, season.id);
 
+      const archiveForPublic = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/end`, headers,
+        payload: { reason: "Archive before public roster readback" },
+      });
+      assert.equal(archiveForPublic.statusCode, 200, archiveForPublic.payload);
+      const publicRosterWithoutArchived = await app.inject({ method: "GET", url: "/api/v1/public/roster" });
+      assert.equal(publicRosterWithoutArchived.statusCode, 200, publicRosterWithoutArchived.payload);
+      assert.deepEqual(
+        publicRosterWithoutArchived.json<{ players: Array<{ id: string }> }>().players.map(({ id }) => id),
+        [formerPlayer.id],
+      );
+      const restoreForPublic = await app.inject({
+        method: "POST", url: `/api/v1/admin/roster-memberships/${membership.id}/restore`, headers,
+        payload: { reason: "Restore after public roster readback" },
+      });
+      assert.equal(restoreForPublic.statusCode, 200, restoreForPublic.payload);
+
       const publicRoster = await app.inject({ method: "GET", url: "/api/v1/public/roster" });
       assert.equal(publicRoster.statusCode, 200, publicRoster.payload);
       assert.deepEqual(
-        publicRoster.json<{ players: Array<{ id: string }> }>().players.map(({ id }) => id),
-        [player.id],
+        publicRoster.json<{ players: Array<{ id: string }> }>().players.map(({ id }) => id).sort(),
+        [formerPlayer.id, player.id].sort(),
       );
 
       const publicMatches = await app.inject({ method: "GET", url: "/api/v1/public/matches" });
@@ -454,23 +496,117 @@ test(
       assert.deepEqual(publicMatchDetail.json(), {
         id: match.id,
         seasonId: season.id,
+        seasonLabel: "2026/2027",
+        opponentId: opponent.id,
+        competitionId: competition.id,
+        homeParticipant: null,
+        awayParticipant: null,
+        isOurTeam: true,
+        ourSide: null,
+        isLive: false,
+        matchdayPhase: null,
+        matchdayNumber: null,
         opponentName: "Away Club",
         competitionName: "League",
         isOfficial: true,
         scheduledAt: "2026-11-08T15:00:00.000Z",
+        scheduledDate: "2026-11-08",
+        scheduledTime: "16:00",
+        venue: null,
         status: "scheduled",
       });
-      for (const unpublishedId of [beyondSeasonMatch.id, draftMatch.id]) {
-        const hiddenDetail: InjectResponse = await app.inject({
+      for (const publicId of [beyondSeasonMatch.id, draftMatch.id]) {
+        const publicDetail: InjectResponse = await app.inject({
           method: "GET",
-          url: `/api/v1/public/matches/${unpublishedId}`,
+          url: `/api/v1/public/matches/${publicId}`,
         });
-        assert.equal(hiddenDetail.statusCode, 404);
-        assert.deepEqual(hiddenDetail.json(), { error: "public_match_not_found" });
+        assert.equal(publicDetail.statusCode, 200, publicDetail.payload);
       }
       const allAdminMatches = await app.inject({ method: "GET", url: "/api/v1/admin/matches", headers });
       assert.equal(allAdminMatches.statusCode, 200, allAdminMatches.payload);
       assert.equal(allAdminMatches.json<unknown[]>().length, 3);
+
+      const awayParticipant = participantRead.participants.find(({ displayName }) => displayName === "Away Club")!;
+      const thirdParticipant = participantRead.participants.find(({ displayName }) => displayName === "Third Club")!;
+      const thirdPartyMatchResponse = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/matches",
+        headers,
+        payload: {
+          seasonId: season.id,
+          competitionId: competition.id,
+          homeParticipantId: awayParticipant.id,
+          awayParticipantId: thirdParticipant.id,
+          isOfficial: true,
+          scheduledAt: "2026-11-22T15:00:00.000Z",
+        },
+      });
+      assert.equal(thirdPartyMatchResponse.statusCode, 201, thirdPartyMatchResponse.payload);
+      const thirdPartyMatch = thirdPartyMatchResponse.json<{
+        id: string;
+        opponentId: string | null;
+        homeParticipant: { displayName: string };
+        awayParticipant: { displayName: string };
+        isOurTeam: boolean;
+      }>();
+      assert.equal(thirdPartyMatch.opponentId, null);
+      assert.equal(thirdPartyMatch.homeParticipant.displayName, "Away Club");
+      assert.equal(thirdPartyMatch.awayParticipant.displayName, "Third Club");
+      assert.equal(thirdPartyMatch.isOurTeam, false);
+
+      const thirdPartyLive = await app.inject({
+        method: "POST",
+        url: "/api/v1/admin/live/acquire",
+        headers,
+        payload: { matchId: thirdPartyMatch.id, clientId: "third-party-ios" },
+      });
+      assert.equal(thirdPartyLive.statusCode, 409, thirdPartyLive.payload);
+      assert.deepEqual(thirdPartyLive.json(), { error: "third_party_match_not_live_eligible" });
+
+      const thirdPartyLineup = await app.inject({
+        method: "PUT",
+        url: `/api/v1/admin/matches/${thirdPartyMatch.id}/lineup`,
+        headers,
+        payload: { expectedRevision: 0, playerIds: [player.id] },
+      });
+      assert.equal(thirdPartyLineup.statusCode, 409, thirdPartyLineup.payload);
+      assert.deepEqual(thirdPartyLineup.json(), { error: "third_party_match_has_no_lineup" });
+
+      const thirdPartyEvent = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/matches/${thirdPartyMatch.id}/events`,
+        headers,
+        payload: { kind: "goal", side: "opponent", period: 1, minute: 5 },
+      });
+      assert.equal(thirdPartyEvent.statusCode, 409, thirdPartyEvent.payload);
+      assert.deepEqual(thirdPartyEvent.json(), { error: "third_party_match_has_no_personal_events" });
+
+      const thirdPartyResult = await app.inject({
+        method: "PUT",
+        url: `/api/v1/admin/matches/${thirdPartyMatch.id}/result`,
+        headers,
+        payload: { homeScore: 2, awayScore: 1 },
+      });
+      assert.equal(thirdPartyResult.statusCode, 200, thirdPartyResult.payload);
+      assert.deepEqual(
+        (({ teamScore, opponentScore, homeScore, awayScore }) => ({ teamScore, opponentScore, homeScore, awayScore }))(
+          thirdPartyResult.json<{ teamScore: number | null; opponentScore: number | null; homeScore: number | null; awayScore: number | null }>(),
+        ),
+        { teamScore: null, opponentScore: null, homeScore: 2, awayScore: 1 },
+      );
+
+      const thirdPartyPublish = await app.inject({
+        method: "POST",
+        url: `/api/v1/admin/matches/${thirdPartyMatch.id}/publish`,
+        headers,
+      });
+      assert.equal(thirdPartyPublish.statusCode, 200, thirdPartyPublish.payload);
+      const thirdPartyPublicMatch = await app.inject({ url: `/api/v1/public/matches/${thirdPartyMatch.id}` });
+      assert.equal(thirdPartyPublicMatch.statusCode, 200, thirdPartyPublicMatch.payload);
+      assert.equal(thirdPartyPublicMatch.json<{ isOurTeam: boolean }>().isOurTeam, false);
+      const thirdPartyScoreboard = await app.inject({ url: `/api/v1/public/matches/${thirdPartyMatch.id}/scoreboard` });
+      assert.equal(thirdPartyScoreboard.statusCode, 200, thirdPartyScoreboard.payload);
+      assert.deepEqual(thirdPartyScoreboard.json<{ events: unknown[] }>().events, []);
 
       const history = await scopedPool.query<{ scheduled_at: Date | null; status: string; reason: string | null }>(
         `SELECT scheduled_at, status, reason FROM match_schedule_history WHERE match_id = $1 ORDER BY recorded_at, id`,

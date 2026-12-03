@@ -1,65 +1,56 @@
-# myteam-platform
+# MyTeam Platform Core
 
-Piattaforma Web/PWA e backend condiviso per MAPI GROUP. Il repository contiene oggi il frontend Web/PWA (`apps/web`), l'API backend e il primo flusso persistente su PostgreSQL (`apps/api`, `packages/contracts`); **non è l'MVP completo**. L'app iOS e la sua sincronizzazione vivono in un repository separato e non sono incluse qui.
+Generic backend for the MyTeam Platform. It provides public and protected HTTP APIs, PostgreSQL persistence, domain rules, audit records, provider synchronization and LIVE match ownership. Web and iOS clients live in separate repositories.
 
-Stato verificato, gate aperti e candidati non ancora integrati: [docs/STATUS.md](docs/STATUS.md).
+## Modules
 
-## Avvio locale
+- `apps/api/` — Fastify service, domain services, API routes and database migrations.
+- `packages/contracts/` — shared TypeBox schemas and DTOs.
+- `packages/stats/` — pure match, player and standings calculations.
+- `packages/integrations/` — provider-neutral adapter contract and the CSI mobile JSON API adapter.
+- `db/migrations/` — ordered PostgreSQL schema changes; migrations run explicitly, never at API boot.
 
-Prerequisiti: Node.js `26.5.0` (versione in `.node-version`), pnpm `10.32.1` e Docker Compose per il PostgreSQL 16 locale.
+The API validates authorization, ownership, input values, revisions and idempotency at the server boundary. Public projections apply the configured visibility rules before returning data.
+
+## Local development
+
+Requirements: Node.js `>=22.12 <27`, pnpm `10.32.1`, and PostgreSQL 16 for persistence tests.
 
 ```sh
-pnpm install
-cp .env.example .env
+pnpm install --frozen-lockfile
+cp -n .env.example .env
 pnpm db:up
 pnpm db:migrate
 pnpm dev
 ```
 
-L'API ascolta su `127.0.0.1:3000`. `GET /health` è un controllo di liveness del processo e non tocca il database; `GET /ready` è la readiness e risponde `200` solo con una connessione PostgreSQL funzionante, altrimenti `503`. Le migrazioni non vengono mai applicate automaticamente dall'API: si eseguono con `pnpm db:migrate`.
+The API listens on `127.0.0.1:3000` by default. `GET /health` checks process liveness; `GET /ready` also checks PostgreSQL. Admin APIs fail closed when OIDC verification or the required admin role is unavailable.
 
-Le scritture admin richiedono un access token OIDC (Logto) valido. Se Logto non è configurato, le rotte admin rispondono `503 admin_auth_not_configured` senza consentire scritture; le letture pubbliche restano disponibili.
+## Provider synchronization
 
-In un secondo terminale:
+The active CSI integration uses its mobile JSON API. It does not use the retired HTML scraper or the retired preview-and-confirm import API. Provider bindings retain synchronization history and can run manually or on their configured daily slots. Automatic CSI network access requires an enabled server-side policy scoped to the exact group. The policy has no expiration date. Requests remain guarded and rate limited. An administrator can clear a binding’s daily slots to stop its scheduled runs.
+
+## Checks
 
 ```sh
-curl --fail http://127.0.0.1:3000/health
-curl --fail http://127.0.0.1:3000/ready
 pnpm check
-pnpm test:integration
 ```
 
-`pnpm test:integration` usa esclusivamente `TEST_DATABASE_URL`, che deve puntare a un database locale il cui nome termina con `_test` (il Compose crea `myteam_platform_test`). Lo script imposta `REQUIRE_POSTGRES_INTEGRATION=1`, quindi **senza `TEST_DATABASE_URL` la suite fallisce** invece di saltare; i test eseguiti direttamente con `node --test` vengono invece saltati. `pnpm db:down` ferma il container e conserva il volume.
-
-## Web e PWA
-
-Il frontend è un'app TypeScript/Vite che parla con l'API tramite le rotte `/api/v1/*`.
+PostgreSQL integration tests require a dedicated local database whose name ends in `_test`:
 
 ```sh
-pnpm --filter @myteam/web dev        # http://127.0.0.1:5173, con proxy /api -> 127.0.0.1:3000
-pnpm --filter @myteam/web test       # unit test (Vitest)
-pnpm --filter @myteam/web build
-pnpm --filter @myteam/web preview    # http://127.0.0.1:4173 sulla build
+TEST_DATABASE_URL=postgresql://localhost/myteam_platform_test pnpm test:integration
 ```
 
-Senza configurazione OIDC (`VITE_LOGTO_ENDPOINT`, `VITE_LOGTO_APP_ID`, `VITE_LOGTO_API_RESOURCE`) l'area amministrativa non effettua login reale; le proiezioni pubbliche restano consultabili. Dettagli del modulo in [apps/web/README.md](apps/web/README.md).
+Never point integration tests at a persistent or production database. Provider tests use injected transports and local fixtures.
 
-## Architettura e responsabilità
+## Current documentation
 
-- `apps/api/`: API backend, responsabilità Core.
-- `packages/contracts/`: schemi e tipi condivisi, responsabilità Core.
-- `apps/web/`: frontend Web/PWA, con stack TypeScript/Vite.
-- `tests/`: suite trasversale posseduta da QA.
-- `packages/integrations/`: confine riservato a Integrations; nessun provider è stato selezionato.
-- `deploy/`: manifest e script di packaging per gli ambienti dell'owner.
-- `docs/platform/`: specifiche di prodotto approvate; leggere indice e stato di approvazione.
-
-Il primo percorso persistente copre configurazione squadra/stagione, giocatori e appartenenze stagionali, avversarie/competizioni, partite, pubblicazione e letture pubbliche. Le API e i DTO sono preliminari: il modello evolverà seguendo le specifiche approvate, senza persistenza temporanea. Consulta [docs/API.md](docs/API.md), [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [ADR C0](docs/decisions/ADR-0001-c0-stack.md) e [ADR PostgreSQL](docs/decisions/ADR-0002-postgresql-persistence.md).
-
-## Riferimenti
-
-- Regole operative: [AGENTS.md](AGENTS.md)
-- Stato e prossimi gate: [docs/STATUS.md](docs/STATUS.md)
-- Verifica: [docs/TESTING.md](docs/TESTING.md)
-- Operatività: [docs/OPERATIONS.md](docs/OPERATIONS.md)
-- Specifiche di prodotto: [docs/platform/README.md](docs/platform/README.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [HTTP API](docs/API.md)
+- [Current implementation status](docs/STATUS.md)
+- [Remaining work](docs/ROADMAP.md)
+- [Testing](docs/TESTING.md)
+- [Operations](docs/OPERATIONS.md)
+- [Active decisions](docs/decisions/README.md)
+- [Repository instructions](AGENTS.md)
