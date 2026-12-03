@@ -1,0 +1,73 @@
+name: Docker Container & Staging Smoke CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  docker-verify:
+    name: Docker Packaging, Non-Root & Staging Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: myteam
+          POSTGRES_PASSWORD: ci-smoke-only
+          POSTGRES_DB: myteam_platform_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U myteam -d myteam_platform_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://myteam:ci-smoke-only@127.0.0.1:54329/myteam_platform_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+          run_install: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Apply migrations to disposable PostgreSQL
+        run: pnpm --filter @myteam/api migrate
+      - name: Build API image
+        run: docker build --file deploy/docker/Dockerfile.api --tag myteam-platform-api:ci .
+      - name: Verify non-root image user
+        run: test "$(docker image inspect myteam-platform-api:ci --format '{{.Config.User}}')" = node
+      - name: Start API container
+        run: |
+          docker run --detach --name myteam-api-ci \
+            --publish 3000:3000 \
+            --add-host host.docker.internal:host-gateway \
+            --env DATABASE_URL="${DATABASE_URL/127.0.0.1/host.docker.internal}" \
+            --env HOST=0.0.0.0 \
+            --env PORT=3000 \
+            myteam-platform-api:ci
+      - name: Check liveness and readiness
+        run: |
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3000/health >/dev/null; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:3000/health
+          curl --fail --silent http://127.0.0.1:3000/ready
+      - name: Remove API container
+        if: always()
+        run: docker rm --force myteam-api-ci || true

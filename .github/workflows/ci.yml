@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Release Gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: myteam
+          POSTGRES_PASSWORD: local-dev-only
+          POSTGRES_DB: myteam_platform_test
+        ports:
+          - 54329:5432
+        options: >-
+          --health-cmd "pg_isready -U myteam -d myteam_platform_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://myteam:local-dev-only@127.0.0.1:54329/myteam_platform_test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.32.1
+          run_install: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build, typecheck and unit tests
+        run: pnpm check
+      - name: PostgreSQL integration tests
+        run: pnpm test:integration
