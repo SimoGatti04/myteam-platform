@@ -229,12 +229,6 @@ async function main(): Promise<void> {
       // opt-in exactly like the production server flag.
       liveAcquireEnabled: process.env.LIVE_ACQUIRE_ENABLED === "true" || process.env.LIVE_ACQUIRE_ENABLED === "1",
       verifyAdminToken: async (header) => {
-        const isolatedToken = process.env.QA_ISOLATED_ADMIN_TOKEN;
-        if (isolatedToken) {
-          if (header === `Bearer ${isolatedToken}`) return { subject: "browser-admin-tester" };
-          throw new DomainError(401, "authentication_required");
-        }
-
         if (header === "Bearer forbidden-token") {
           throw new DomainError(403, "insufficient_permissions");
         }

@@ -39,6 +39,37 @@ test("opponent goals cannot carry one of our player identities", () => {
   );
 });
 
+test("an own goal is credited to the beneficiary side and has no player identities", () => {
+  assert.deepEqual(
+    validateMatchEventCreateInput({
+      kind: "goal", side: "team", creditedSide: "opponent", subtype: "own_goal", period: 1, minute: 5,
+    }),
+    {
+      kind: "goal", teamSide: "team", creditedSide: "opponent", subtype: "own_goal",
+      period: 1, minute: 5, playerId: null, assistPlayerId: null,
+      ...emptyIdentities(),
+    },
+  );
+  assert.deepEqual(
+    validateMatchEventCreateInput({
+      kind: "goal", side: "opponent", creditedSide: "team", subtype: "own_goal", period: 1, minute: 5,
+    }),
+    {
+      kind: "goal", teamSide: "opponent", creditedSide: "team", subtype: "own_goal",
+      period: 1, minute: 5, playerId: null, assistPlayerId: null,
+      ...emptyIdentities(),
+    },
+  );
+  invalid(
+    { kind: "goal", side: "team", creditedSide: "opponent", subtype: "own_goal", period: 1, minute: 5, scorerSubjectId: scorer },
+    "match_event_own_goal_identity_not_allowed",
+  );
+  invalid(
+    { kind: "goal", side: "team", creditedSide: "team", subtype: "own_goal", period: 1, minute: 5 },
+    "own_goal_requires_opposite_credit",
+  );
+});
+
 test("assists are limited to team goals", () => {
   invalid(
     { kind: "yellow_card", side: "team", period: 1, minute: 5, playerId: scorer, assistPlayerId: assist },
@@ -46,6 +77,10 @@ test("assists are limited to team goals", () => {
   );
   invalid(
     { kind: "goal", side: "opponent", period: 1, minute: 5, assistPlayerId: assist },
+    "match_event_assist_requires_team_goal",
+  );
+  invalid(
+    { kind: "goal", side: "team", period: 1, minute: 5, subtype: "penalty", assistPlayerId: assist },
     "match_event_assist_requires_team_goal",
   );
 });

@@ -178,6 +178,16 @@ export async function applyLiveSportClockCommand(
           `UPDATE match_periods SET started_at_utc = COALESCE(started_at_utc, $3), ended_at_utc = NULL, elapsed_final_ms = NULL
            WHERE match_id = $1 AND period_index = $2`, [matchId, next.periodIndex, now],
         );
+      } else if (command.kind === "adjust" && current && command.periodIndex !== current.period_index) {
+        await client.query("DELETE FROM match_periods WHERE match_id = $1 AND period_index > $2", [matchId, next.periodIndex]);
+        await client.query(
+          `INSERT INTO match_periods (match_id, period_index, elapsed_final_ms, started_at_utc)
+           VALUES ($1,$2,NULL,$3)
+           ON CONFLICT (match_id,period_index) DO UPDATE SET
+             elapsed_final_ms=NULL, ended_at_utc=NULL,
+             started_at_utc=COALESCE(match_periods.started_at_utc, EXCLUDED.started_at_utc)`,
+          [matchId, next.periodIndex, next.running ? now : null],
+        );
       }
       await client.query(
         `INSERT INTO audit_events (id,entity_type,entity_id,operation,source_kind,actor_subject,reason,changes,recorded_at)

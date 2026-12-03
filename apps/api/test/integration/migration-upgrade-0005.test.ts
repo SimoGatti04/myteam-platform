@@ -38,7 +38,7 @@ const schemaEvolvedColumns: Record<string, string[]> = {
   match_schedule_history: ["scheduled_date", "scheduled_time", "venue", "schedule_revision"],
   match_results: ["source_reference", "observed_at", "live_command_id", "home_score", "away_score", "revision"],
   opponents: ["crest_url"],
-  polls: ["voter_cookie_key", "scheduled_opens_at", "result_visibility", "recognition_match_ids", "recognition_scope_status"],
+  polls: ["voter_cookie_key", "scheduled_opens_at", "result_visibility", "recognition_match_ids"],
   poll_candidates: ["option_label"],
   team_profile: ["primary_color", "secondary_color", "social_profile_url"],
   players: ["first_name", "last_name"],
@@ -47,7 +47,11 @@ const schemaEvolvedColumns: Record<string, string[]> = {
 };
 
 // Columns present in the 0001-0004 schema but retired by a later migration.
-const retiredColumns = new Set(["team_profile.primary_color", "team_profile.secondary_color"]);
+const retiredColumns = new Set([
+  "team_profile.primary_color",
+  "team_profile.secondary_color",
+  "polls.recognition_scope_status",
+]);
 
 function snapshotProjection(table: string): string {
   const excluded = schemaEvolvedColumns[table];
@@ -222,22 +226,22 @@ test("migrations after 0004 upgrade a populated 0001-0004 schema without changin
     )).rows[0];
     assert.deepEqual(nullableUnknownPeriodEvent, { period: null, minute: null, credited_side: "opponent" });
     const ownGoalEventId = randomUUID();
+    await pool.query(
+      `INSERT INTO match_events
+        (id,match_id,kind,team_side,period,minute,credited_side,subtype,recorded_by)
+       VALUES ($1,$2,'goal','team',NULL,NULL,'opponent','own_goal','synthetic-test')`,
+      [ownGoalEventId, matchId],
+    );
+    const ownGoalEvent = (await pool.query<{ team_side: string; player_id: string | null; credited_side: string; subtype: string; scorer_subject_id: string | null }>(
+      "SELECT team_side,player_id,credited_side,subtype,scorer_subject_id FROM match_events WHERE id=$1", [ownGoalEventId],
+    )).rows[0];
+    assert.deepEqual(ownGoalEvent, {
+      team_side: "team", player_id: null, credited_side: "opponent", subtype: "own_goal", scorer_subject_id: null,
+    }, "an own goal is credited to the opposite side and carries no scorer identity");
     const ownGoalSubjectId = (await pool.query<{ id: string }>(
       "SELECT id FROM match_lineup_subjects WHERE match_id=$1 AND player_id=$2 LIMIT 1", [matchId, playerId],
     )).rows[0]?.id;
-    assert.ok(ownGoalSubjectId, "legacy scorer must have a stable subject in the migrated lineup");
-    await pool.query(
-      `INSERT INTO match_events
-        (id,match_id,kind,team_side,period,minute,player_id,credited_side,subtype,scorer_subject_id,recorded_by)
-       VALUES ($1,$2,'goal','opponent',NULL,NULL,$3,'opponent','own_goal',$4,'synthetic-test')`,
-      [ownGoalEventId, matchId, playerId, ownGoalSubjectId],
-    );
-    const ownGoalEvent = (await pool.query<{ player_id: string; credited_side: string; subtype: string; scorer_subject_id: string }>(
-      "SELECT player_id,credited_side,subtype,scorer_subject_id FROM match_events WHERE id=$1", [ownGoalEventId],
-    )).rows[0];
-    assert.deepEqual(ownGoalEvent, {
-      player_id: playerId, credited_side: "opponent", subtype: "own_goal", scorer_subject_id: ownGoalSubjectId,
-    }, "a team subject can be retained as the legacy scorer of an own goal credited to the opponent");
+    assert.ok(ownGoalSubjectId, "migrated lineup retains its match-local participation subject");
     const intervalId = randomUUID();
     const intervalCommandId = randomUUID();
     await pool.query(

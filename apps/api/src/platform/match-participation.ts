@@ -156,7 +156,11 @@ export async function readMatchParticipation(
     const own = intervalsBySubject.get(entry.subject_id) ?? [];
     const closedMs = own
       .filter((interval) => interval.exited_at_total_ms !== null)
-      .reduce((sum, interval) => sum + Math.max(0, millis(interval.exited_at_total_ms!) - millis(interval.entered_at_total_ms)), 0);
+      .reduce((sum, interval) => {
+        const exitedAt = millis(interval.exited_at_total_ms!);
+        const projectedExit = currentTotal === null ? exitedAt : Math.min(exitedAt, currentTotal);
+        return sum + Math.max(0, projectedExit - millis(interval.entered_at_total_ms));
+      }, 0);
     const open = own.find((interval) => interval.exited_at_total_ms === null) ?? null;
     const projectedOpenMs = open && currentTotal !== null
       ? Math.max(0, currentTotal - millis(open.entered_at_total_ms)) : 0;

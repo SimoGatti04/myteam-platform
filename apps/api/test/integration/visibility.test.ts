@@ -60,11 +60,11 @@ test("D6 overrides are admin-only, persistent, audited, and filtered from public
     const publicRead = await app.inject({ method: "GET", url: scoreboardUrl });
     assert.equal(publicRead.statusCode, 200, publicRead.body);
     assert.equal(publicRead.headers["cache-control"], "no-store", "public scoreboard must not be cached across D6 changes");
-    const publicDto = publicRead.json<{ teamScore: number | null; events: Array<{ id: string; player: unknown; minute: number | null }>; incompleteCategories: string[] }>();
+    const publicDto = publicRead.json<{ teamScore: number | null; events: Array<{ id: string; player: unknown; minute: number | null }> }>();
     assert.equal(publicDto.teamScore, 1, "hiding scorer must not hide score");
     assert.deepEqual(publicDto.events.map((event) => event.id), [eventId]);
     assert.equal(publicDto.events[0]?.player, null);
-    assert.deepEqual(publicDto.incompleteCategories, ["goals"]);
+    assert.equal("incompleteCategories" in publicDto, false);
     assert.equal(publicRead.body.includes("Hidden Scorer"), false, "hidden values must not remain in serialized JSON");
 
     const hideEvent = await app.inject({ method: "PUT", url: "/api/v1/admin/visibility", headers, payload: {
@@ -142,7 +142,6 @@ test("D6 overrides are admin-only, persistent, audited, and filtered from public
         outSubject: { subjectId: string } | null;
         inSubject: { subjectId: string } | null;
       }>;
-      incompleteCategories: string[];
     }>();
     assert.equal(afterOut.events.find((event) => event.id === substitutionEventId)?.outSubject, null);
     assert.deepEqual(afterOut.events.find((event) => event.id === substitutionEventId)?.inSubject, {
@@ -150,7 +149,7 @@ test("D6 overrides are admin-only, persistent, audited, and filtered from public
       playerId: incomingPlayerId,
       displayName: "Incoming Player",
     });
-    assert.deepEqual(afterOut.incompleteCategories, ["substitutions"]);
+    assert.equal("incompleteCategories" in afterOut, false);
     assert.equal(publicAfterOut.body.includes("Outgoing Player"), false);
 
     const hideIn = await app.inject({

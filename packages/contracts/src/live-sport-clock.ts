@@ -46,6 +46,31 @@ export const LiveSportClockSchema = Type.Object({
   revision: Type.Integer({ minimum: 1 }),
 }, { additionalProperties: false });
 
+export const LiveStartingLineupCommandSchema = Type.Object({
+  commandId: Uuid,
+  matchId: Uuid,
+  sessionId: Uuid,
+  clientId: Type.String({ minLength: 1, maxLength: 200 }),
+  expectedClockRevision: Type.Integer({ minimum: 1 }),
+  subjectIds: Type.Array(Uuid, { minItems: 1, maxItems: 5, uniqueItems: true }),
+}, { additionalProperties: false });
+
+export const LiveStartingLineupAckSchema = Type.Object({
+  receiptId: Uuid,
+  commandId: Uuid,
+  sessionId: Uuid,
+  matchId: Uuid,
+  clientId: Type.String(),
+  kind: Type.Literal("match.starting_lineup"),
+  status: Type.Literal("applied"),
+  subjectIds: Type.Array(Uuid, { minItems: 1, maxItems: 5, uniqueItems: true }),
+  elapsedTotalMs: Type.Integer({ minimum: 0 }),
+  clockRevision: Type.Integer({ minimum: 1 }),
+  appliedAt: Type.String({ format: "date-time" }),
+}, { additionalProperties: false });
+
 export type LiveSportClockCommand = Static<typeof LiveSportClockCommandSchema>;
 export type LiveSportClockAck = Static<typeof LiveSportClockAckSchema>;
 export type LiveSportClock = Static<typeof LiveSportClockSchema>;
+export type LiveStartingLineupCommand = Static<typeof LiveStartingLineupCommandSchema>;
+export type LiveStartingLineupAck = Static<typeof LiveStartingLineupAckSchema>;

@@ -120,8 +120,11 @@ const TEAM_EVENT = {
   match_id: "match-win",
   kind: "goal",
   team_side: "team",
+  credited_side: "team",
   player_id: "player-1",
   player_name: "Mario Rossi",
+  subject_id: null,
+  scorer_subject_id: null,
 };
 
 function callIsEventQuery(call: QueryCall): boolean {

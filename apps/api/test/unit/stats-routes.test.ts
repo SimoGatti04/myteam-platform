@@ -60,6 +60,7 @@ class FakePool implements StatsPool {
           match_id: "match-win",
           kind: "goal",
           team_side: "team",
+          credited_side: "team",
           player_id: "player-1",
           player_name: "Mario Rossi",
         }] as unknown as R[],

@@ -172,25 +172,25 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
       team_score: 1, opponent_score: 0, revision: 1, source_kind: "live_goal",
     });
 
-    // Own goal by one of our subjects credited to the opponent: 1-1.
+    // The opponent's own goal is credited to MAPI without a player attribution: 2-0.
     const ownGoal = await postEvent(matchId, randomUUID(), {
-      kind: "goal", creditedSide: "opponent", subtype: "own_goal",
-      periodIndex: 1, minute: 10, scorerSubjectId: scorerSubjectId,
+      kind: "goal", creditedSide: "team", subtype: "own_goal",
+      periodIndex: 1, minute: 10,
     });
     assert.equal(ownGoal.statusCode, 201, ownGoal.body);
     assert.deepEqual(ownGoal.json<{ score: unknown }>().score, {
-      teamScore: 1, opponentScore: 1, homeScore: null, awayScore: null, revision: 2,
+      teamScore: 2, opponentScore: 0, homeScore: null, awayScore: null, revision: 2,
     });
     const ownGoalRow = (await pool.query<{
-      team_side: string; credited_side: string; subtype: string; scorer_subject_id: string; source_kind: string;
+      team_side: string; credited_side: string; subtype: string; scorer_subject_id: string | null; source_kind: string;
     }>(
       `SELECT team_side, credited_side, subtype, scorer_subject_id, source_kind
        FROM match_events WHERE match_id = $1 ORDER BY created_at DESC LIMIT 1`,
       [matchId],
     )).rows[0];
     assert.deepEqual(ownGoalRow, {
-      team_side: "team", credited_side: "opponent", subtype: "own_goal",
-      scorer_subject_id: scorerSubjectId, source_kind: "live_command",
+      team_side: "opponent", credited_side: "team", subtype: "own_goal",
+      scorer_subject_id: null, source_kind: "live_command",
     });
 
     // Penalty with a known scorer and an explicitly unknown minute.
@@ -200,7 +200,7 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
     });
     assert.equal(penalty.statusCode, 201, penalty.body);
     assert.deepEqual(penalty.json<{ score: unknown }>().score, {
-      teamScore: 2, opponentScore: 1, homeScore: null, awayScore: null, revision: 3,
+      teamScore: 3, opponentScore: 0, homeScore: null, awayScore: null, revision: 3,
     });
     assert.equal((await pool.query<{ minute: number | null }>(
       "SELECT minute FROM match_events WHERE match_id = $1 AND subtype = 'penalty'", [matchId],
@@ -215,7 +215,7 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
     const assistedAck = assisted.json<{
       receiptId: string; score: { teamScore: number; opponentScore: number };
     }>();
-    assert.equal(assistedAck.score.teamScore, 3);
+    assert.equal(assistedAck.score.teamScore, 4);
     const assistedEvents = await app.inject({
       method: "GET", url: `/api/v1/admin/matches/${matchId}/events`, headers: { authorization: "Bearer admin" },
     });
@@ -244,7 +244,7 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
     });
     assert.equal(untimed.statusCode, 201, untimed.body);
     assert.deepEqual(await scoreOf(matchId), {
-      team_score: 5, opponent_score: 1, revision: 6, source_kind: "live_goal",
+      team_score: 6, opponent_score: 0, revision: 6, source_kind: "live_goal",
     });
 
     // An admin correction replaces the baseline instead of recounting events.
@@ -297,13 +297,23 @@ test("A2.3 goal to score is atomic, idempotent and keeps admin corrections autho
     const goalReceipt = afterCorrection.json<{ receiptId: string; commandId: string }>();
     const correctionRequest = {
       method: "PATCH" as const, url: `/api/v1/admin/matches/${matchId}/events/${goalReceipt.receiptId}`,
-      payload: { minute: 31, period: 2, reason: "Correzione LIVE" },
+      payload: { minute: 31, period: 2, subtype: "own_goal", reason: "Correzione LIVE" },
     };
     const deniedCorrection = await app.inject({ ...correctionRequest, headers: { authorization: "Bearer admin" } });
     assert.equal(deniedCorrection.statusCode, 409, deniedCorrection.body);
     const allowedCorrection = await app.inject({ ...correctionRequest, headers: { authorization: "Bearer admin", ...proofHeaders } });
     assert.equal(allowedCorrection.statusCode, 200, allowedCorrection.body);
-    assert.equal(allowedCorrection.json<{ minute: number }>().minute, 31);
+    assert.deepEqual(
+      (({ minute, subtype, side, creditedSide, scorerSubject }) => ({ minute, subtype, side, creditedSide, scorerSubject }))(
+        allowedCorrection.json<{
+          minute: number; subtype: string; side: string; creditedSide: string;
+          scorerSubject: unknown;
+        }>()),
+      { minute: 31, subtype: "own_goal", side: "opponent", creditedSide: "team", scorerSubject: null },
+    );
+    assert.deepEqual(await scoreOf(matchId), {
+      team_score: 4, opponent_score: 0, revision: 8, source_kind: "live_goal",
+    });
     const undoGoal = await app.inject({
       method: "POST", url: "/api/v1/admin/live/commands/undo-event",
       headers: { authorization: "Bearer admin", ...proofHeaders },

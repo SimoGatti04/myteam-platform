@@ -9,6 +9,7 @@ import { resolveLineupSubject } from "./service.js";
 
 interface ClockRow extends QueryResultRow {
   period_index: number;
+  elapsed_period_ms: string | number;
   elapsed_total_ms: string | number;
   running_since_utc: Date | string | null;
   running: boolean;
@@ -127,7 +128,7 @@ export async function applyLiveMatchSubstitution(
       }
 
       const clock = (await client.query<ClockRow>(
-        `SELECT period_index, elapsed_total_ms, running_since_utc, running, revision
+        `SELECT period_index, elapsed_period_ms, elapsed_total_ms, running_since_utc, running, revision
          FROM match_sport_clock WHERE match_id = $1 FOR UPDATE`,
         [matchId],
       )).rows[0];
@@ -136,6 +137,7 @@ export async function applyLiveMatchSubstitution(
       const delta = clock.running && clock.running_since_utc
         ? Math.max(0, now.getTime() - new Date(clock.running_since_utc).getTime()) : 0;
       const elapsedTotalMs = millis(clock.elapsed_total_ms) + delta;
+      const elapsedPeriodMs = millis(clock.elapsed_period_ms) + delta;
       const clockRevision = Number(clock.revision);
 
       const outSubject = await resolveLineupSubject(client, matchId, command.outSubjectId, null);
@@ -196,10 +198,10 @@ export async function applyLiveMatchSubstitution(
           (id, match_id, kind, team_side, credited_side, subtype, period, minute,
            player_id, assist_player_id, subject_id, scorer_subject_id, assist_subject_id,
            out_subject_id, in_subject_id, client_event_id, source_kind, recorded_by)
-         VALUES ($1,$2,'substitution','team','team',NULL,$3,NULL,
-                 NULL,NULL,NULL,NULL,NULL,$4,$5,$6,'live_command',$7)
+         VALUES ($1,$2,'substitution','team','team',NULL,$3,$4,
+                 NULL,NULL,NULL,NULL,NULL,$5,$6,$7,'live_command',$8)
          RETURNING id, period, out_subject_id, in_subject_id, created_at`,
-        [eventId, matchId, clock.period_index, outSubject.subjectId, inSubject.subjectId,
+        [eventId, matchId, clock.period_index, Math.floor(elapsedPeriodMs / 60_000), outSubject.subjectId, inSubject.subjectId,
           command.commandId, actor.subject],
       )).rows[0];
       if (!inserted) throw new Error("Match substitution insert returned no row");

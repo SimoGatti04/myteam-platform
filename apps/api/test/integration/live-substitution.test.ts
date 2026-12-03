@@ -237,7 +237,7 @@ test("A2.4 substitution closes and opens participation intervals atomically at t
       [matchId],
     )).rows[0]!;
     assert.deepEqual(event, {
-      kind: "substitution", period: 1, minute: null, out_subject_id: onPitchSubject,
+      kind: "substitution", period: 1, minute: 0, out_subject_id: onPitchSubject,
       in_subject_id: benchSubject, client_event_id: commandId, source_kind: "live_command",
     });
 

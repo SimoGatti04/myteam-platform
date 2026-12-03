@@ -176,7 +176,7 @@ test("public calendar imports and reads matchday values from the latest provider
       providerId: "stub-mobile",
       actorSubject: "matchday-admin",
     });
-    assert.deepEqual(protectedOutcome, { appliedMatches: 2, skipped: 0 });
+    assert.deepEqual(protectedOutcome, { appliedMatches: 1, skipped: 0 });
 
     await pool.query(
       "INSERT INTO team_profile (id,name,current_season_id,published_at) VALUES (1,'MAPI',$1,now())",
@@ -186,8 +186,9 @@ test("public calendar imports and reads matchday values from the latest provider
     assert.equal(publicResponse.statusCode, 200, publicResponse.payload);
     const publicMatches = publicResponse.json<{ scheduled: PublicMatchDto[]; toBeScheduled: PublicMatchDto[] }>();
     const publicById = new Map([...publicMatches.scheduled, ...publicMatches.toBeScheduled].map((match) => [match.id, match]));
-    assert.equal(publicById.get(firstLegId)?.matchdayPhase, "ritorno");
-    assert.equal(publicById.get(firstLegId)?.matchdayNumber, 9);
+    // The later provider snapshot cannot replace the explicit Admin correction.
+    assert.equal(publicById.get(firstLegId)?.matchdayPhase, "andata");
+    assert.equal(publicById.get(firstLegId)?.matchdayNumber, 3);
     assert.equal(publicById.get(returnLegId)?.matchdayPhase, "ritorno");
     assert.equal(publicById.get(returnLegId)?.matchdayNumber, 1);
     assert.equal(publicById.get(undatedId)?.matchdayPhase, "andata");

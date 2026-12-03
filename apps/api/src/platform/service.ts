@@ -203,6 +203,7 @@ interface MatchRow extends QueryResultRow {
   venue: string | null;
   schedule_revision: number;
   status: MatchStatusResponse;
+  is_live?: boolean;
   published_at: Date | string | null;
   archived_at?: Date | string | null;
   is_provider_match?: boolean;
@@ -468,9 +469,8 @@ export function validateMatchEventCreateInput(input: MatchEventCreateRequest): V
   const hasLegacySide = input.side !== undefined && input.side !== null;
   const hasCreditedSide = input.creditedSide !== undefined && input.creditedSide !== null;
   if (hasLegacySide && hasCreditedSide && input.side !== input.creditedSide) {
-    // The only legitimate divergence is a legacy own-goal payload: the event
-    // belongs to our team but the point is credited to the opponent.
-    const ownGoalSidePair = subtype === "own_goal" && input.side === "team" && input.creditedSide === "opponent";
+    // An own goal is an action by one side credited to the other.
+    const ownGoalSidePair = subtype === "own_goal";
     if (!ownGoalSidePair) throw new DomainError(400, "match_event_side_conflict");
   }
 
@@ -479,12 +479,13 @@ export function validateMatchEventCreateInput(input: MatchEventCreateRequest): V
   const creditedSide = input.creditedSide ?? input.side
     ?? (kind === "substitution" ? "team" : undefined);
   if (creditedSide === undefined) throw new DomainError(400, "match_event_side_required");
-  const teamSide: MatchEventSide = kind === "substitution" || subtype === "own_goal" || hasTeamIdentity
-    ? "team"
-    : creditedSide;
+  const inferredSide: MatchEventSide = subtype === "own_goal"
+    ? (creditedSide === "team" ? "opponent" : "team")
+    : kind === "substitution" || hasTeamIdentity ? "team" : creditedSide;
+  const teamSide: MatchEventSide = input.side ?? inferredSide;
 
-  if (kind === "goal" && subtype === "own_goal" && creditedSide !== "opponent") {
-    throw new DomainError(400, "own_goal_requires_opponent_credit");
+  if (kind === "goal" && subtype === "own_goal" && creditedSide === teamSide) {
+    throw new DomainError(400, "own_goal_requires_opposite_credit");
   }
 
   if (kind === "substitution") {
@@ -510,9 +511,12 @@ export function validateMatchEventCreateInput(input: MatchEventCreateRequest): V
         && (playerId !== null || scorerSubjectId !== null)) {
       throw new DomainError(400, "match_event_opponent_scorer_not_allowed");
     }
+    if (subtype === "own_goal" && (playerId !== null || scorerSubjectId !== null || assistPlayerId !== null || assistSubjectId !== null)) {
+      throw new DomainError(400, "match_event_own_goal_identity_not_allowed");
+    }
     const hasAssist = assistPlayerId !== null || assistSubjectId !== null;
     if (hasAssist) {
-      if (creditedSide !== "team" || subtype === "own_goal") {
+      if (creditedSide !== "team" || subtype === "own_goal" || subtype === "penalty") {
         throw new DomainError(400, "match_event_assist_requires_team_goal");
       }
       if (playerId !== null && assistPlayerId !== null && playerId === assistPlayerId) {
@@ -775,6 +779,10 @@ async function activateRosterMembership(
   return membershipDto(row);
 }
 
+function matchDisplayStatus(row: Pick<MatchRow, "status" | "is_live">) {
+  return row.is_live === true ? "in_progress" : row.status;
+}
+
 function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
   return {
     id: row.id,
@@ -804,7 +812,7 @@ function publicMatchDto(row: PublicMatchRow): PublicMatchDto {
     scheduledAt: toDateTime(row.scheduled_at),
     scheduledDate: row.scheduled_date ?? null,
     scheduledTime: row.scheduled_time ?? null,
-    status: row.status,
+    status: matchDisplayStatus(row),
   };
 }
 
@@ -826,7 +834,7 @@ function matchDto(row: MatchRow): MatchDto {
     scheduledTime: row.scheduled_time ?? null,
     venue: row.venue ?? null,
     scheduleRevision: row.schedule_revision ?? 0,
-    status: row.status,
+    status: matchDisplayStatus(row),
     publishedAt: toDateTime(row.published_at),
     archivedAt: toDateTime(row.archived_at ?? null),
     isProviderMatch: row.is_provider_match === true,
@@ -870,7 +878,8 @@ const MATCH_DETAIL_COLUMNS = `m.id, m.season_id, m.opponent_id, m.competition_id
   m.is_official, m.scheduled_at, m.scheduled_date::text AS scheduled_date,
   m.scheduled_time, m.venue, m.schedule_revision, m.status, m.published_at, m.archived_at,
   EXISTS (SELECT 1 FROM provider_external_links pel
-          WHERE pel.entity_kind='match' AND pel.internal_id=m.id) AS is_provider_match`;
+          WHERE pel.entity_kind='match' AND pel.internal_id=m.id) AS is_provider_match,
+  EXISTS (SELECT 1 FROM live_sessions ls WHERE ls.match_id = m.id AND ls.state = 'active') AS is_live`;
 
 const MATCH_DETAIL_JOINS = `FROM matches m
   LEFT JOIN competitions c ON c.id = m.competition_id
@@ -881,8 +890,7 @@ const MATCH_DETAIL_JOINS = `FROM matches m
   LEFT JOIN team_profile tp ON tp.id = 1`;
 
 const PUBLIC_MATCH_DETAIL_COLUMNS = `${MATCH_DETAIL_COLUMNS}, s.label AS season_label,
-  m.matchday_phase, m.matchday_number,
-  EXISTS (SELECT 1 FROM live_sessions ls WHERE ls.match_id = m.id AND ls.state = 'active') AS is_live`;
+  m.matchday_phase, m.matchday_number`;
 const PUBLIC_MATCH_DETAIL_JOINS = `${MATCH_DETAIL_JOINS} LEFT JOIN seasons s ON s.id = m.season_id`;
 
 async function readMatchDto(pool: Pool | PoolClient, matchId: string): Promise<MatchDto> {
@@ -3555,7 +3563,7 @@ export class PlatformService {
          ORDER BY CASE WHEN state = 'active' THEN 0 ELSE 1 END, started_at DESC, id DESC
          LIMIT 1`,
       )).rows[0];
-      if (!latestSession) return { session: null, match: null, recordedResult: null, score: null, events: [], clock: null };
+      if (!latestSession) return { session: null, match: null, recordedResult: null, score: null, events: [], clock: null, periodTransitions: [] };
 
       const match = (await client.query<MatchRow>(
           `SELECT m.id, m.season_id, m.opponent_id, m.competition_id, m.home_participant_id,
@@ -3617,6 +3625,40 @@ export class PlatformService {
          ORDER BY e.period, e.minute, e.created_at, e.id`,
         [match.id],
       )).rows;
+      const periodTransitionRows = (await client.query<{
+        command_id: string; period_index: number; previous_period_elapsed_ms: string | number;
+        elapsed_total_ms: string | number; applied_at: Date | string; has_later_event: boolean; undone: boolean;
+      }>(
+        `SELECT command.command_id, command.period_index,
+                COALESCE(previous.elapsed_final_ms, 0) AS previous_period_elapsed_ms,
+                command.elapsed_total_ms, command.applied_at,
+                EXISTS (
+                  SELECT 1 FROM match_events event
+                  WHERE event.match_id = command.match_id AND event.source_kind = 'live_command'
+                    AND event.created_at > command.applied_at
+                ) AS has_later_event,
+                EXISTS (
+                  SELECT 1 FROM live_match_sport_clock_commands undo
+                  WHERE undo.match_id = command.match_id AND undo.kind = 'adjust'
+                    AND undo.reason = 'undo_period:' || command.command_id::text
+                ) AS undone
+         FROM live_match_sport_clock_commands command
+         LEFT JOIN match_periods previous ON previous.match_id = command.match_id
+           AND previous.period_index = command.period_index - 1
+         WHERE command.match_id = $1 AND command.kind = 'next_period'
+         ORDER BY command.applied_at, command.command_id`,
+        [match.id],
+      )).rows;
+      const periodTransitions = periodTransitionRows.map((row) => ({
+        commandId: row.command_id,
+        periodIndex: Number(row.period_index),
+        previousPeriodElapsedMs: Number(row.previous_period_elapsed_ms),
+        elapsedTotalMs: Number(row.elapsed_total_ms),
+        appliedAt: toDateTime(row.applied_at)!,
+        canUndo: latestSession.state === 'active' && !row.undone && !row.has_later_event
+          && sportClock?.last_command_id === row.command_id,
+        undone: row.undone,
+      }));
       const periodStarts = new Map<number, number>();
       if (sportClock && eventRows.some((event) => event.participation_total_ms !== null)) {
         const previous = await client.query<{ period_index: number; elapsed_final_ms: string }>(
@@ -3686,6 +3728,7 @@ export class PlatformService {
           serverNowUtc: toDateTime(sportClock.server_now_utc)!,
           revision: Number(sportClock.revision),
         } : clockRow ? liveMatchClock(clockRow) : null,
+        periodTransitions,
       };
     });
   }
@@ -4144,7 +4187,8 @@ export class PlatformService {
             `SELECT count(DISTINCT result_revision_after)::int AS revisions
              FROM match_score_deltas
              WHERE match_id=$1 AND result_revision_after>$2 AND result_revision_after<=$3
-               AND source_kind='live_command' AND (reason LIKE 'goal_event:%' OR left(reason,10)='undo_goal:')`,
+               AND ((source_kind='live_command' AND (reason LIKE 'goal_event:%' OR left(reason,10)='undo_goal:'))
+                 OR (source_kind='admin_correction' AND reason LIKE 'goal_recredit:%'))`,
             [matchId, delta.result_revision_after, score.revision],
           )).rows[0];
           if (later?.revisions !== score.revision - delta.result_revision_after) {
@@ -4191,18 +4235,24 @@ export class PlatformService {
     const reason = textOrNull(input.reason);
     return inTransaction(this.pool, async (client) => {
       await assertLiveSportWriteAllowed(client, matchId, proof);
-      const match = (await client.query<{ id: string; season_id: string; competition_id: string | null }>(
-        "SELECT id, season_id, competition_id FROM matches WHERE id = $1 FOR UPDATE",
+      const match = (await client.query<{
+        id: string; season_id: string; competition_id: string | null;
+        home_participant_id: string | null; away_participant_id: string | null; our_participant_id: string | null;
+      }>(
+        `SELECT m.id, m.season_id, m.competition_id, m.home_participant_id, m.away_participant_id,
+                c.our_participant_id
+         FROM matches m LEFT JOIN competitions c ON c.id = m.competition_id
+         WHERE m.id = $1 FOR UPDATE OF m`,
         [matchId],
       )).rows[0];
       if (!match) throw new DomainError(404, "match_not_found");
 
       const event = (await client.query<{
-        id: string; client_event_id: string | null; in_subject_id: string | null; kind: string; team_side: string; source_kind: string; player_id: string | null;
+        id: string; client_event_id: string | null; in_subject_id: string | null; kind: string; team_side: string; credited_side: string; subtype: string | null; source_kind: string; player_id: string | null;
         subject_id: string | null; scorer_subject_id: string | null; period: number | null; minute: number | null;
         assist_subject_id: string | null; assist_player_id: string | null; retired_at: Date | null;
       }>(
-        `SELECT id, client_event_id, in_subject_id, kind, team_side, source_kind, player_id, subject_id, scorer_subject_id, period, minute,
+        `SELECT id, client_event_id, in_subject_id, kind, team_side, credited_side, subtype, source_kind, player_id, subject_id, scorer_subject_id, period, minute,
                 assist_subject_id, assist_player_id, retired_at
          FROM match_events WHERE id = $1 AND match_id = $2 FOR UPDATE`,
         [eventId, matchId],
@@ -4218,7 +4268,7 @@ export class PlatformService {
         }
         const period = input.period === undefined ? event.period : input.period;
         const minute = input.minute === undefined ? event.minute : input.minute;
-        if (!reason || (participation && (!event.client_event_id || period === null || minute === null)) ||
+        if (input.subtype !== undefined || (participation && (!event.client_event_id || period === null || minute === null)) ||
             (!participation && input.second !== undefined)) {
           throw new DomainError(400, "live_event_time_required");
         }
@@ -4245,14 +4295,28 @@ export class PlatformService {
         throw new DomainError(409, "match_event_not_assignable");
       }
       const hasCorrection = input.subjectId !== undefined || input.period !== undefined
-        || input.minute !== undefined || input.assistSubjectId !== undefined;
+        || input.minute !== undefined || input.assistSubjectId !== undefined || input.subtype !== undefined;
       if (!hasCorrection) throw new DomainError(400, "match_event_correction_empty");
-      if (event.team_side === "opponent" && (input.subjectId !== undefined || input.assistSubjectId !== undefined)) {
+      if (event.credited_side === "opponent" && (input.subjectId !== undefined || input.assistSubjectId !== undefined)) {
         throw new DomainError(409, "match_event_opponent_identity_not_allowed");
       }
 
-      const needsLineup = event.team_side === "team"
-        && (input.subjectId !== undefined || (input.assistSubjectId !== undefined && input.assistSubjectId !== null));
+      const subtype = input.subtype === undefined ? event.subtype : input.subtype;
+      if (subtype === "own_goal" && ((input.subjectId !== undefined && input.subjectId !== null)
+          || (input.assistSubjectId !== undefined && input.assistSubjectId !== null))) {
+        throw new DomainError(409, "match_event_own_goal_identity_not_allowed");
+      }
+      if (subtype === "penalty" && input.assistSubjectId !== undefined && input.assistSubjectId !== null) {
+        throw new DomainError(409, "match_event_assist_requires_team_goal");
+      }
+      const creditedSide = event.credited_side;
+      const teamSide = subtype === "own_goal"
+        ? (creditedSide === "team" ? "opponent" : "team")
+        : creditedSide;
+
+      const needsLineup = creditedSide === "team" && subtype !== "own_goal"
+        && (input.subjectId !== undefined && input.subjectId !== null
+          || (input.assistSubjectId !== undefined && input.assistSubjectId !== null));
       const lineup = needsLineup
         ? await client.query<{ subject_id: string; player_id: string | null; present: boolean }>(
             `SELECT e.subject_id, s.player_id, e.present
@@ -4272,14 +4336,31 @@ export class PlatformService {
       let assistPlayerId = event.assist_player_id;
       let assistSubjectId = event.assist_subject_id;
 
-      if (input.subjectId !== undefined) {
-        const scorer = subjects.get(input.subjectId);
-        if (!scorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
-        const existingScorer = input.subjectId === event.scorer_subject_id || input.subjectId === event.subject_id;
-        if (!scorer.present && !existingScorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
-        playerId = scorer.player_id;
+      if (subtype === "own_goal") {
+        playerId = null;
         subjectId = null;
-        scorerSubjectId = scorer.subject_id;
+        scorerSubjectId = null;
+        assistPlayerId = null;
+        assistSubjectId = null;
+      } else if (subtype === "penalty") {
+        assistPlayerId = null;
+        assistSubjectId = null;
+      }
+
+      if (input.subjectId !== undefined) {
+        if (input.subjectId === null) {
+          playerId = null;
+          subjectId = null;
+          scorerSubjectId = null;
+        } else {
+          const scorer = subjects.get(input.subjectId);
+          if (!scorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+          const existingScorer = input.subjectId === event.scorer_subject_id || input.subjectId === event.subject_id;
+          if (!scorer.present && !existingScorer) throw new DomainError(409, "goal_scorer_not_in_lineup");
+          playerId = scorer.player_id;
+          subjectId = null;
+          scorerSubjectId = scorer.subject_id;
+        }
       }
 
       if (input.assistSubjectId !== undefined) {
@@ -4315,10 +4396,10 @@ export class PlatformService {
 
       const period = input.period === undefined ? event.period : input.period;
       const minute = input.minute === undefined ? event.minute : input.minute;
-
       const valuesChanged = playerId !== event.player_id || subjectId !== event.subject_id
         || scorerSubjectId !== event.scorer_subject_id || assistPlayerId !== event.assist_player_id
-        || assistSubjectId !== event.assist_subject_id || period !== event.period || minute !== event.minute;
+        || assistSubjectId !== event.assist_subject_id || period !== event.period || minute !== event.minute
+        || subtype !== event.subtype || creditedSide !== event.credited_side || teamSide !== event.team_side;
       if (!valuesChanged) {
         const unchanged = (await client.query<MatchEventRow>(
           `SELECT ${MATCH_EVENT_COLUMNS} ${MATCH_EVENT_JOINS} WHERE e.id = $1`,
@@ -4338,6 +4419,9 @@ export class PlatformService {
           assistSubjectId: event.assist_subject_id,
           period: event.period,
           minute: event.minute,
+          subtype: event.subtype,
+          creditedSide: event.credited_side,
+          teamSide: event.team_side,
           sourceKind: event.source_kind,
         },
         {
@@ -4348,6 +4432,9 @@ export class PlatformService {
           assistSubjectId,
           period,
           minute,
+          subtype,
+          creditedSide,
+          teamSide,
           sourceKind,
         },
       );
@@ -4356,8 +4443,8 @@ export class PlatformService {
         `UPDATE match_events
          SET player_id = $2, subject_id = $3, scorer_subject_id = $4,
              assist_player_id = $5, assist_subject_id = $6,
-             period = $7, minute = $8,
-             source_kind = $10, recorded_by = $9, updated_at = now()
+             period = $7, minute = $8, subtype = $9, credited_side = $10,
+             team_side = $11, source_kind = $13, recorded_by = $12, updated_at = now()
          WHERE id = $1`,
         [
           eventId,
@@ -4368,6 +4455,9 @@ export class PlatformService {
           assistSubjectId,
           period,
           minute,
+          subtype,
+          creditedSide,
+          teamSide,
           actor.subject,
           sourceKind,
         ],
@@ -4513,11 +4603,36 @@ export class PlatformService {
       }
       const visibilityRules = await getMatchVisibilityRules(client, id);
       const events = row.is_our_team
-        ? await client.query<MatchEventRow>(
-            `SELECT ${MATCH_EVENT_COLUMNS}
+        ? await client.query<MatchEventRow & { live_substitution_minute: number | null }>(
+            `SELECT ${MATCH_EVENT_COLUMNS}, substitution_clock.minute AS live_substitution_minute
              ${MATCH_EVENT_JOINS}
+             LEFT JOIN LATERAL (
+               SELECT (
+                 GREATEST(0::bigint, closed_interval.exited_at_total_ms - COALESCE((
+                   SELECT sum(previous_period.elapsed_final_ms)::bigint
+                   FROM match_periods previous_period
+                   WHERE previous_period.match_id = e.match_id
+                     AND previous_period.period_index < e.period
+                 ), 0::bigint)) / 60000
+               )::integer AS minute
+               FROM audit_events a
+               JOIN match_participation_intervals closed_interval
+                 ON closed_interval.match_id = e.match_id
+                AND closed_interval.id::text = a.changes #>> '{closedIntervalId,after}'
+               WHERE e.kind = 'substitution' AND e.minute IS NULL
+                 AND e.source_kind = 'live_command'
+                 AND a.entity_type = 'match_substitution'
+                 AND a.entity_id = e.id::text AND a.operation = 'create'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM match_periods incomplete_period
+                   WHERE incomplete_period.match_id = e.match_id
+                     AND incomplete_period.period_index < e.period
+                     AND incomplete_period.elapsed_final_ms IS NULL
+                 )
+               LIMIT 1
+             ) substitution_clock ON true
              WHERE e.match_id = $1
-             ORDER BY e.period, e.minute, e.created_at, e.id`,
+             ORDER BY e.period, COALESCE(e.minute, substitution_clock.minute), e.created_at, e.id`,
             [id],
           )
         : { rows: [] as MatchEventRow[] };
@@ -4582,7 +4697,7 @@ export class PlatformService {
           : isVisibilityHidden(visibilityRules, "substitutions", dto.inSubject?.subjectId ?? null);
         return [{
           ...dto,
-          minute: hidden(category, "minute") ? null : dto.minute,
+          minute: hidden(category, "minute") ? null : dto.minute ?? event.live_substitution_minute ?? null,
           player: personHidden ? null : dto.player,
           assist: assistHidden ? null : dto.assist,
           subject: personHidden ? null : dto.subject,

@@ -149,22 +149,22 @@ test("A2.4 participation read model derives presence from intervals and admin fa
     // Under one second the interval is still a projection, not a confirmed presence.
     const early = (await participation(matchId)).json<{
       started: boolean; elapsedTotalMs: number;
-      entries: Array<{ subjectId: string; status: string; onPitch: boolean; minutesPlayedMs: number | null; minutesPrecision: string }>;
+      entries: Array<{ subjectId: string; status: string; onPitch: boolean; minutesPlayedMs: number | null }>;
     }>();
     assert.equal(early.started, true);
     const earlyStarter = early.entries.find((entry) => entry.subjectId === starterOne)!;
     assert.equal(earlyStarter.onPitch, true);
     assert.equal(earlyStarter.status, "unknown");
     assert.equal(earlyStarter.minutesPlayedMs, null);
-    assert.equal(earlyStarter.minutesPrecision, "unknown");
+    assert.equal("minutesPrecision" in earlyStarter, false);
 
     await sleep(1100);
     const confirmed = (await participation(matchId)).json<{
-      entries: Array<{ subjectId: string; status: string; minutesPlayedMs: number | null; minutesPrecision: string; liveProjectedMs: number | null }>;
+      entries: Array<{ subjectId: string; status: string; minutesPlayedMs: number | null; liveProjectedMs: number | null }>;
     }>();
     const confirmedStarter = confirmed.entries.find((entry) => entry.subjectId === starterOne)!;
     assert.equal(confirmedStarter.status, "confirmed");
-    assert.equal(confirmedStarter.minutesPrecision, "provisional");
+    assert.equal("minutesPrecision" in confirmedStarter, false);
     assert.equal(confirmedStarter.minutesPlayedMs, null);
     assert.ok((confirmedStarter.liveProjectedMs ?? 0) >= 1000);
 
@@ -183,13 +183,13 @@ test("A2.4 participation read model derives presence from intervals and admin fa
     assert.equal(sub.statusCode, 201, sub.body);
 
     const afterSub = (await participation(matchId)).json<{
-      entries: Array<{ subjectId: string; status: string; onPitch: boolean; minutesPlayedMs: number | null; minutesPrecision: string }>;
+      entries: Array<{ subjectId: string; status: string; onPitch: boolean; minutesPlayedMs: number | null }>;
     }>();
     const outEntry = afterSub.entries.find((entry) => entry.subjectId === benchOne)!;
     const inEntry = afterSub.entries.find((entry) => entry.subjectId === unusedOne)!;
     assert.equal(outEntry.onPitch, false);
     assert.equal(outEntry.status, "confirmed");
-    assert.equal(outEntry.minutesPrecision, "known");
+    assert.equal("minutesPrecision" in outEntry, false);
     assert.ok((outEntry.minutesPlayedMs ?? 0) >= 1000);
     assert.equal(inEntry.onPitch, true);
     assert.equal(inEntry.status, "unknown");
@@ -262,11 +262,11 @@ test("A2.4 participation read model derives presence from intervals and admin fa
     // Pause keeps the projection frozen and the open interval visible.
     assert.equal((await clock("pause", 1)).statusCode, 201);
     const paused = (await participation(matchId)).json<{
-      elapsedTotalMs: number; entries: Array<{ subjectId: string; onPitch: boolean; minutesPrecision: string }>;
+      elapsedTotalMs: number; entries: Array<{ subjectId: string; onPitch: boolean }>;
     }>();
     const pausedOpen = paused.entries.find((entry) => entry.subjectId === starterOne)!;
     assert.equal(pausedOpen.onPitch, true);
-    assert.equal(pausedOpen.minutesPrecision, "partial");
+    assert.equal("minutesPrecision" in pausedOpen, false);
   } finally {
     if (app) await app.close().catch(() => {});
     if (pool) await pool.end().catch(() => {});

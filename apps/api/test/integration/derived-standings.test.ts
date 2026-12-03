@@ -157,10 +157,10 @@ test("derived standings include third-party and active LIVE scores, exclude canc
     const getAdmin = async () => {
       const response = await app!.inject({ method: "GET", url: adminUrl, headers });
       assert.equal(response.statusCode, 200, response.body);
-      return response.json<{ standing: { hasMissingResults: boolean; rows: Array<Record<string, any>> } }>().standing;
+      return response.json<{ standing: { rows: Array<Record<string, any>> } }>().standing;
     };
     let standing = await getAdmin();
-    assert.equal(standing.hasMissingResults, false);
+    assert.equal("hasMissingResults" in standing, false);
     const rows = new Map(standing.rows.map((row) => [row.participantId, row]));
     assert.equal(rows.get(teamA)?.teamName, "MAPI Internal");
     assert.equal(rows.get(teamA)?.logoRef, "https://cdn.example.test/internal.png");

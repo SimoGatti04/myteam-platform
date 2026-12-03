@@ -10,10 +10,13 @@ import {
   LiveMatchClockCommandSchema,
   LiveSportClockAckSchema,
   LiveSportClockCommandSchema,
+  LiveStartingLineupAckSchema,
+  LiveStartingLineupCommandSchema,
   LiveMatchSubstitutionAckSchema,
   LiveMatchSubstitutionCommandSchema,
   type LiveMatchSubstitutionCommand,
   type LiveSportClockCommand,
+  type LiveStartingLineupCommand,
   LiveMatchStateSchema,
   type LiveMatchEventCommand,
   type LiveMatchScoreCommand,
@@ -25,6 +28,7 @@ import { readLiveWriteProof } from "./live-write-proof.js";
 import { PlatformService } from "./service.js";
 import { applyLiveSportClockCommand } from "./live-sport-clock.js";
 import { applyLiveMatchSubstitution } from "./live-substitution.js";
+import { applyLiveStartingLineup } from "./live-starting-lineup.js";
 
 /**
  * D4/W9 active-owner command route (first vertical slice).
@@ -210,6 +214,35 @@ export function registerLiveCommandRoutes(app: FastifyInstance, deps: LiveComman
         throw new DomainError(409, "live_session_owner_required");
       }
       const outcome = await applyLiveSportClockCommand(deps.pool, request.body.matchId, request.body, actor, proof);
+      return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
+    },
+  );
+
+  app.post<{ Body: LiveStartingLineupCommand }>(
+    "/api/v1/admin/live/commands/starting-lineup",
+    {
+      preValidation: async (request) => {
+        const body = request.body;
+        if (body === null || typeof body !== "object" || Array.isArray(body)) return;
+        const keys = ["commandId", "matchId", "sessionId", "clientId", "expectedClockRevision", "subjectIds"];
+        if (Object.keys(body).some((key) => !keys.includes(key))) {
+          throw new DomainError(400, "request_validation_failed");
+        }
+      },
+      preHandler: requireAdmin,
+      schema: {
+        body: LiveStartingLineupCommandSchema,
+        response: { 200: LiveStartingLineupAckSchema, 201: LiveStartingLineupAckSchema, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const actor = actors.get(request)!;
+      const proof = readLiveWriteProof(request.headers, actor.subject, request.body.matchId);
+      if (!proof) throw new DomainError(409, "live_session_owner_required");
+      if (request.body.sessionId !== proof.sessionId || request.body.clientId !== proof.clientId) {
+        throw new DomainError(409, "live_session_owner_required");
+      }
+      const outcome = await applyLiveStartingLineup(deps.pool, request.body, actor, proof);
       return reply.code(outcome.created ? 201 : 200).send(outcome.ack);
     },
   );

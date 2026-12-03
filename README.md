@@ -1,31 +1,20 @@
-# myteam-platform — Backend
+# MyTeam Platform Core
 
-Repository pubblico autonomo del backend/API **generico MyTeam Platform**, indipendente da una squadra specifica.
-Le applicazioni consumatrici sono esterne al servizio e non determinano dominio, autorizzazioni o contratti del backend.
-Contiene l'API Fastify, i contratti TypeBox e i moduli di dominio/persistenza
-PostgreSQL 16. Non include applicazioni di presentazione, sviluppate
-in repository indipendenti. Non rappresenta ancora l'MVP completo.
+Generic backend for the MyTeam Platform. It provides public and protected HTTP APIs, PostgreSQL persistence, domain rules, audit records, provider synchronization and LIVE match ownership. Web and iOS clients live in separate repositories.
 
-## Moduli
+## Modules
 
-- `apps/api/`: API pubbliche e amministrative, migrazioni, servizi di dominio.
-- `packages/contracts/`: schemi e DTO condivisi; eventuali client esterni
-  mantengono contratti compatibili senza dipendere dal workspace backend.
-- `packages/stats/`: aggregazioni pure.
-- `packages/integrations/`: integrazioni e pipeline CSI, con fixture
-  sintetiche pubbliche e catture reali locali escluse da Git.
-- `db/`: schema e migrazioni PostgreSQL versionate.
-- `tests/`: test API, contratti, autenticazione e persistenza.
-- `deploy/docker/Dockerfile.api`: packaging della sola API.
+- `apps/api/` — Fastify service, domain services, API routes and database migrations.
+- `packages/contracts/` — shared TypeBox schemas and DTOs.
+- `packages/stats/` — pure match, player and standings calculations.
+- `packages/integrations/` — provider-neutral adapter contract and the CSI mobile JSON API adapter.
+- `db/migrations/` — ordered PostgreSQL schema changes; migrations run explicitly, never at API boot.
 
-Il servizio distribuisce soltanto la propria API; eventuali applicazioni esterne hanno ciclo di sviluppo e test autonomo.
-Manifest K3s, routing, storage, secret e gestione dei deploy sono responsabilità
-dell'infrastruttura operativa, fuori da questo repository pubblico.
+The API validates authorization, ownership, input values, revisions and idempotency at the server boundary. Public projections apply the configured visibility rules before returning data.
 
-## Avvio e verifica locale
+## Local development
 
-Prerequisiti: Node.js `26.5.0`, pnpm `10.32.1` e, per il database,
-PostgreSQL 16 tramite Docker Compose locale o un'istanza di sviluppo autorizzata.
+Requirements: Node.js `>=22.12 <27`, pnpm `10.32.1`, and PostgreSQL 16 for persistence tests.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -35,28 +24,33 @@ pnpm db:migrate
 pnpm dev
 ```
 
-L'API è disponibile normalmente su `127.0.0.1:3000`.
-`GET /health` è una probe di liveness, `GET /ready` verifica PostgreSQL.
-Le migrazioni sono esplicite e non partono automaticamente con l'API.
-Senza configurazione OIDC valida, le **API amministrative, incluse le letture**, non devono consentire accessi; la conformità del runtime va verificata con test.
+The API listens on `127.0.0.1:3000` by default. `GET /health` checks process liveness; `GET /ready` also checks PostgreSQL. Admin APIs fail closed when OIDC verification or the required admin role is unavailable.
+
+## Provider synchronization
+
+The active CSI integration uses its mobile JSON API. It does not use the retired HTML scraper or the retired preview-and-confirm import API. Provider bindings retain synchronization history and can run manually or on their configured daily slots. Automatic CSI network access requires an enabled server-side policy scoped to the exact group. The policy has no expiration date. Requests remain guarded and rate limited. An administrator can clear a binding’s daily slots to stop its scheduled runs.
+
+## Checks
 
 ```sh
 pnpm check
-TEST_DATABASE_URL=postgresql://.../myteam_platform_test pnpm test:integration
 ```
 
-I test di integrazione richiedono un database locale separato il cui nome
-termina in `_test`; non usare database di produzione. Le catture CSI private
-mancanti sono riportate come prove non eseguite, mai come prove passate.
+PostgreSQL integration tests require a dedicated local database whose name ends in `_test`:
 
-## Documentazione corrente
+```sh
+TEST_DATABASE_URL=postgresql://localhost/myteam_platform_test pnpm test:integration
+```
 
-- [Stato verificato e gate aperti](docs/STATUS.md)
-- [Architettura](docs/ARCHITECTURE.md)
-- [API](docs/API.md)
-- [Capacità ancora da completare](docs/ROADMAP.md)
-- [Test](docs/TESTING.md)
-- [Operatività](docs/OPERATIONS.md)
-- [Regole per agenti](AGENTS.md)
+Never point integration tests at a persistent or production database. Provider tests use injected transports and local fixtures.
 
-Il dossier di prodotto precedente al refactor è conservato **soltanto come archivio storico, non come specifica vigente**. I requisiti funzionali aggiornati vengono approvati dall'owner e forniti nel brief della supervisione prima di modifiche applicative; non inferire feature dall'archivio o dal codice. Gli ADR di integrazioni esterne qui conservati sono materiale storico e non determinano il contratto del backend.
+## Current documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [HTTP API](docs/API.md)
+- [Current implementation status](docs/STATUS.md)
+- [Remaining work](docs/ROADMAP.md)
+- [Testing](docs/TESTING.md)
+- [Operations](docs/OPERATIONS.md)
+- [Active decisions](docs/decisions/README.md)
+- [Repository instructions](AGENTS.md)

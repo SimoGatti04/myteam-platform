@@ -40,6 +40,16 @@ export const LiveMatchStateEventSchema = Type.Object({
   createdAt: DateTime,
 }, { additionalProperties: false });
 
+export const LiveMatchPeriodTransitionSchema = Type.Object({
+  commandId: Uuid,
+  periodIndex: Type.Integer({ minimum: 2 }),
+  previousPeriodElapsedMs: Type.Integer({ minimum: 0 }),
+  elapsedTotalMs: Type.Integer({ minimum: 0 }),
+  appliedAt: DateTime,
+  canUndo: Type.Boolean(),
+  undone: Type.Boolean(),
+}, { additionalProperties: false });
+
 const Score = Type.Integer({ minimum: 0, maximum: 99 });
 
 /**
@@ -133,10 +143,12 @@ export const LiveMatchStateSchema = Type.Object({
   score: Type.Union([LiveMatchScoreSchema, Type.Null()]),
   clock: Type.Union([LiveMatchClockSchema, LiveSportClockSchema, Type.Null()]),
   events: Type.Array(LiveMatchStateEventSchema),
+  periodTransitions: Type.Array(LiveMatchPeriodTransitionSchema),
 }, { additionalProperties: false });
 
 export type LiveMatchStateSession = Static<typeof LiveMatchStateSessionSchema>;
 export type LiveMatchStateEvent = Static<typeof LiveMatchStateEventSchema>;
+export type LiveMatchPeriodTransition = Static<typeof LiveMatchPeriodTransitionSchema>;
 export type LiveMatchState = Static<typeof LiveMatchStateSchema>;
 export type LiveMatchScore = Static<typeof LiveMatchScoreSchema>;
 export type LiveMatchClock = Static<typeof LiveMatchClockSchema>;

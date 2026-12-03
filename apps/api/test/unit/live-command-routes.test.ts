@@ -140,6 +140,7 @@ class ScriptedClient {
 
     if (normalized.startsWith("BEGIN") || normalized === "COMMIT" || normalized === "ROLLBACK") return rows<T>([]);
     if (normalized.includes("FROM match_sport_clock")) return rows<T>([]);
+    if (normalized.includes("FROM live_match_sport_clock_commands command")) return rows<T>([]);
     if (normalized.includes("FROM live_session_transfers")) return rows<T>([]);
     if (normalized.includes("clock_timestamp() AS server_now_utc")) return rows([{ server_now_utc: CLOCK_RECORDED_AT } as unknown as T]);
     if (normalized.includes("clock_timestamp() AS now")) return rows([{ now: CLOCK_RECORDED_AT } as unknown as T]);
@@ -148,7 +149,7 @@ class ScriptedClient {
     if (normalized.includes("FROM live_sessions WHERE state = 'active'")) {
       return rows(this.active ? [this.active] as unknown as T[] : []);
     }
-    if (normalized.includes("FROM live_sessions") && !normalized.includes("WHERE state = 'active'")) {
+    if (normalized.includes("FROM live_sessions") && normalized.includes("ORDER BY CASE WHEN state = 'active'")) {
       return rows(this.active ? [this.active] as unknown as T[] : []);
     }
     if (normalized.includes("FROM matches WHERE id = $1 FOR UPDATE")) {
@@ -509,6 +510,7 @@ test("admin LIVE state reload projects persisted session, match and event timeli
       createdAt: CREATED_AT.toISOString(),
     }],
     clock: null,
+    periodTransitions: [],
   });
   assert.equal(response.body.includes(RAW_PROOF), false);
   assert.equal(response.body.includes(HASH), false);

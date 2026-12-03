@@ -80,7 +80,7 @@ test("an active LIVE blocks legacy sport writes on its match only, until it is c
 
     // The same transaction fence admits only the full stored owner tuple.
     const ownerWrite = await service.updateMatchSchedule(liveMatchId, { status: "postponed" }, actor, requested);
-    assert.equal(ownerWrite.status, "postponed");
+    assert.equal(ownerWrite.status, "in_progress");
 
     // D4: other matches stay writable while this LIVE is active.
     const publishedOther = await service.publishMatch(otherMatchId, actor);
@@ -213,7 +213,7 @@ test("the authenticated schedule HTTP route carries LIVE proof through the Postg
       "x-live-owner-subject": "forged-owner",
     });
     assert.equal(ownerWrite.statusCode, 200, ownerWrite.body);
-    assert.equal(ownerWrite.json<{ status: string }>().status, "postponed");
+    assert.equal(ownerWrite.json<{ status: string }>().status, "in_progress");
     const history = await pool.query<{ actor_subject: string; status: string }>(
       "SELECT actor_subject, status FROM match_schedule_history WHERE match_id = $1", [liveMatchId],
     );

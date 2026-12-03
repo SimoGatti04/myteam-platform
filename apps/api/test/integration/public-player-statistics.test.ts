@@ -241,12 +241,10 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
       const hiddenExtraResponse: { statusCode: number; body: string; json<T = unknown>(): T } = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${officialMatchId}` });
       assert.equal(hiddenExtraResponse.statusCode, 200, hiddenExtraResponse.body);
       const hiddenExtra = hiddenExtraResponse.json<{
-        isIncomplete: boolean;
         matchExtras: Array<{ subjectId: string; appearanceStatus: string; minutesPlayedMs: number | null }>;
       }>();
-      assert.equal(hiddenExtra.isIncomplete, true);
       const projectedExtra = hiddenExtra.matchExtras.find(({ subjectId }) => subjectId === extraSubjectId)!;
-      assert.equal(projectedExtra.appearanceStatus, "unknown",
+      assert.equal(projectedExtra.appearanceStatus, null,
         `hidden participation.${fieldName} must not leak through matchExtras`);
       assert.equal(projectedExtra.minutesPlayedMs, 1200000,
         "hiding appearance status must preserve independently visible minutes");
@@ -257,7 +255,7 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     assert.equal(thresholds.statusCode, 200, thresholds.body);
     const thresholdPlayers = thresholds.json().players as Array<{playerId:string;appearanceStatus:string;recordedAppearances:number|null;lineupAppearances:number;minutesPlayedMs:number|null}>;
     const underThreshold = thresholdPlayers.find((row) => row.playerId === playerId)!;
-    assert.equal(underThreshold.appearanceStatus, "unknown", "999ms is not an appearance");
+    assert.equal(underThreshold.appearanceStatus, null, "999ms is not an appearance and unknown stays absent");
     assert.equal(underThreshold.recordedAppearances, null);
     assert.equal(underThreshold.lineupAppearances, 1, "a published current-lineup entry counts for the public roster metric");
     assert.equal(underThreshold.minutesPlayedMs, 999, "measured sub-second time remains visible as time");
@@ -280,7 +278,7 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     assert.equal(thresholds.json().matchExtras[0].appearanceStatus, "excluded", "an explicit exclusion is distinct from unknown");
     assert.equal(thresholds.json().matchExtras[0].minutesPlayedMs, 0);
     const thresholdUnknown = thresholdPlayers.find((row) => row.playerId === unknownPlayerId)!;
-    assert.equal(thresholdUnknown.appearanceStatus, "unknown");
+    assert.equal(thresholdUnknown.appearanceStatus, null);
     assert.equal(thresholdUnknown.recordedAppearances, null);
     assert.equal(thresholdUnknown.minutesPlayedMs, null);
     assert.equal((thresholds.json().players as Array<{ playerId: string; yellowCards: number | null }>).find((row) => row.playerId === playerId)?.yellowCards, 1);
@@ -297,17 +295,17 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
       { category: "participation", subjectId: thresholdScorerSubjectId, fieldName: null, outputCategory: "participation" },
       { category: "participation", subjectId: thresholdScorerSubjectId, fieldName: "minutes", outputCategory: "participation" },
       { category: "participation", subjectId: thresholdScorerSubjectId, fieldName: "appearance", outputCategory: "participation" },
-      { category: "participation", subjectId: thresholdScorerSubjectId, fieldName: "status", outputCategory: "participation" },
-      { category: "goals", subjectId: thresholdGoalId, fieldName: "assist", outputCategory: "goals" },
-      { category: "goals", subjectId: thresholdGoalId, fieldName: "minute", outputCategory: "goals" },
-      { category: "goals", subjectId: thresholdGoalId, fieldName: "subtype", outputCategory: "goals" },
-      { category: "lineup", subjectId: thresholdScorerSubjectId, fieldName: null, outputCategory: "lineup" },
-      { category: "cards", subjectId: null, fieldName: null, outputCategory: "cards" },
-      { category: "cards", subjectId: thresholdCardId, fieldName: "person", outputCategory: "cards" },
-      { category: "cards", subjectId: thresholdCardId, fieldName: "kind", outputCategory: "cards" },
-      { category: "cards", subjectId: thresholdCardId, fieldName: "minute", outputCategory: "cards" },
+      { category: "participation", subjectId: thresholdScorerSubjectId, fieldName: "status" },
+      { category: "goals", subjectId: thresholdGoalId, fieldName: "assist" },
+      { category: "goals", subjectId: thresholdGoalId, fieldName: "minute" },
+      { category: "goals", subjectId: thresholdGoalId, fieldName: "subtype" },
+      { category: "lineup", subjectId: thresholdScorerSubjectId, fieldName: null },
+      { category: "cards", subjectId: null, fieldName: null },
+      { category: "cards", subjectId: thresholdCardId, fieldName: "person" },
+      { category: "cards", subjectId: thresholdCardId, fieldName: "kind" },
+      { category: "cards", subjectId: thresholdCardId, fieldName: "minute" },
     ] as const;
-    for (const mode of ["hidden", "missing"] as const) {
+    for (const mode of ["hidden"] as const) {
       for (const scopeRule of d6Scopes) {
         for (const target of d6Targets) {
           const overrideId = randomUUID();
@@ -317,10 +315,9 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
           );
           const projected: { statusCode: number; body: string; json<T = unknown>(): T } = await app!.inject({ method: "GET", url: "/api/v1/public/player-statistics?matchId=" + thresholdMatchId });
           assert.equal(projected.statusCode, 200, projected.body);
-          const projectedBody = projected.json<{ isIncomplete: boolean; incompleteCategories: string[]; players: Array<{ playerId: string; goals: number | null; assists: number | null; recordedAppearances: number | null; yellowCards: number | null }> }>();
+          const projectedBody = projected.json<{ players: Array<{ playerId: string; goals: number | null; assists: number | null; recordedAppearances: number | null; yellowCards: number | null }> }>();
           const label = mode + " " + scopeRule.scopeType + "/" + target.category + "/" + (target.fieldName ?? "category");
-          assert.equal(projectedBody.isIncomplete, true, label);
-          assert.ok(projectedBody.incompleteCategories.includes(target.outputCategory), label);
+          assert.equal("incompleteCategories" in projectedBody, false, label);
           if (mode === "hidden" && target.category === "goals") {
             const scorer = projectedBody.players.find((row: {playerId:string}) => row.playerId === playerId);
             if (target.fieldName === "assist") {
@@ -339,39 +336,10 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
               assert.equal(card?.yellowCards, 1, "hiding a non-counted card attribute must not hide the independent card count: " + label);
             } else assert.equal(card?.yellowCards, null, "hidden card facts must not be serialized: " + label);
           }
-          if (mode === "missing" && target.category === "goals") {
-            assert.equal(projectedBody.players.find((row) => row.playerId === playerId)?.goals, 1,
-              "missing preserves the recorded goal value and only marks it incomplete: " + label);
-            assert.equal(projectedBody.players.find((row) => row.playerId === assistId)?.assists, 1,
-              "missing preserves the recorded assist value and only marks it incomplete: " + label);
-          }
-          if (mode === "missing" && target.category === "cards") {
-            assert.equal(projectedBody.players.find((row) => row.playerId === playerId)?.yellowCards, 1,
-              "missing preserves the recorded card value and only marks it incomplete: " + label);
-          }
           await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [overrideId]);
         }
       }
     }
-
-    const broadMissingId = randomUUID();
-    const narrowHiddenId = randomUUID();
-    await pool.query(
-      `INSERT INTO visibility_overrides (id,scope_type,scope_id,category,subject_id,field_name,mode,actor_subject) VALUES
-       ($1,'competition',$2,'goals',NULL,NULL,'missing','test'),
-       ($3,'match',$4,'goals',$5,'scorer','hidden','test')`,
-      [broadMissingId,competitionId,narrowHiddenId,thresholdMatchId,thresholdGoalId],
-    );
-    const hiddenOverridesMissing = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${thresholdMatchId}` });
-    assert.equal(hiddenOverridesMissing.statusCode, 200, hiddenOverridesMissing.body);
-    const precedenceBody = hiddenOverridesMissing.json<{
-      isIncomplete: boolean;
-      players: Array<{ playerId: string; goals: number | null }>;
-    }>();
-    assert.equal(precedenceBody.isIncomplete, true);
-    assert.equal(precedenceBody.players.find((row) => row.playerId === playerId)?.goals, null,
-      "a narrower hidden scorer override must suppress the fact despite a broader missing marker");
-    await pool.query("DELETE FROM visibility_overrides WHERE id = ANY($1::uuid[])", [[broadMissingId,narrowHiddenId]]);
 
     const live = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?matchId=${liveMatchId}` });
     assert.equal(live.statusCode, 200, live.body);
@@ -379,18 +347,15 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const livePlayer = live.json().players.find((row: {playerId:string}) => row.playerId === playerId);
     assert.equal(livePlayer.appearanceStatus, "confirmed");
     assert.equal(livePlayer.minutesPlayedMs, null);
-    assert.equal(livePlayer.minutesPrecision, "provisional");
+    assert.equal("minutesPrecision" in livePlayer, false);
 
-    const aggregatePlayers = (await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` })).json().players as Array<{playerId:string;recordedAppearances:number|null;minutesPlayedMs:number|null;coverage:{appearance:string;minutes:string}}>;
+    const aggregatePlayers = (await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` })).json().players as Array<{playerId:string;recordedAppearances:number|null;minutesPlayedMs:number|null}>;
     const aggregateScorer = aggregatePlayers.find((row) => row.playerId === playerId)!;
     assert.equal(aggregateScorer.recordedAppearances, 1, "aggregate excludes the 999ms appearance");
     assert.equal(aggregateScorer.minutesPlayedMs, 999, "hidden and unknown contributions are not added as zero");
-    assert.equal(aggregateScorer.coverage.minutes, "partial");
     const aggregateUnknown = aggregatePlayers.find((row) => row.playerId === unknownPlayerId)!;
     assert.equal(aggregateUnknown.recordedAppearances, null, "unknown-only coverage must not become zero appearances");
     assert.equal(aggregateUnknown.minutesPlayedMs, null, "unknown-only coverage must not become zero minutes");
-    assert.equal(aggregateUnknown.coverage.appearance, "unknown");
-    assert.equal(aggregateUnknown.coverage.minutes, "unknown");
 
     const aggregateGoalOverrideId = randomUUID();
     const aggregateCardOverrideId = randomUUID();
@@ -402,14 +367,13 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     );
     const aggregateWithHiddenFacts = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(aggregateWithHiddenFacts.statusCode, 200, aggregateWithHiddenFacts.body);
-    const aggregateHiddenBody = aggregateWithHiddenFacts.json<{ isIncomplete: boolean; incompleteCategories: string[]; players: Array<{ playerId: string; goals: number | null; assists: number | null; yellowCards: number | null }> }>();
+    const aggregateHiddenBody = aggregateWithHiddenFacts.json<{ players: Array<{ playerId: string; goals: number | null; assists: number | null; yellowCards: number | null }> }>();
     const aggregateHiddenScorer = aggregateHiddenBody.players.find((row) => row.playerId === playerId)!;
     assert.equal(aggregateHiddenScorer.goals, 1, "aggregate sums only the goal still visible in the other match");
     assert.equal(aggregateHiddenScorer.yellowCards, 1, "aggregate sums only the card still visible in the other match");
     assert.equal(aggregateHiddenBody.players.find((row) => row.playerId === assistId)?.assists, 1,
       "the threshold match assist remains visible when only its scorer is hidden; the official-match assist remains hidden by its separate rule");
-    assert.equal(aggregateHiddenBody.isIncomplete, true);
-    assert.deepEqual(aggregateHiddenBody.incompleteCategories, ["cards", "goals", "participation"]);
+    assert.equal("incompleteCategories" in aggregateHiddenBody, false);
     await pool.query("DELETE FROM visibility_overrides WHERE id = ANY($1::uuid[])", [[aggregateGoalOverrideId, aggregateCardOverrideId]]);
 
     const hiddenLineupOverrideId = randomUUID();
@@ -421,8 +385,6 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const aggregateWithHiddenLineup = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(aggregateWithHiddenLineup.statusCode, 200, aggregateWithHiddenLineup.body);
     const hiddenLineupBody = aggregateWithHiddenLineup.json<{
-      isIncomplete: boolean;
-      incompleteCategories: string[];
       players: Array<{ playerId: string; recordedAppearances: number | null; lineupAppearances: number; assists: number | null }>;
     }>();
     const hiddenLineupPlayer = hiddenLineupBody.players.find((row) => row.playerId === assistId)!;
@@ -432,8 +394,7 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
       "the same player's visible current-lineup entry in another match remains counted");
     assert.equal(hiddenLineupPlayer.assists, 1,
       "hiding lineup presence does not hide an independently visible assist fact");
-    assert.equal(hiddenLineupBody.isIncomplete, true);
-    assert.deepEqual(hiddenLineupBody.incompleteCategories, ["goals", "lineup", "participation"]);
+    assert.equal("incompleteCategories" in hiddenLineupBody, false);
     await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [hiddenLineupOverrideId]);
 
     const hiddenAppearanceOverrideId = randomUUID();
@@ -445,20 +406,15 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const aggregateWithHiddenAppearance = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(aggregateWithHiddenAppearance.statusCode, 200, aggregateWithHiddenAppearance.body);
     const hiddenAppearanceBody = aggregateWithHiddenAppearance.json<{
-      isIncomplete: boolean;
-      incompleteCategories: string[];
-      players: Array<{ playerId: string; recordedAppearances: number | null; appearanceStatus: string | null; minutesPlayedMs: number | null; assists: number | null; coverage: { appearance: string; minutes: string } }>;
+      players: Array<{ playerId: string; recordedAppearances: number | null; appearanceStatus: string | null; minutesPlayedMs: number | null; assists: number | null }>;
     }>();
     const hiddenAppearancePlayer = hiddenAppearanceBody.players.find((row) => row.playerId === assistId)!;
     assert.equal(hiddenAppearancePlayer.recordedAppearances, 1,
       "the confirmed appearance in the other match remains counted when this match's status is hidden");
     assert.equal(hiddenAppearancePlayer.appearanceStatus, null, "aggregate appearance status is not inferred from a partial set");
-    assert.equal(hiddenAppearancePlayer.coverage.appearance, "partial");
     assert.equal(hiddenAppearancePlayer.minutesPlayedMs, 1000, "hiding status does not hide independently visible minutes");
-    assert.equal(hiddenAppearancePlayer.coverage.minutes, "partial");
     assert.equal(hiddenAppearancePlayer.assists, 1, "hiding participation status does not hide an independently visible assist");
-    assert.equal(hiddenAppearanceBody.isIncomplete, true);
-    assert.ok(hiddenAppearanceBody.incompleteCategories.includes("participation"));
+    assert.equal("incompleteCategories" in hiddenAppearanceBody, false);
     await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [hiddenAppearanceOverrideId]);
 
     const hiddenThresholdAssistOverrideId = randomUUID();
@@ -471,40 +427,14 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const aggregateWithHiddenAssist = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(aggregateWithHiddenAssist.statusCode, 200, aggregateWithHiddenAssist.body);
     const hiddenAssistBody = aggregateWithHiddenAssist.json<{
-      isIncomplete: boolean;
-      incompleteCategories: string[];
       players: Array<{ playerId: string; goals: number | null; assists: number | null }>;
     }>();
     assert.equal(hiddenAssistBody.players.find((row) => row.playerId === playerId)?.goals, 2,
       "hiding one match's assist does not hide either independently visible goal");
     assert.equal(hiddenAssistBody.players.find((row) => row.playerId === assistId)?.assists, 1,
       "the assist remains aggregated from the other match where it is visible");
-    assert.equal(hiddenAssistBody.isIncomplete, true);
-    assert.ok(hiddenAssistBody.incompleteCategories.includes("goals"));
+    assert.equal("incompleteCategories" in hiddenAssistBody, false);
     await pool.query("DELETE FROM visibility_overrides WHERE id=$1", [hiddenThresholdAssistOverrideId]);
-
-    const aggregateMissingGoalId = randomUUID();
-    const aggregateMissingCardId = randomUUID();
-    await pool.query(
-      `INSERT INTO visibility_overrides (id,scope_type,scope_id,category,subject_id,field_name,mode,actor_subject) VALUES
-       ($1,'match',$2,'goals',$3,'minute','missing','test'),
-       ($4,'match',$2,'cards',$5,'minute','missing','test')`,
-      [aggregateMissingGoalId,thresholdMatchId,thresholdGoalId,aggregateMissingCardId,thresholdCardId],
-    );
-    const aggregateWithMissingFacts = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
-    assert.equal(aggregateWithMissingFacts.statusCode, 200, aggregateWithMissingFacts.body);
-    const aggregateMissingBody = aggregateWithMissingFacts.json<{
-      isIncomplete: boolean;
-      incompleteCategories: string[];
-      players: Array<{ playerId: string; goals: number | null; yellowCards: number | null }>;
-    }>();
-    assert.equal(aggregateMissingBody.isIncomplete, true);
-    assert.ok(aggregateMissingBody.incompleteCategories.includes("goals"));
-    assert.ok(aggregateMissingBody.incompleteCategories.includes("cards"));
-    const missingScorer = aggregateMissingBody.players.find((row) => row.playerId === playerId)!;
-    assert.equal(missingScorer.goals, 2, "missing goal minutes preserve the independently public goal count across matches");
-    assert.equal(missingScorer.yellowCards, 2, "missing card minutes preserve the independently public card count across matches");
-    await pool.query("DELETE FROM visibility_overrides WHERE id = ANY($1::uuid[])", [[aggregateMissingGoalId,aggregateMissingCardId]]);
 
     const hiddenGoalMinuteId = randomUUID();
     const hiddenGoalSubtypeId = randomUUID();
@@ -521,23 +451,19 @@ test("public player statistics enforce scope, publication, own-team and D6 proje
     const aggregateWithHiddenNonCountedFields = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(aggregateWithHiddenNonCountedFields.statusCode, 200, aggregateWithHiddenNonCountedFields.body);
     const hiddenNonCountedBody = aggregateWithHiddenNonCountedFields.json<{
-      isIncomplete: boolean;
-      incompleteCategories: string[];
       players: Array<{ playerId: string; goals: number | null; yellowCards: number | null }>;
     }>();
     assert.equal(hiddenNonCountedBody.players.find((row) => row.playerId === playerId)?.goals, 2,
       "hidden goal minute/subtype do not suppress either independently visible goal in the aggregate");
     assert.equal(hiddenNonCountedBody.players.find((row) => row.playerId === playerId)?.yellowCards, 2,
       "hidden card minute does not suppress either independently visible card in the aggregate");
-    assert.equal(hiddenNonCountedBody.isIncomplete, true);
-    assert.ok(hiddenNonCountedBody.incompleteCategories.includes("goals"));
-    assert.ok(hiddenNonCountedBody.incompleteCategories.includes("cards"));
+    assert.equal("incompleteCategories" in hiddenNonCountedBody, false);
     await pool.query("DELETE FROM visibility_overrides WHERE id = ANY($1::uuid[])", [[officialAssistOverrideId,hiddenGoalMinuteId,hiddenGoalSubtypeId,hiddenCardMinuteId]]);
 
     const emptySeason = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${emptySeasonId}` });
     assert.equal(emptySeason.statusCode, 200, emptySeason.body);
     assert.deepEqual(emptySeason.json().players, []);
-    assert.equal(emptySeason.json().isIncomplete, false);
+    assert.equal("incompleteCategories" in emptySeason.json(), false);
 
     const season = await app.inject({ method: "GET", url: `/api/v1/public/player-statistics?seasonId=${seasonId}` });
     assert.equal(season.statusCode, 200, season.body);

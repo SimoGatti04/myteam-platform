@@ -2,7 +2,7 @@
 
 - **Stato:** ACCETTATO per il primo flusso persistente — 28 ottobre 2026
 - **Ambito:** backend `myteam-platform`, modello relazionale condiviso e sviluppo locale
-- **Dipendenze:** ADR-0001 C0, specifiche **storiche, non normative** `docs/archive/pre-refactor-platform/BACKEND-DATA.md`, ADR-0008 snapshot iOS
+- **Dipendenze:** ADR-0001 and the current database and transaction boundaries in [`../ARCHITECTURE.md`](../ARCHITECTURE.md).
 
 ## Contesto
 

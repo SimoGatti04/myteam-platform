@@ -164,6 +164,7 @@ interface TeamEventRow extends QueryResultRow {
   match_id: string;
   kind: string;
   team_side: string;
+  credited_side: string;
   player_id: string | null;
   player_name: string | null;
   subject_id: string | null;
@@ -552,6 +553,7 @@ async function loadStatsSourceWithQueryable(
               e.match_id,
               e.kind,
               e.team_side,
+              e.credited_side,
               e.player_id,
               p.display_name AS player_name,
               e.subject_id,
@@ -559,7 +561,8 @@ async function loadStatsSourceWithQueryable(
        FROM match_events e
        JOIN matches m ON m.id = e.match_id
        LEFT JOIN players p ON p.id = e.player_id
-       WHERE e.team_side = 'team'
+       WHERE ((e.kind = 'goal' AND e.credited_side = 'team')
+          OR (e.kind IN ('yellow_card', 'red_card') AND e.team_side = 'team'))
          AND e.retired_at IS NULL
          AND m.archived_at IS NULL
          AND m.status = 'completed'
@@ -594,7 +597,8 @@ async function loadStatsSourceWithQueryable(
 
   const eventsByMatch = new Map<string, StatMatchEvent[]>();
   for (const row of eventRows) {
-    if (!isEventKind(row.kind) || !isTeamSide(row.team_side)) continue;
+    const side = row.kind === "goal" ? row.credited_side : row.team_side;
+    if (!isEventKind(row.kind) || !isTeamSide(side)) continue;
     const category = row.kind === "goal" ? "goals" : "cards";
     const rules = visibilityByMatch.get(row.match_id) ?? [];
     // Rules can target the event row or any stable sport subject carried by it
@@ -617,7 +621,7 @@ async function loadStatsSourceWithQueryable(
     const event: StatMatchEvent = {
       id: row.id,
       kind: row.kind,
-      side: row.team_side,
+      side,
       player: scorerHidden
         ? null
         : { id: row.player_id!, ...(row.player_name === null ? {} : { displayName: row.player_name }) },

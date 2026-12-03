@@ -110,7 +110,7 @@ test("the authenticated LIVE command route acks an applied event only after the 
       payload: { kind: "goal", side: "team", period: 1, minute, playerId },
     });
     const eventRows = async () => (await pool!.query<{ id: string; client_event_id: string; created_at: Date }>(
-      "SELECT id, client_event_id, created_at FROM match_events WHERE match_id = $1 ORDER BY created_at, id",
+      "SELECT id, client_event_id, created_at FROM match_events WHERE match_id = $1 AND source_kind <> 'score_placeholder' ORDER BY created_at, id",
       [liveMatchId],
     )).rows;
     const auditRows = async () => (await pool!.query<{ entity_id: string; actor_subject: string; operation: string }>(
@@ -212,7 +212,7 @@ test("the authenticated LIVE command route acks an applied event only after the 
     });
     assert.ok(Number.isFinite(Date.parse(snapshot.session.startedAt)));
     assert.equal(snapshot.match.id, liveMatchId);
-    assert.equal(snapshot.match.status, "scheduled");
+    assert.equal(snapshot.match.status, "in_progress");
     assert.deepEqual(snapshot.recordedResult, {
       matchId: liveMatchId, teamScore: 1, opponentScore: 0, homeScore: null, awayScore: null,
       revision: 1, sourceKind: "live_goal",

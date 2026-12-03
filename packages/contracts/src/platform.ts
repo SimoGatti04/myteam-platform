@@ -25,6 +25,12 @@ export const MatchStatusResponseSchema = Type.Union([
   Type.Literal("unknown"),
 ]);
 
+/** Core read-side match status, including the state projected by an active LIVE session. */
+export const MatchDisplayStatusResponseSchema = Type.Union([
+  MatchStatusResponseSchema,
+  Type.Literal("in_progress"),
+]);
+
 export const CompetitionCategorySchema = Type.Union([
   Type.Literal("league"),
   Type.Literal("cup"),
@@ -459,7 +465,7 @@ export const MatchSchema = Type.Object(
     scheduledTime: Type.Union([TimeSchema, Type.Null()]),
     venue: Type.Union([Type.String(), Type.Null()]),
     scheduleRevision: Type.Integer({ minimum: 0 }),
-    status: MatchStatusResponseSchema,
+    status: MatchDisplayStatusResponseSchema,
     publishedAt: Type.Union([DateTimeSchema, Type.Null()]),
     archivedAt: Type.Optional(Type.Union([DateTimeSchema, Type.Null()])),
     isProviderMatch: Type.Optional(Type.Boolean()),
@@ -501,7 +507,7 @@ export const PublicMatchSchema = Type.Object(
     scheduledDate: Type.Union([DateSchema, Type.Null()]),
     scheduledTime: Type.Union([TimeSchema, Type.Null()]),
     venue: Type.Union([Type.String(), Type.Null()]),
-    status: MatchStatusResponseSchema,
+    status: MatchDisplayStatusResponseSchema,
   },
   { additionalProperties: false },
 );
@@ -649,7 +655,8 @@ export const AdminMatchEventsSchema = Type.Array(MatchEventSchema);
 
 export const MatchEventCorrectionRequestSchema = Type.Object(
   {
-    subjectId: Type.Optional(UuidSchema),
+    subjectId: Type.Optional(Type.Union([UuidSchema, Type.Null()])),
+    subtype: Type.Optional(MatchEventSubtypeSchema),
     period: Type.Optional(Type.Union([Type.Integer({ minimum: 1 }), Type.Null()])),
     minute: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 120 }), Type.Null()])),
     second: Type.Optional(Type.Integer({ minimum: 0, maximum: 59 })),

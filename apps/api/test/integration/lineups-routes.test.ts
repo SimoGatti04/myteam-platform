@@ -604,9 +604,9 @@ test(
 
       const potm = await call("GET", `/api/v1/admin/matches/${officialMatch}/potm-eligibility`);
       assert.equal(potm.statusCode, 200);
-      const potmEligibility = potm.json<{ eligiblePlayers: Array<{ id: string }>; complete: boolean }>();
+      const potmEligibility = potm.json<{ eligiblePlayers: Array<{ id: string }> }>();
       assert.deepEqual(potmEligibility.eligiblePlayers.map((player) => player.id), [playerA, playerB]);
-      assert.equal(potmEligibility.complete, true);
+      assert.equal("complete" in potmEligibility, false);
 
       const friendlyPotm = await call("GET", `/api/v1/admin/matches/${friendlyMatch}/potm-eligibility`);
       assert.equal(friendlyPotm.statusCode, 409);
@@ -622,12 +622,8 @@ test(
 
       const missingPotm = await call("GET", `/api/v1/admin/matches/${missingLineup}/potm-eligibility`);
       assert.equal(missingPotm.statusCode, 200);
-      assert.deepEqual(missingPotm.json<{ eligiblePlayers: unknown[]; missingLineupMatchIds: string[]; complete: boolean }>(), {
+      assert.deepEqual(missingPotm.json(), {
         eligiblePlayers: [],
-        consideredMatchIds: [missingLineup],
-        matchesWithLineup: [],
-        missingLineupMatchIds: [missingLineup],
-        complete: false,
       });
 
       const pom = await call(
@@ -637,30 +633,12 @@ test(
       assert.equal(pom.statusCode, 200);
       const pomEligibility = pom.json<{
         eligiblePlayers: Array<{ id: string }>;
-        consideredMatchIds: string[];
-        matchesWithLineup: string[];
-        missingLineupMatchIds: string[];
-        complete: boolean;
       }>();
       assert.deepEqual(
         pomEligibility.eligiblePlayers.map((player) => player.id),
         [playerA, playerB, playerC, playerK],
       );
-      assert.deepEqual(new Set(pomEligibility.consideredMatchIds), new Set([
-        officialMatch,
-        startBoundary,
-        endBoundary,
-        otherSeason,
-        missingLineup,
-      ]));
-      assert.deepEqual(new Set(pomEligibility.matchesWithLineup), new Set([
-        officialMatch,
-        startBoundary,
-        endBoundary,
-        otherSeason,
-      ]));
-      assert.deepEqual(pomEligibility.missingLineupMatchIds, [missingLineup]);
-      assert.equal(pomEligibility.complete, false);
+      assert.deepEqual(Object.keys(pomEligibility).sort(), ["eligiblePlayers"]);
 
       const invalidDate = await call(
         "GET",

@@ -799,7 +799,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     assert.equal(afterFirst.played_on, "2026-12-01");
     assert.equal(afterFirst.played_at_utc?.toISOString(), "2026-12-01T19:45:00.000Z");
     assert.equal(afterFirst.scheduled_at?.toISOString(), "2026-12-01T19:45:00.000Z");
-    assert.equal(afterFirst.schedule_revision, 2);
+    assert.equal(afterFirst.schedule_revision, 1);
 
     const afterFirstAway = await readMatch(awayMatch);
     assert.equal(afterFirstAway.scheduled_date, "2026-12-02");
@@ -808,7 +808,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     assert.equal(afterFirstAway.played_on, "2026-12-02");
     assert.equal(afterFirstAway.played_at_utc?.toISOString(), "2026-12-02T17:15:00.000Z");
     assert.equal(afterFirstAway.scheduled_at?.toISOString(), "2026-12-02T17:15:00.000Z");
-    assert.equal(afterFirstAway.schedule_revision, 2);
+    assert.equal(afterFirstAway.schedule_revision, 1);
 
     const history = await db.query<{
       source_kind: string; scheduled_date: string; scheduled_time: string; venue: string; schedule_revision: number; status: string;
@@ -819,7 +819,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     );
     assert.deepEqual(history.rows[0], {
       source_kind: "external_official", scheduled_date: "2026-12-01", scheduled_time: "20:45",
-      venue: "New Ground", schedule_revision: 2, status: "scheduled",
+      venue: "New Ground", schedule_revision: 1, status: "scheduled",
     });
 
     const audit = await db.query<{ operation: string }>(
@@ -827,7 +827,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
       [ownMatch],
     );
     const operations = new Set(audit.rows.map((row) => row.operation));
-    for (const operation of ["provider_schedule_applied", "provider_venue_applied", "provider_played_date_applied", "provider_played_instant_applied"]) {
+    for (const operation of ["provider_match_fields_applied", "provider_played_date_applied", "provider_played_instant_applied"]) {
       assert.ok(operations.has(operation), `missing audit ${operation}`);
     }
 
@@ -849,7 +849,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     assert.equal(afterSecond.venue, "New Ground");
     assert.equal(afterSecond.played_on, "2026-12-01");
     assert.equal(afterSecond.played_at_utc?.toISOString(), "2026-12-01T19:45:00.000Z");
-    assert.equal(afterSecond.schedule_revision, 3);
+    assert.equal(afterSecond.schedule_revision, 2);
 
     // An explicit admin correction establishes per-field authority.
     app = createApp({
@@ -864,7 +864,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
       method: "POST", url: `/api/v1/admin/matches/${ownMatch}/reschedule`,
       headers: { authorization: "Bearer a45-admin" },
       payload: {
-        expectedRevision: 3,
+        expectedRevision: 2,
         scheduledDate: "2026-12-03",
         scheduledTime: "21:00",
         venue: "Admin Ground",
@@ -880,8 +880,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     assert.equal(adminAuthority.rows.length, 3);
     assert.ok(adminAuthority.rows.every((row) => row.is_admin_override));
 
-    // A newer provider snapshot replaces the Admin correction; the Admin can
-    // correct the values again after the automatic import.
+    // A newer provider snapshot cannot replace fields explicitly corrected by Admin.
     const third = await insertSnapshot([{
       matchRef: "m-own",
       scheduledDate: "2026-12-09",
@@ -897,10 +896,11 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
     assert.equal(thirdOutcome.appliedMatches, 1);
     assert.equal(thirdOutcome.skipped, 0);
     const afterThird = await readMatch(ownMatch);
-    assert.equal(afterThird.scheduled_date, "2026-12-09");
-    assert.equal(afterThird.scheduled_time, "09:00");
-    assert.equal(afterThird.venue, "Provider Ground");
+    assert.equal(afterThird.scheduled_date, "2026-12-03");
+    assert.equal(afterThird.scheduled_time, "21:00");
+    assert.equal(afterThird.venue, "Admin Ground");
     assert.equal(afterThird.played_on, "2026-12-04");
+    assert.equal(afterThird.schedule_revision, 3);
 
     // A match created before the binding is also updated by the latest snapshot.
     await db.query(
@@ -960,7 +960,7 @@ test("A4.5a apply: the latest provider calendar, venue and effective date replac
       [ownMatch],
     )).rows[0]!;
     assert.deepEqual(restarted, {
-      scheduled_date: "2026-12-09", scheduled_time: "09:00", venue: "Provider Ground",
+      scheduled_date: "2026-12-03", scheduled_time: "21:00", venue: "Admin Ground",
       played_on: "2026-12-04", played_at_utc: new Date("2026-12-01T19:45:00.000Z"),
     });
     const restartedAway = (await restartPool.query<{
