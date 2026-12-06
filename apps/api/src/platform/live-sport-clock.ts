@@ -110,7 +110,62 @@ export async function applyLiveSportClockCommand(
       const revision = Number(current?.revision ?? 0);
       if (revision !== command.expectedClockRevision) throw new DomainError(409, "command_revision_conflict");
       const now = (await client.query<{ now: Date }>("SELECT clock_timestamp() AS now")).rows[0]!.now;
-      const next = values(command, current, now);
+      let normalizedCommand = command;
+      if (command.kind === "adjust") {
+        if (command.periodIndex > current!.period_index) {
+          throw new DomainError(409, "live_clock_adjust_future_period");
+        }
+        const previousPeriods = (await client.query<{
+          period_count: string | number;
+          incomplete_count: string | number;
+          elapsed_total_ms: string | number;
+        }>(
+          `SELECT count(*)::int AS period_count,
+                  count(*) FILTER (WHERE elapsed_final_ms IS NULL)::int AS incomplete_count,
+                  COALESCE(sum(elapsed_final_ms), 0) AS elapsed_total_ms
+           FROM match_periods WHERE match_id = $1 AND period_index < $2`,
+          [matchId, command.periodIndex],
+        )).rows[0]!;
+        if (Number(previousPeriods.period_count) !== command.periodIndex - 1
+          || Number(previousPeriods.incomplete_count) !== 0) {
+          throw new DomainError(409, "live_clock_adjust_period_history_incomplete");
+        }
+        const elapsedTotalMs = millis(previousPeriods.elapsed_total_ms) + command.elapsedPeriodMs;
+        if (!Number.isSafeInteger(elapsedTotalMs) || command.elapsedTotalMs !== elapsedTotalMs) {
+          throw new DomainError(409, "live_clock_adjust_total_mismatch");
+        }
+        // A lineup recovered after the clock started is a baseline rather than
+        // a substitution. Once all participation events have been undone, its
+        // open intervals may follow a rewind that predates their introduction.
+        await client.query(
+          `UPDATE match_participation_intervals AS starter
+           SET entered_at_total_ms = $2, updated_at = clock_timestamp()
+           WHERE starter.match_id = $1 AND starter.source_kind = 'live_command'
+             AND starter.exited_at_total_ms IS NULL AND starter.entered_at_total_ms > $2
+             AND NOT EXISTS (
+               SELECT 1 FROM match_participation_intervals other
+               WHERE other.match_id = starter.match_id
+                 AND (other.exited_at_total_ms IS NOT NULL OR other.source_command_id <> starter.source_command_id)
+             )
+             AND NOT EXISTS (
+               SELECT 1 FROM match_events event
+               WHERE event.match_id = starter.match_id
+                 AND event.client_event_id = starter.source_command_id::text
+                 AND event.kind = 'substitution'
+             )`,
+          [matchId, elapsedTotalMs],
+        );
+        const boundary = (await client.query<{ latest_ms: string | number }>(
+          `SELECT COALESCE(max(GREATEST(entered_at_total_ms, exited_at_total_ms)), 0) AS latest_ms
+           FROM match_participation_intervals WHERE match_id = $1`,
+          [matchId],
+        )).rows[0]!;
+        if (elapsedTotalMs < millis(boundary.latest_ms)) {
+          throw new DomainError(409, "live_clock_adjust_before_participation");
+        }
+        normalizedCommand = { ...command, elapsedTotalMs };
+      }
+      const next = values(normalizedCommand, current, now);
       if (next.periodIndex > settings.number_of_periods) throw new DomainError(409, "live_clock_period_limit_reached");
       if (command.kind === "next_period") {
         await client.query(

@@ -163,6 +163,13 @@ export async function applyLiveMatchSubstitution(
         [matchId, outSubject.subjectId],
       )).rows[0];
       if (!outgoing) throw new DomainError(409, "substitution_out_subject_not_on_pitch");
+      if (elapsedTotalMs < millis(outgoing.entered_at_total_ms)) {
+        // A clock correction may intentionally move behind a recorded entry.
+        // Keep the correction and event history, but reject this later
+        // substitution cleanly until its time is consistent with that entry.
+        // Without this guard PostgreSQL rejects the interval update as a 500.
+        throw new DomainError(409, "live_substitution_clock_before_entry");
+      }
 
       const incomingOpen = (await client.query(
         `SELECT 1 FROM match_participation_intervals
