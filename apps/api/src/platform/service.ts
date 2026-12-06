@@ -3635,6 +3635,7 @@ export class PlatformService {
                 EXISTS (
                   SELECT 1 FROM match_events event
                   WHERE event.match_id = command.match_id AND event.source_kind = 'live_command'
+                    AND event.retired_at IS NULL
                     AND event.created_at > command.applied_at
                 ) AS has_later_event,
                 EXISTS (
@@ -3761,12 +3762,7 @@ export class PlatformService {
   }
 
   async getAdminMatchParticipation(matchId: string): Promise<MatchParticipationDto> {
-    const client = await this.pool.connect();
-    try {
-      return await readMatchParticipation(client, matchId);
-    } finally {
-      client.release();
-    }
+    return inReadOnlySnapshot(this.pool, (client) => readMatchParticipation(client, matchId));
   }
 
   async setAdminMatchParticipationFact(

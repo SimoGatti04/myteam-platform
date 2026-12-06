@@ -209,6 +209,46 @@ test("PostgreSQL server-authoritative LIVE clock advances, pauses, changes perio
         clientId: secondAcquired.clientId, expectedClockRevision: 0, kind: "start", periodIndex: 1 } });
     assert.equal(secondStart.statusCode, 201, secondStart.body);
     await new Promise((resolve) => setTimeout(resolve, 35));
+    const lateLineupId = randomUUID();
+    const lateSubjectId = randomUUID();
+    await pool.query(
+      "INSERT INTO match_lineups (id, match_id, revision, source_kind, recorded_by, reason) VALUES ($1,$2,1,'admin_entry','clock-admin','late lineup')",
+      [lateLineupId, secondMatch.id],
+    );
+    await pool.query("INSERT INTO match_lineup_subjects (id, match_id, player_id) VALUES ($1,$2,$3)",
+      [lateSubjectId, secondMatch.id, starterPlayerId]);
+    await pool.query(
+      "INSERT INTO match_lineup_entries (lineup_id, match_id, player_id, subject_id, sort_order, present, starter) VALUES ($1,$2,$3,$4,0,true,true)",
+      [lateLineupId, secondMatch.id, starterPlayerId, lateSubjectId],
+    );
+    const secondCommand = { matchId: secondMatch.id, sessionId: secondAcquired.sessionId,
+      clientId: secondAcquired.clientId, expectedClockRevision: 1 };
+    const lateLineup = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/starting-lineup",
+      headers: secondHeaders, payload: { ...secondCommand, commandId: randomUUID(), subjectIds: [lateSubjectId] } });
+    assert.equal(lateLineup.statusCode, 201, lateLineup.body);
+    assert.ok(lateLineup.json<{ elapsedTotalMs: number }>().elapsedTotalMs > 0);
+    const lateRed = { commandId: randomUUID(), matchId: secondMatch.id, kind: "match.event",
+      payload: { kind: "red_card", creditedSide: "team", periodIndex: 1, minute: 0, subjectId: lateSubjectId } };
+    const record = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/match-events",
+      headers: secondHeaders, payload: lateRed });
+    assert.equal(record.statusCode, 201, record.body);
+    const rewind = () => app!.inject({ method: "POST", url: "/api/v1/admin/live/commands/sport-clock",
+      headers: secondHeaders, payload: { ...secondCommand, commandId: randomUUID(), kind: "adjust",
+        periodIndex: 1, elapsedPeriodMs: 0, elapsedTotalMs: 0, reason: "reset after undo" } });
+    const blocked = await rewind();
+    assert.equal(blocked.statusCode, 409, blocked.body);
+    assert.equal(blocked.json<{ error: string }>().error, "live_clock_adjust_before_participation");
+    const undo = await app.inject({ method: "POST", url: "/api/v1/admin/live/commands/undo-event",
+      headers: secondHeaders, payload: { matchId: secondMatch.id, commandId: lateRed.commandId } });
+    assert.equal(undo.statusCode, 204, undo.body);
+    const corrected = await rewind();
+    assert.equal(corrected.statusCode, 201, corrected.body);
+    const entry = await pool.query(
+      "SELECT entered_at_total_ms::int, exited_at_total_ms FROM match_participation_intervals WHERE match_id=$1",
+      [secondMatch.id],
+    );
+    assert.deepEqual(entry.rows, [{ entered_at_total_ms: 0, exited_at_total_ms: null }]);
+    await new Promise((resolve) => setTimeout(resolve, 35));
     const secondCompleted = await app.inject({ method: "PUT", url: `/api/v1/admin/matches/${secondMatch.id}/result`, headers: secondHeaders,
       payload: { teamScore: 0, opponentScore: 0, reason: "complete while running" } });
     assert.equal(secondCompleted.statusCode, 200, secondCompleted.body);
@@ -217,7 +257,7 @@ test("PostgreSQL server-authoritative LIVE clock advances, pauses, changes perio
     )).rows[0]!;
     assert.equal(runningFrozen.running, false);
     assert.ok(runningFrozen.elapsed_total_ms >= 20);
-    assert.equal(runningFrozen.revision, 2);
+    assert.equal(runningFrozen.revision, 3);
     const freezeLedger = (await pool.query<{ kind: string; reason: string }>(
       "SELECT kind, reason FROM live_match_sport_clock_commands WHERE match_id = $1 ORDER BY applied_at DESC, command_id DESC LIMIT 1",
       [secondMatch.id],
