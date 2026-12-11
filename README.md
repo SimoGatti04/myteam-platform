@@ -2,6 +2,7 @@
 
 [![CI](https://github.com/SimoGatti04/myteam-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/SimoGatti04/myteam-platform/actions/workflows/ci.yml)
 [![Docker CI](https://github.com/SimoGatti04/myteam-platform/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/SimoGatti04/myteam-platform/actions/workflows/docker-ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Generic backend core for **MyTeam Platform**. It provides public and OIDC-protected HTTP APIs, PostgreSQL 16 persistence, domain rules, audit logging, CSI provider synchronization, and authoritative LIVE match ownership. Web and iOS clients live in separate repositories.
 
@@ -73,3 +74,4 @@ Never point integration tests at a persistent or production database. Provider t
 - [Operations & Runtime Config](docs/OPERATIONS.md)
 - [Contributing](CONTRIBUTING.md)
 - [Repository Rules](AGENTS.md)
+- [License (MIT)](LICENSE)
