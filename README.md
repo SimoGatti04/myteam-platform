@@ -70,6 +70,7 @@ Never point integration tests at a persistent or production database. Provider t
 
 ## Documentation
 
+- [Architecture & Domain Rules](docs/ARCHITECTURE.md)
 - [HTTP API Reference](docs/API.md)
 - [Operations & Runtime Config](docs/OPERATIONS.md)
 - [Contributing](CONTRIBUTING.md)
