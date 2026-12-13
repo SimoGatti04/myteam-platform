@@ -1,10 +1,10 @@
-# MyTeam Platform Core
+# Teaming Core
 
-[![CI](https://github.com/SimoGatti04/myteam-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/SimoGatti04/myteam-platform/actions/workflows/ci.yml)
-[![Docker CI](https://github.com/SimoGatti04/myteam-platform/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/SimoGatti04/myteam-platform/actions/workflows/docker-ci.yml)
+[![CI](https://github.com/SimoGatti04/teaming-core/actions/workflows/ci.yml/badge.svg)](https://github.com/SimoGatti04/teaming-core/actions/workflows/ci.yml)
+[![Docker CI](https://github.com/SimoGatti04/teaming-core/actions/workflows/docker-ci.yml/badge.svg)](https://github.com/SimoGatti04/teaming-core/actions/workflows/docker-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Generic backend core for **MyTeam Platform**. It provides public and OIDC-protected HTTP APIs, PostgreSQL 16 persistence, domain rules, audit logging, CSI provider synchronization, and authoritative LIVE match ownership. Web and iOS clients live in separate repositories.
+Generic backend core (**Teaming Core**) for sports teams. It provides public and OIDC-protected HTTP APIs, PostgreSQL 16 persistence, domain rules, audit logging, CSI provider synchronization, and authoritative LIVE match ownership. Web and iOS clients live in separate repositories.
 
 ## Architecture
 
@@ -75,3 +75,5 @@ Never point integration tests at a persistent or production database. Provider t
 - [Contributing](CONTRIBUTING.md)
 - [Repository Rules](AGENTS.md)
 - [License (MIT)](LICENSE)
+
+> **Runtime naming:** for compatibility with deployed HTTP health contracts, OCI registries and workspace tooling, internal package scopes (`@myteam/*`), database names (`myteam_platform_test`), and the API service identifier (`myteam-platform-api`) retain their legacy `myteam` names.
